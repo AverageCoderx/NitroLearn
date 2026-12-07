@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /hero.html
+
+Sitemap: https://nitrolearn.net/sitemap.xml

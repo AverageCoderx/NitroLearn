@@ -20,6 +20,8 @@ from nitro.recordings import bundled_recordings
 from nitro.runs import COPY_SO_FAR, RunFolder, all_settings, fixed_settings
 
 MESHES = Path(os.environ.get("NITRO_TEST_MESHES", Path(__file__).parents[1] / "collision_meshes"))
+# Names with : or \ cannot be made on Windows (NTFS refuses them; "a: b" names a data stream).
+LINUX_NAMES = pytest.mark.skipif(sys.platform == "win32", reason="such file names cannot exist on Windows")
 NEEDS_MESHES = pytest.mark.skipif(not (MESHES / "soccar").is_dir(), reason=f"no collision meshes in {MESHES}")
 
 BOT = """
@@ -784,6 +786,7 @@ def test_a_pack_that_cannot_be_written_says_why_without_a_traceback(
     assert not to.parent.exists()
 
 
+@LINUX_NAMES
 def test_a_file_whose_name_cannot_travel_is_left_out_so_the_pack_unpacks(tmp_path: Path) -> None:
     """A name with : or \\ (allowed on Linux, not on Windows) would make the other computer refuse the whole
     pack: such a file is left out, with a note."""
@@ -798,6 +801,7 @@ def test_a_file_whose_name_cannot_travel_is_left_out_so_the_pack_unpacks(tmp_pat
     assert RunFolder(done.folder).complete_checkpoints() and not (done.folder / "notes: v2.txt").exists()
 
 
+@LINUX_NAMES
 def test_a_data_file_whose_name_cannot_travel_is_refused_when_packing(tmp_path: Path) -> None:
     """The settings need the file, so a name every unpack would refuse stops the pack here, not there."""
     from test_export import _saved_run

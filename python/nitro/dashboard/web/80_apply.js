@@ -4,18 +4,21 @@ function changeLines() {
   const lines = Object.keys(p).map(k => { const item = settingItem(k); return { path: k, text: (item ? showValue(item, p[k]) : show(p[k])) || "not set" }; });
   ((S.view === "bot" && S.data && S.data.reward_changes) || []).forEach(line => lines.push({ path: "", text: line }));
   ((S.view === "bot" && S.data && S.data.start_changes) || []).forEach(line => lines.push({ path: "", text: line, start: true }));
+  ((S.view === "bot" && S.data && S.data.lesson_changes) || []).forEach(line => lines.push({ path: "", text: line, lesson: true }));
   return lines;
 }
 // A changed setting by its plain title, as the Settings tab names it.
 function changeName(path) { const item = settingItem(path); return item ? settingName(item) : path; }
-// What waits, in a few words: the changed settings by name, then the rewards and starts by count.
+function changeKind(l) { return l.start ? "Start" : l.lesson ? "Lesson" : "Reward"; }
+// What waits, in a few words: the changed settings by name, then the rewards, starts and lessons by count.
 function changeWords(lines) {
   const names = lines.filter(l => l.path).map(l => changeName(l.path));
-  const rewards = lines.filter(l => !l.path && !l.start).length, starts = lines.filter(l => l.start).length;
+  const rewards = lines.filter(l => !l.path && !l.start && !l.lesson).length, starts = lines.filter(l => l.start).length, lessons = lines.filter(l => l.lesson).length;
   const shown = names.slice(0, 3);
   if (names.length > 3) shown.push(`${names.length - 3} more ${names.length - 3 === 1 ? "setting" : "settings"}`);
   if (rewards) shown.push(`${rewards} reward ${rewards === 1 ? "change" : "changes"}`);
   if (starts) shown.push(`${starts} start ${starts === 1 ? "change" : "changes"}`);
+  if (lessons) shown.push(`${lessons} lesson ${lessons === 1 ? "change" : "changes"}`);
   return shown.join(" · ");
 }
 function renderPending() {
@@ -27,7 +30,7 @@ function renderPending() {
   const running = S.data.status === "training" || S.data.status === "copying";
   const row = l => l.path
     ? `<div class="change"><span class="p"><b>${esc(changeName(l.path))}</b><span class="mono k">${esc(l.path)}</span></span><span class="mono v">${esc(l.text)}</span><button type="button" class="iconbtn" data-undo="${esc(l.path)}" title="Undo this change" aria-label="Undo ${esc(changeName(l.path))}">${ICON.reset}</button></div>`
-    : `<div class="change"><span class="words"><b>${l.start ? "Start" : "Reward"}</b> · ${esc(l.text)}</span><button type="button" class="btn small link" data-tab="${l.start ? "starts" : "rewards"}">${l.start ? "Starts tab" : "Rewards tab"}</button></div>`;
+    : `<div class="change"><span class="words"><b>${changeKind(l)}</b> · ${esc(l.text)}</span><button type="button" class="btn small link" data-tab="${l.start ? "starts" : l.lesson ? "lessons" : "rewards"}">${l.start ? "Starts tab" : l.lesson ? "Lessons tab" : "Rewards tab"}</button></div>`;
   put(box, `<div class="row"><b class="display count">${lines.length} ${lines.length === 1 ? "change" : "changes"} waiting</b><span class="what cap" title="${running ? "Apply saves the bot, then carries on training with them (it takes about as long as a save)." : "Apply writes them into the bot's settings; they are used from its next start."}">${esc(changeWords(lines))}</span>
     <button type="button" class="btn small ghost" data-act="review" aria-expanded="${!!S.showChanges}">${S.showChanges ? "Hide the list" : "Review"}</button><button type="button" class="btn small" data-act="discard">Discard</button><button type="button" class="btn primary" data-act="apply">${running ? "Apply and restart" : "Apply"}</button></div>
     ${S.showChanges ? `<div class="list">${lines.map(row).join("")}</div>` : ""}`);
@@ -79,14 +82,14 @@ function discardModal() {
     <div class="foot"><button type="button" class="btn" data-close="1">Keep them</button><button type="button" class="btn danger" data-act="discard-go">Discard ${lines.length === 1 ? "it" : "them"}</button></div>`);
 }
 ACTIONS.discard = () => discardModal();
-ACTIONS["discard-go"] = async () => { closeModal(); S.discards++; rwSeq++; stSeq++; const out = await call("discard", S.bot); S.data.pending = out.pending || {}; S.data.reward_changes = []; S.data.start_changes = []; S.errors = {}; S.typed = {}; S.rw = null; S.st = null; S.rm = null; return render(); };
+ACTIONS["discard-go"] = async () => { closeModal(); S.discards++; rwSeq++; stSeq++; lsSeq++; const out = await call("discard", S.bot); S.data.pending = out.pending || {}; S.data.reward_changes = []; S.data.start_changes = []; S.data.lesson_changes = []; S.errors = {}; S.typed = {}; S.rw = null; S.st = null; S.ls = null; S.rm = null; return render(); };
 ACTIONS.apply = () => applyModal();
 ACTIONS["apply-go"] = async () => {
   const out = await call("apply", S.bot); closeModal();
   if (out.error) return toast(out.error, true);
   toast(out.restarting ? "Applied. " + S.bot + " is saving and will start again with the changes." : "Applied " + out.applied + " " + (out.applied === 1 ? "change" : "changes") + ".");
   if (out.switched) toast(out.switched);
-  const data = await call("bot", S.bot); if (!data.error) S.data = data; S.rw = null; S.st = null; S.rm = null; return render();
+  const data = await call("bot", S.bot); if (!data.error) S.data = data; S.rw = null; S.st = null; S.ls = null; S.rm = null; return render();
 };
 on("click", t => {
   if (t.dataset.undo) return unstage(t.dataset.undo);

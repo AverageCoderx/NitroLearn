@@ -46,15 +46,24 @@ When you ask, paste the report from the Help page's **Copy a report for Discord*
 NitroLearn's version, what Check this PC found, the bot's settings and the end of its console, with your
 user name and folder names taken out.
 
-## What's new in 1.0.7
-- **Multi-model bots (new, off by default):** make one bot out of several of your bots. A selector learns
-  which of them should drive, moment by moment. How well it plays is not measured yet: compare it with your
-  best single bot. In the dashboard: + New bot, then A multi-model bot from my bots. See
-  [Multi-model bots](docs/guide/multi-model.md).
-- **A faster dashboard:** a bot's page opens much faster and uses far less memory when its training run is
-  long, because the dashboard no longer reads the bot's whole numbers file each time.
+## What's new in 1.0.8
+- **Lessons (new, off by default):** teach your bot a move from a specialist, a small bot trained for that one
+  move. A share of your bot's games start where the specialist practised; one of your cars plays them and is
+  pulled a little toward what the specialist would do, and the starts move back from the move stage by stage
+  as your bot gets it. The pull is capped so it cannot overwrite your bot's other skills. How much a lesson
+  helps is not measured and results vary from bot to bot: compare your bot with and without it. Your bot
+  must already have the move's reward (such as `mawkzy_flick`) among its own rewards, and should already
+  dribble; the settings check warns when the reward is missing. In the dashboard: a bot's **Lessons** tab.
+  See [Lessons from a specialist](docs/guide/lessons.md).
+- **The Mawkzy flick specialist (new preset):** trains a small bot, one car alone, that practises only the
+  Mawkzy flick (a reverse diagonal flick off a hood dribble), starting from moments recorded part-way into the
+  move. Package it and use it in a lesson, or as a model of a multi-model bot. In the dashboard: + New bot,
+  then Mawkzy flick specialist; or `nitro train configs/presets/mawkzy_specialist.toml`. How many steps it
+  needs to land the flick reliably is not measured yet.
+- **A new practice start, `mawkzy`** (under `[[state_setters]]`): starts games part-way into the flick or from
+  a hood dribble, for any bot of your own.
 
-The changes in 1.0.6 and earlier are in [What was new in earlier versions](docs/guide/whats-new.md).
+The changes in 1.0.7 and earlier are in [What was new in earlier versions](docs/guide/whats-new.md).
 
 ## What you need
 - Windows 10 or 11 (64-bit), or Linux on a 64-bit Intel or AMD computer.

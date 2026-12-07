@@ -667,10 +667,17 @@ def test_the_gco_starter_has_its_own_card_and_brain_sizes(
     runs = tmp_path / "runs"
     api = Api(ROOT, runs)
     presets = api.home()["presets"]
-    assert [p["name"] for p in presets] == ["1v1_starter", "2v2_starter", "3v3_starter", GCO], (
-        "after the plain starters"
-    )
-    card = presets[-1]
+    assert [p["name"] for p in presets] == [
+        "1v1_starter",
+        "2v2_starter",
+        "3v3_starter",
+        GCO,
+        "mawkzy_specialist",
+    ], "after the plain starters"
+    card = presets[3]
+    for specialist in presets[4:]:
+        assert specialist["tags"] == ["Specialist"] and "brains" not in specialist
+        assert specialist["title"].endswith("flick specialist")
     assert card["title"] == "GCO bot" and card["tags"] == ["Experimental"]
     assert card["about"] == "Untested design: learns from goals scored and conceded only. Slower to start."
     assert not {"title", "about", "tags", "brains"} & set(presets[0]), "plain presets keep the plain card"

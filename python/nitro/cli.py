@@ -77,6 +77,82 @@ def _dashboard(args: argparse.Namespace) -> int:
         return 1
 
 
+def _specialist(args: argparse.Namespace) -> int:
+    """`nitro specialist`: specialist packages for lessons."""
+    from nitro import specialist
+
+    try:
+        if args.action == "list":
+            found = specialist.listing()
+            if not found:
+                print(f"No specialist packages in {specialist.FOLDER} yet.")
+            for entry in found:
+                if "problem" in entry:
+                    print(f"{entry['name']}: cannot be used: {entry['problem']}")
+                    continue
+                state = "checked" if entry["checked"] else "not checked yet"
+                print(
+                    f"{entry['name']} ({entry['title']}): tick skip {entry['tick_skip']}, "
+                    f"{len(entry['stages'])} stage(s), {state}"
+                )
+            return 0
+        if args.action == "package":
+            path = specialist.package_run(
+                args.runs / args.run_folder
+                if not Path(args.run_folder).is_absolute()
+                else Path(args.run_folder),
+                args.name,
+                success=args.success,
+                min_pay=args.min_pay,
+                max_seconds=args.max_seconds,
+                title=args.title,
+                about=args.about,
+                made_by=args.made_by,
+                at=args.at,
+                replace=args.replace,
+            )
+            print(
+                f"Packaged as {path}. Its stages are its own training starts and its recommended rewards its "
+                "own rewards, unless you write a starts.toml or a rewards.toml (docs/guide/lessons.md). "
+                f"Next: nitro specialist check {args.name}"
+            )
+            return 0
+        if args.action == "import":
+            path = specialist.import_package(args.folder)
+            own = sorted((path / "rewards").glob("*.rs"))
+            print(f"Imported as {path}.")
+            if own:
+                print(
+                    "It brings Rust rewards of its own: "
+                    + ", ".join(p.name for p in own)
+                    + ". Add them on the dashboard's Resources page and Build (or list them in "
+                    "my-settings/rust-files.txt and run nitro rebuild)."
+                )
+            return 0
+        from nitro import lessons
+
+        package = specialist.load(args.name)
+        report = lessons.check(
+            package,
+            games=args.games,
+            arenas=args.arenas,
+            meshes=args.meshes,
+            progress=lambda text: print(f"  {text}", flush=True),
+        )
+    except specialist.PackageError as err:
+        print(err, file=sys.stderr)
+        return 1
+    print(f"{package.title}: the specialist's success rate from each stage")
+    for entry in report["auto"]:
+        print(f"  {entry['rate']:6.0%}  {entry['name']} (automatic, {entry['moments']} recorded moments)")
+    for entry in report["stages"]:
+        print(f"  {entry['rate']:6.0%}  {entry['name']}")
+    for note in report["notes"]:
+        print(f"Note: {note}")
+    print(f"Written to {package.folder / specialist.CHECK}; the specialist can now teach in [[lessons]].")
+    return 0
+
+
 def _rebuild(args: argparse.Namespace) -> int:
     from nitro import rebuild
 
@@ -1737,6 +1813,60 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rebuild_command.set_defaults(run=_rebuild)
 
+    special = commands.add_parser(
+        "specialist",
+        help="specialist packages: a bot trained for one move, to teach it in lessons",
+        description="Specialist packages: how to make one and teach with it is in docs/guide/lessons.md. "
+        "They live in NitroLearn's specialists folder.",
+    )
+    actions = special.add_subparsers(dest="action", required=True, metavar="action")
+    actions.add_parser("list", help="list the packages and whether each is checked")
+    package = actions.add_parser("package", help="package a NitroLearn run as a specialist")
+    package.add_argument(
+        "run_folder", metavar="run", help="the run's name (its folder in --runs) or its folder"
+    )
+    package.add_argument("name", help="the package's name: lowercase letters, digits and _")
+    package.add_argument(
+        "--success",
+        required=True,
+        help="the reward that pays when the move is done, as TOML: '{ name = \"mawkzy_flick\" }'",
+    )
+    package.add_argument(
+        "--min-pay", type=float, default=1.0, help="a game is a success once it paid this much (default: 1)"
+    )
+    package.add_argument(
+        "--max-seconds", type=float, default=6.0, help="a lesson game's time limit (default: 6)"
+    )
+    package.add_argument("--title", default="", help='what people call the move, e.g. "Mawkzy flick"')
+    package.add_argument("--about", default="", help="a sentence on what it does and from where")
+    package.add_argument("--made-by", default="", help="who trained it")
+    package.add_argument(
+        "--at", type=int, default=0, help="the run's save at these agent steps (default: newest)"
+    )
+    package.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace a package of that name (the old one is kept in the specialists folder's .replaced)",
+    )
+    package.add_argument(
+        "--runs", type=Path, default=Path("runs"), help="folder that holds the runs (default: runs)"
+    )
+    imported = actions.add_parser("import", help="copy a package folder into the specialists folder")
+    imported.add_argument("folder", type=Path, help="the package's folder")
+    checked = actions.add_parser(
+        "check", help="measure the specialist from every stage and make the automatic stages"
+    )
+    checked.add_argument("name", help="the package's name (or its folder)")
+    checked.add_argument("--games", type=int, default=200, help="games from each stage (default: 200)")
+    checked.add_argument("--arenas", type=int, default=64, help="games played at once (default: 64)")
+    checked.add_argument(
+        "--meshes",
+        type=Path,
+        default=Path(__file__).resolve().parents[2] / "collision_meshes",
+        help="the collision meshes folder (default: NitroLearn's collision_meshes)",
+    )
+    special.set_defaults(run=_specialist)
+
     update_command = commands.add_parser(
         "update",
         help="update NitroLearn to its newest release (your bots, settings, replays and saves are kept)",
@@ -2507,6 +2637,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(err, file=sys.stderr)
         return 1
     except CoreOutOfDate as err:
+        print(err, file=sys.stderr)
+        return 1
+    except ValueError as err:
+        from nitro.specialist import PackageError
+
+        if not isinstance(err, PackageError):  # a lesson's package cannot teach: say why, plainly
+            raise
         print(err, file=sys.stderr)
         return 1
     except RecordingFetchError as err:

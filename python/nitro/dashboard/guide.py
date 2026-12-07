@@ -2127,6 +2127,191 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not yet; whether real-game starts make a better bot is for full training."
     ),
+    "lesson.how": (
+        "What it does: a lesson lets a small bot that is good at one move (a specialist) teach that move to this bot. A share of this bot's games become lesson games: they start from the specialist's starts and are given to one of this bot's Blue cars, the learning car. In those games three things happen. The learning car drives itself. Its choices are pulled toward what the specialist would choose in the same moment (pull). And it is paid the specialist's recommended rewards on top of this bot's own (reward weight).\n"
+        "\n"
+        "How to use it: a lesson works through stages, from the start closest to the move to the furthest. The check made the closest ones from the specialist's own successful attempts: half a second, one, two and four seconds before the move. The bot stays at a stage until it does the move there almost as often as the specialist (graduate at), over enough games (min games). Then it moves one stage further back. The pull fades by itself as the bot gets good at a stage, and comes back at full strength at each new stage. After the last stage the lesson graduates: its games become rarer but never stop (after graduating).\n"
+        "\n"
+        "When to change it: add a lesson for a move your bot does not find on its own. Packages are made with nitro specialist package and must be checked once (nitro specialist check) before they can teach.\n"
+        "\n"
+        "Watch out for: other games are untouched: the bot's own rewards and starts still decide everything outside lesson games. A specialist with another tick skip can teach, but one with the bot's own tick skip teaches best.\n"
+        "\n"
+        "Measured: how much a lesson helps is not measured: results vary from bot to bot, so compare your bot's play with and without it."
+    ),
+    "lesson.share": (
+        "What it does: the share of all this bot's games that are lesson games of this specialist. 0.2 means one game in five starts from the specialist's current stage and is given to one Blue car of this bot. The other games start as the Starts tab says, in its proportions.\n"
+        "\n"
+        "When to change it: raise it to learn the move faster, lower it so the bot's other play keeps most of its practice. A move that needs many tries to find benefits from more.\n"
+        "\n"
+        "How to use it: 0 to 0.9; all lessons together at most 0.9. 0.1 to 0.3 is a sensible range: the specialist's package recommends one.\n"
+        "\n"
+        "Watch out for: lesson games are short (they end after the package's time limit) and start in unusual places, so a large share changes what the bot sees overall. After graduating, the share drops to after graduating times this.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.pull": (
+        "What it does: how strongly the learning car is pulled toward choosing as the specialist would, in lesson games only. Each step of a lesson game, the specialist is asked what it would do from the same moment, and the difference between its choice and the bot's (a KL divergence) is added to the bot's learning loss, times this number. Nothing changes in other games.\n"
+        "\n"
+        "How it fades: at each stage it starts at full strength and shrinks as the bot does the move more often there: pull now = pull x (1 - success rate / target), never below pull floor x pull while the bot is under the target, the rate counting at least a quarter of min games games, so a few lucky games do not switch it off. At the target it is 0, so the bot is no longer copying and finds its own way. At a new stage it is back at full strength.\n"
+        "\n"
+        "How to use it: 0.5 to 2; 1 is a good start. 0 turns copying off and keeps only the starts and the rewards. The Lessons tab shows the pull now for each lesson.\n"
+        "\n"
+        "Watch out for: very high values make the bot copy the specialist instead of learning from its rewards, including the specialist's mistakes, and can slow its other learning. The copy KL column in metrics shows how far the bot's choices are from the specialist's in lesson games.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.pull_floor": (
+        "What it does: the least the pull fades to while the bot is still below a stage's target, as a fraction of pull. 0.5 means the pull toward the specialist never drops below half strength until the bot reaches the target; there it is 0. Once the lesson has graduated (passed its last stage) there is no floor: the pull fades as it did before.\n"
+        "\n"
+        "Why it exists: without a floor the pull fades in step with the success rate, so right below the target almost nothing is left to carry the bot over it, and its rate tends to settle just short of the target.\n"
+        "\n"
+        "How to use it: 0 to 1; 0.5 is the default. 0 fades all the way; 1 keeps full strength until the target.\n"
+        "\n"
+        "Watch out for: the pull cap still limits how far the copying moves the bot in one step, whatever the floor.\n"
+        "\n"
+        "Measured: not measured; the floor's size is a judgement, the fading is tested."
+    ),
+    "lesson.pull_cap": (
+        "What it does: the most the copying may change the bot in one learning step, compared with the bot's own learning in that step. 0.1 (the default) means the pull toward the specialist never moves the bot's networks more than a tenth as far as its own rewards do. Measured on the weights the copying moves (the policy and any shared layers) and applied step by step; the pull scale column in metrics shows how much it was scaled down (1 = not at all).\n"
+        "\n"
+        "Why it exists: when a lesson starts, the bot usually chooses nothing like the specialist, so the copying is very strong. It pulls the same way on every lesson game, where the bot's own learning pulls many ways at once, so without a limit it can outweigh everything else: a trained 1v1 bot's first lesson updates moved it about a hundred times as far as a normal update, and it stopped doing aerials.\n"
+        "\n"
+        "How to use it: 0.05 to 100; 0.1 is the default. Raise it to copy faster, with care: very high values let the copying overwrite the bot's other skills again.\n"
+        "\n"
+        "Watch out for: with a cap the pull setting matters only while the copying is weaker than the cap; most of the time at the start of a stage the cap decides.\n"
+        "\n"
+        "Measured (a trained 1v1 bot, 12 updates with a Mawkzy lesson): how far its play drifted from where it was, 0.05 with no lesson, 0.07 at cap 0.1, 0.16 at 0.25, 0.31 at 1 and 1.9 with no cap; its aerial touches a minute after the updates 9.0, 7.7, 5.7, 4.1 and 0.2."
+    ),
+    "lesson.dummy_players": (
+        "What it does: in lesson games, every car but the learning car becomes a dummy player. Dummies drive themselves to the places players take around a play (opponents goal-side of the ball and off its line to the goal, teammates behind it), keep well clear of the ball, of where it is flying and of the learning car, never jump, earn no rewards (they count for nobody's zero-sum or team spirit) and are not learned from. The learning car sees a full field that moves as in a game while it practises the move undisturbed.\n"
+        "\n"
+        "Why it exists: a specialist learns its move alone and its check measures how often it does it alone; each stage's target comes from that. Without dummies the other cars play: they start parked and then come for the ball, so from stages that start a few seconds before the move the bot is challenged in a way the specialist never was and cannot reach its target.\n"
+        "\n"
+        "How to use it: on (the default) for any specialist that learned alone. Off makes lesson games contested: the other cars play as in any game.\n"
+        "\n"
+        "Watch out for: dummies avoid the play but are not perfect; a ball flicked straight at one may still hit it now and then.\n"
+        "\n"
+        "Measured: in the core's test, 40 2v2 lesson games with the learning car chasing the ball: no dummy touched it."
+    ),
+    "lesson.scale_apart": (
+        "What it does: the learning signal of lesson games (how much better or worse each choice turned out than expected, the advantages) is scaled on its own, apart from the bot's other games, so each part counts by how many moments it has.\n"
+        "\n"
+        "Why it exists: a specialist's rewards, which lesson games pay on top of the bot's own, are often far larger than the bot's. Scaled together, in one measured bot the 2 to 3% of moments from Mawkzy lesson games made 32 to 47% of the spread, so the bot's normal games counted for less and the lesson for far more than its share of games.\n"
+        "\n"
+        "How to use it: on (the default). Off scales everything together.\n"
+        "\n"
+        "Watch out for: it applies with advantage scaling 'std' (the default); with 'range' everything is scaled together. The value network still learns lesson games' larger returns alongside the bot's own; reward weight lowers them.\n"
+        "\n"
+        "Measured: in a test, the bot's own samples keep exactly the scale they would have without the lesson's."
+    ),
+    "lesson.specialist_endings": (
+        "What it does: a lesson game ends where the specialist's own game would have ended: at its time limits, and for specialists like the Mawkzy flick when the ball comes down to the floor. The game is cut short rather than lost, so the bot's own sense of how a game goes on is kept.\n"
+        "\n"
+        "Why it exists: the specialist only ever played until its own game ended. After that it is asked about moments it never trained in and its answers are poor teaching, which the copying still pulled the bot toward. In measured Mawkzy lesson games 20 to 50% of the moments came after the ball had landed. It also makes the bot's success rate count the same way as the specialist's check, which plays to the same endings.\n"
+        "\n"
+        "How to use it: on (the default). Off lets lesson games run on to the move's time limit.\n"
+        "\n"
+        "Watch out for: lesson games become shorter, so a lesson gives a little fewer moments of practice for the same share of games.\n"
+        "\n"
+        "Measured: in the core's test, lesson games whose specialist's game ends at a touch were all cut short at the touch."
+    ),
+    "lesson.graduate_at": (
+        "What it does: when the bot passes a stage. The check measured how often the specialist itself does the move from each stage; the bot's target at a stage is this fraction of that. 0.8 means the bot passes once it does the move 80% as often as the specialist did from there.\n"
+        "\n"
+        "When to change it: lower it to move back through the stages sooner (the bot practises more of the whole move earlier, but less well), raise it to make sure each stage is mastered first.\n"
+        "\n"
+        "How to use it: 0.05 to 1.5; 0.6 to 0.9 is sensible. At 1 or above the bot must match or beat the specialist, which may take very long; a target is never above 100%. The same target is where the pull reaches 0.\n"
+        "\n"
+        "Watch out for: the success rate is counted over the latest min games games at the stage, so it moves slowly. A stage the specialist itself rarely passes has a low target and is passed quickly.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.reward_weight": (
+        "What it does: multiplies the rewards the specialist's package recommends (usually the rewards the specialist was trained with). They are paid to the learning car in lesson games only, on top of this bot's own rewards. 1 pays them as the package sets them, 0 not at all.\n"
+        "\n"
+        "When to change it: lower it when the package's rewards are much bigger than this bot's own, so lesson games do not take over what the bot learns. Raise it to make the move more worth learning.\n"
+        "\n"
+        "How to use it: from 0 up; the package recommends one. A package's recommended rewards are in its rewards.toml, or are the rewards its bot trained with.\n"
+        "\n"
+        "Watch out for: these rewards are not zero-sum and have no phase in or out, whatever the specialist's settings said: they belong to the learning car alone. The same rewards can still be used in normal training: add them in the Rewards tab as usual.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.min_games": (
+        "What it does: how many lesson games the bot must play at a stage before it may pass it, and how many of the latest games its success rate there is counted over. 200 means the rate is that of the latest 200 games at the stage, and no stage is passed before 200 games.\n"
+        "\n"
+        "When to change it: lower it to move through stages sooner when lesson games are rare (a small share or few arenas), raise it so a lucky streak never passes a stage.\n"
+        "\n"
+        "How to use it: 10 to 100,000; 100 to 500 is sensible. The Lessons tab shows the games played at the current stage.\n"
+        "\n"
+        "Watch out for: with few lesson games per minute a high value makes stages slow. The pull fades with the same rate, so it reacts to the latest games only.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.after_graduating": (
+        "What it does: once the bot passes the last stage, lesson games keep coming at this fraction of their share, from the last stage, so the move is not forgotten. 0.25 with a share of 0.2 means about 5% of games.\n"
+        "\n"
+        "When to change it: 0 stops lesson games after graduating; 1 keeps them as they were.\n"
+        "\n"
+        "How to use it: 0 to 1. The pull keeps fading with the bot's success rate at the last stage, so if the bot gets worse at the move, copying comes back by itself.\n"
+        "\n"
+        "Watch out for: graduating is kept in the bot's saves, so a resumed bot stays graduated. Changing the package (other files or stages) starts its lesson again from stage 1.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.auto_stages": (
+        "What it does: also uses the automatic stages the check made from the specialist's own successful attempts: games that start 0.5, 1, 2 or 4 seconds before the specialist did the move, closer than any of the package's own stages. With them, the bot begins right before the move and works backwards to the package's starts.\n"
+        "\n"
+        "When to change it: switch it off when the package's own first stage is already very close to the move, or when the automatic stages do not make sense for this move.\n"
+        "\n"
+        "How to use it: on by default. The check leaves out an automatic stage the specialist itself rarely passes (often because its success reward needs the whole move from the start).\n"
+        "\n"
+        "Watch out for: changing it changes the lesson's stages, so the lesson starts again from stage 1 on the next start.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "lesson.enabled": (
+        "What it does: switches the lesson on or off. Off, it stays written with its settings but gives no lesson games, as if its block were not there.\n"
+        "\n"
+        "When to change it: to pause a lesson without losing its settings, for example to compare training with and without it.\n"
+        "\n"
+        "How to use it: the switch on the lesson's card. The change waits for Apply like every other.\n"
+        "\n"
+        "Watch out for: a lesson switched off and on again keeps its progress in the bot's saves, unless the package changed.\n"
+        "\n"
+        "Measured: nothing to measure."
+    ),
+    "specialist.what": (
+        "What it does: a specialist is a small NitroLearn bot trained for one move (a flip reset, a Mawkzy flick, a musty) from starts made for that move, and nothing else. A specialist package is a folder with that bot's settings and network, how to tell that the move happened (a success reward and how much it must pay), and optionally its stages and recommended rewards. Packages live in NitroLearn's specialists folder (nitro specialist list).\n"
+        "\n"
+        "How to use it: train a small bot on the move (the Mawkzy flick specialist preset is one), then package it with nitro specialist package and check it with nitro specialist check; only a checked package can teach. nitro specialist import adds a package someone else made. Then add it on a bot's Lessons tab. docs/guide/lessons.md walks through it.\n"
+        "\n"
+        "Watch out for: only NitroLearn bots can be specialists, with tick skip 4 or 8 and the 90 original actions. A specialist that played 2v2 can only teach bots whose games are at least 2v2.\n"
+        "\n"
+        "Measured: how much a lesson helps is not measured; results vary from bot to bot."
+    ),
+    "specialist.check": (
+        "What it does: plays the specialist inside NitroLearn from each stage of its package, 200 games per stage, and measures how often it does the move from each. It records its successful attempts from the first stage and makes the automatic stages from them: starts 0.5, 1, 2 and 4 seconds before the move. Then it measures those too. The results go into the package's check.json; the lesson's targets come from them.\n"
+        "\n"
+        "When to change it: run it once after importing or making a package, and again whenever its files change (the page says so).\n"
+        "\n"
+        "How to use it: nitro specialist check <name>; it takes a minute or two and prints its results. A package must be checked before it can teach.\n"
+        "\n"
+        "Watch out for: a specialist that never does the move from its first stage cannot teach: check its success reward and min pay. Automatic stages it rarely passes from are left out, with a note.\n"
+        "\n"
+        "Measured: nothing to measure."
+    ),
+    "lesson.reopen_below": (
+        "What it does: after a lesson has graduated, if the bot's success in the lesson games that go on (after graduating) falls below this fraction of the last stage's target, over the latest min games of them, the lesson opens again: full share and full pull until the bot passes the last stage once more. 0.6 means it reopens once the bot does the move less than 60% as often as the target asks.\n"
+        "\n"
+        "When to change it: when the bot keeps learning other moves after a lesson graduated. Teaching a new move can make a bot forget an old one, and this brings the old lesson back by itself.\n"
+        "\n"
+        "How to use it: 0 to 1; 0 (the default) never reopens. Try 0.6. It needs after graduating above 0, or no lesson games are left to measure the move with.\n"
+        "\n"
+        "Watch out for: a value close to 1 reopens the lesson at the first dip, so it may open and close often.\n"
+        "\n"
+        "Measured: not measured."
+    ),
 }
 
 # The "Nerd explanation" of each setting (keys as MORE): how it works inside, the maths where it helps, and a
@@ -4123,6 +4308,159 @@ NERD: dict[str, str] = {
         "bundled = true\n"
         'files = ["recordings/*.rlpr"]\n'
         "air_bias = 1.0\n"
+        "```"
+    ),
+    "lesson.how": (
+        "A lesson adds `lesson` state setters after the bot's own, weighted so lesson k gets share_k of all games (weight_k = share_k / (1 - sum of shares) x the sum of the bot's own weights). In a lesson game one Blue car's rows carry the specialist's own observation and mask; the learner adds pull x KL(specialist || policy) over those rows to each joint step, capped by pull_cap (nitro/lessons.py, nitro/learner.py, nitro_core::lessons).\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "share = 0.2\n"
+        "pull = 1.0\n"
+        "```"
+    ),
+    "lesson.share": (
+        "The lesson's state setter weight is share / (1 - all lessons' shares) x the sum of the bot's own setter weights, so the lesson gets exactly that share of new games; after graduating the setter's weight is scaled by after_graduating (`SetterMix::set_scale`).\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "share = 0.1\n"
+        "```"
+    ),
+    "lesson.pull": (
+        "Per joint step: loss_k = pull_now_k x mean over the step's lesson-k samples of KL(specialist || policy), its gradient added after the PPO backward pass. pull_now = pull x max(floor, 1 - rate / target) below the target, 0 at or above it; rate = successes / max(games, min_games / 4).\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "pull = 0.5\n"
+        "```"
+    ),
+    "lesson.pull_floor": (
+        "`LessonCoach.pull`: below the target the pull is pull x max(pull_floor, 1 - rate / target); at or above the target it is 0; once graduated the floor is 0.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "pull_floor = 0.25\n"
+        "```"
+    ),
+    "lesson.pull_cap": (
+        "`Learner._add_copying`: with g_own the gradient of the step's own loss on the policy (and shared) weights and g_k lesson k's copying gradient there, g_k is scaled by min(1, pull_cap x |g_own| / |g_k|) before it is added. The mean factor per update is the metrics column lesson_<name>_pull_scale.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "pull_cap = 0.1\n"
+        "```"
+    ),
+    "lesson.dummy_players": (
+        "`nitro_core::extras`: each dummy drives toward a spot from `spot()` (opponents goal-side and off the ball's line, teammates behind the play), keeping 1500 uu from the ball, 1100 uu from the learning car and 1000 uu from the ball's next 1.5 s. Its rows are marked -(1 + lesson) and left out of the update; the reward set treats it as silent.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "dummy_players = true\n"
+        "```"
+    ),
+    "lesson.scale_apart": (
+        "With advantage normalisation, each minibatch standardises the advantages per group: group 0 the bot's own samples, group 1 + k lesson k's samples (`_standardised` with groups), each to zero mean and unit spread on its own.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "scale_apart = true\n"
+        "```"
+    ),
+    "lesson.specialist_endings": (
+        "The core runs a second episode clock with the specialist's [terminals]; when it ends the episode and the bot's own clock does not, the lesson game is truncated (bootstrapped from the critic), never terminal.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "specialist_endings = true\n"
+        "```"
+    ),
+    "lesson.graduate_at": (
+        "target = min(1, graduate_at x the specialist's rate from the stage, from check.json). A stage passes when games at it >= min_games and the success rate over the latest min_games games >= target.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "graduate_at = 0.8\n"
+        "```"
+    ),
+    "lesson.reward_weight": (
+        "Each recommended reward is sent to the core with weight = its own weight x reward_weight, no zero-sum, paid only to the learning car of a lesson game (`core_lesson`).\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "reward_weight = 0.5\n"
+        "```"
+    ),
+    "lesson.min_games": (
+        "`_Progress.recent` is a deque of the latest min_games results at the stage; it is cleared when the stage changes.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "min_games = 200\n"
+        "```"
+    ),
+    "lesson.after_graduating": (
+        "After graduating, the lesson's setter scale is after_graduating (`LessonCoach.setter_scale`), its games start from the last stage, and the pull has no floor.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "after_graduating = 0.25\n"
+        "```"
+    ),
+    "lesson.reopen_below": (
+        "`LessonCoach._watch_relapse`: once graduated and with min_games results, if rate < reopen_below x target the lesson's progress is reset to not graduated at its last stage, with a notice in the run log.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "after_graduating = 0.25\n"
+        "reopen_below = 0.6\n"
+        "```"
+    ),
+    "lesson.auto_stages": (
+        "The check records the specialist's successful attempts from its first stage (attempts/checked.csv) and makes a stage per window (0-0.5, 0.5-1, 1-2, 2-4 s before success) with at least 20 moments; one the specialist passes in under 10% of games is left out.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "auto_stages = true\n"
+        "```"
+    ),
+    "lesson.enabled": (
+        "A lesson with enabled = false is not in `active_lessons`: no setter, no teacher, no columns.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "enabled = false\n"
+        "```"
+    ),
+    "specialist.what": (
+        "A package folder holds specialist.toml (name, success reward, recommended lesson settings), settings.toml (the bot's), policy.pt (its policy network), optional starts.toml and rewards.toml, and after a check check.json and attempts/checked.csv (`nitro.specialist`).\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
+        "```"
+    ),
+    "specialist.check": (
+        "`nitro.lessons.check` plays the specialist's policy (sampled) from every stage, 200 games each by default, in its own game settings without dummy players, and writes check.json with each stage's rate.\n"
+        "\n"
+        "```toml\n"
+        "[[lessons]]\n"
+        'specialist = "mawkzy"\n'
         "```"
     ),
 }

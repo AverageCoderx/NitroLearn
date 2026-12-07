@@ -29,6 +29,7 @@ from nitro.model import ActorCritic, copy_inference_weights, fp16_inference_copy
 from nitro.rollout import Rollout
 
 if TYPE_CHECKING:
+    from nitro.lessons import Teachers
     from nitro.replay_mix import CopyStats, ReplayMix
     from nitro.selfplay import SelfPlay
 
@@ -170,6 +171,7 @@ class Trainer:
         concurrent: bool = False,
         card_starts: bool = False,
         fp16_sums: bool = False,
+        teachers: Teachers | None = None,
     ) -> None:
         """`pipelined`: launch the next group's network pass before waiting for the previous group's (the
         launch work then overlaps the GPU's; `env.pipelined_inference`). The collected data is
@@ -177,7 +179,8 @@ class Trainer:
         past versions' passes beside the policy's.
         `card_starts`: with CUDA graphs, the card starts each group's games itself (env.card_starts_games),
         for environments that can be started so (`nitro.envs.EnvPool`). `fp16_sums`: the playing
-        passes' FP16 products keep their sums in FP16 (run.fp16_sums)."""
+        passes' FP16 products keep their sums in FP16 (run.fp16_sums). `teachers`: the specialists of the
+        run's lessons, whose choices the learner pulls the lesson games' learning cars toward."""
         self.envs = envs
         self.model = model
         self.learner = learner
@@ -190,6 +193,7 @@ class Trainer:
         self.concurrent = concurrent
         self.card_starts = card_starts
         self.fp16_sums = fp16_sums
+        self.teachers = teachers
         # Steps copying converted replays after each update ([replay_mix]); set by the training run.
         self.replay_mix: ReplayMix | None = None
         self.truncations = _Truncations()
@@ -322,6 +326,8 @@ class Trainer:
         for attempt in range(_OOM_RETRIES + 1):
             try:
                 given: dict[str, Any] = {"heads": heads} if heads is not None else {}
+                if self.teachers is not None:
+                    given["lessons"] = self.teachers.targets(self.rollout.mask)
                 stats = self.learner.learn(self.rollout, rows, **given)
                 break
             except torch.cuda.OutOfMemoryError as err:
@@ -401,6 +407,8 @@ class Trainer:
             copy_inference_weights(self.inference_model, self.model)
         for engine in self.engines:
             engine.restart()
+        if self.teachers is not None:
+            self.teachers.start()
         # The card starts each group's games itself once its actions are back (env.card_starts_games): the
         # loop only waits for the card, then for the games, and prepares one group while the other plays.
         starts = all(engine.starts_games for engine in self.engines)
@@ -427,6 +435,8 @@ class Trainer:
                     if starts:
                         self._card_started(group, times)
                     self._wait_for_step(group, t - 1, truncations, times)
+                if self.teachers is not None:  # the lesson rows of this observation, before it is replaced
+                    self.teachers.record(t, self.offsets[group], self.envs.groups[group])
                 start = time.perf_counter()
                 # Also stores the results of the group's previous step in the rollout.
                 engine.run(record_previous=t > 0)

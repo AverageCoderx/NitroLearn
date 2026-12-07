@@ -23,6 +23,8 @@ collision_meshes/
 
 # Training runs and their saves, exported bots (nitro export), A/B comparisons (nitro ab)
 runs/
+# Specialist packages (nitro specialist package / import): your own, never in git.
+specialists/
 /saves/
 bots/
 ab/

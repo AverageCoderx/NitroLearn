@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::actions::{ActionTable, MaskRule};
 use crate::env::EnvRules;
+use crate::lessons::{LessonConfig, Lessons};
 use crate::obs::ObsKind;
 use crate::rewards::RewardTerm;
 use crate::setters::{SetterMix, WeightedSetter};
@@ -54,6 +55,9 @@ pub struct PoolConfig {
     /// on request; none by default.
     #[serde(default)]
     pub views: Vec<ViewConfig>,
+    /// Lessons from specialist bots (`crate::lessons`); their games are `lesson` state setters.
+    #[serde(default)]
+    pub lessons: Vec<LessonConfig>,
 }
 
 impl PoolConfig {
@@ -132,6 +136,23 @@ impl PoolConfig {
             if !self.observation.pads() {
                 return Err("ball_prediction needs the native or nitro_v2 observation".to_owned());
             }
+        }
+        if let Some(problem) = self.lessons.iter().find_map(LessonConfig::problem) {
+            return Err(problem);
+        }
+        if let Some(lesson) = self
+            .state_setters
+            .iter()
+            .filter_map(|s| s.kind.lesson())
+            .find(|&l| l >= self.lessons.len())
+        {
+            return Err(format!(
+                "a lesson state setter names lesson {lesson}, but there are {} lessons",
+                self.lessons.len()
+            ));
+        }
+        if !self.lessons.is_empty() && !self.team_sizes.is_empty() {
+            return Err("lessons need one game size (no team_sizes)".to_owned());
         }
         if !self.views.is_empty() && !self.team_sizes.is_empty() {
             return Err("other models' views need one game size (no team_sizes)".to_owned());
@@ -270,6 +291,13 @@ impl PoolConfig {
     pub fn rules(&self) -> Result<EnvRules, String> {
         let actions = ActionTable::new();
         let setters = SetterMix::new(self.state_setters.clone(), self.team_size, self.opponents)?;
+        let lessons = Lessons::new(
+            self.lessons.clone(),
+            self.team_size,
+            self.opponents,
+            self.tick_skip,
+            actions.len(),
+        )?;
         let ball_prediction =
             crate::ball_prediction::decisions(&self.ball_prediction, self.tick_skip)?;
         // The games predict as far as the furthest reader: this observation or another model's view.
@@ -279,6 +307,16 @@ impl PoolConfig {
                 .prediction(self.tick_skip)
                 .map_err(|err| format!("a model's view: {err}"))?;
             prediction_len = prediction_len.max(steps.last().copied().unwrap_or(0));
+        }
+        // A lesson's specialist may read a ball prediction too.
+        for lesson in &lessons.lessons {
+            prediction_len = prediction_len.max(lesson.prediction.last().copied().unwrap_or(0));
+        }
+        // A graduated lesson's games are rarer from the very first game of these environments.
+        for index in 0..setters.len() {
+            if let Some(lesson) = setters.kind(index).lesson() {
+                setters.set_scale(index, lessons.lessons[lesson].config.share_scale);
+            }
         }
         Ok(EnvRules {
             team_size: self.team_size,
@@ -295,6 +333,7 @@ impl PoolConfig {
             setters,
             actions,
             shuffle_slots: self.shuffle_slots,
+            lessons,
         })
     }
 }

@@ -278,7 +278,7 @@ def _pth_paths(site: Path, encoding: str = "utf-8") -> list[str]:
         "before = list(sys.path)\n"
         "for name in sorted(n for n in __import__('os').listdir(sys.argv[1]) if n.endswith('.pth')):\n"
         "    site.addpackage(sys.argv[1], name, set())\n"
-        "print(repr([p for p in sys.path if p not in before]))\n"
+        "print(ascii([p for p in sys.path if p not in before]))\n"
     )
     assert site_module.addpackage  # the function the script drives
     done = subprocess.run(
@@ -291,7 +291,7 @@ def _pth_paths(site: Path, encoding: str = "utf-8") -> list[str]:
     )
     assert done.returncode == 0, done.stderr
     assert "Error processing line" not in done.stderr, done.stderr
-    return list(eval(done.stdout.strip()))  # our own script's repr of a list
+    return list(eval(done.stdout.strip()))  # our own script's ascii() of a list (-I ignores PYTHONIOENCODING)
 
 
 @pytest.mark.parametrize("name", ["José", "Łukasz", "Müller Á"])

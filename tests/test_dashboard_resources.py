@@ -130,9 +130,9 @@ def test_settings_files_start_new_bots_and_reward_sets_are_saved_to_my_settings(
     api = Api(root, runs)
     api.add_resource_paths([str(f["settings.toml"]), str(f["broken.toml"])])
     sources = api.settings_sources()["sources"]
-    assert [s["group"] for s in sources] == ["preset"] * 4 + ["my-settings", "library"]
+    assert [s["group"] for s in sources] == ["preset"] * 5 + ["my-settings", "library"]
     assert sources[3]["id"] == "gco_1v1_starter" and "GCO learning signals" in sources[3]["about"]
-    mine, added = sources[4], sources[5]
+    mine, added = sources[5], sources[6]
     assert mine["team_size"] == 3 and added["team_size"] == 1, "the broken file is not offered"
     assert api.wizard(mine["id"])["team_size"] == 3
     made = api.create_bot("mine-bot", mine["id"], {"ppo.policy_lr": "2e-4"})

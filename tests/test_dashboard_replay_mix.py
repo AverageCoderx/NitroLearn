@@ -99,7 +99,7 @@ def test_the_tab_in_the_page(tmp_path: Path, store: Path) -> None:
             tab.fill("#settings-search", "copy step")
             tab.wait_for_selector("text=Copying replays while training has its own tab.")
             tabs = tab.locator(".tabs button").all_text_contents()
-            assert tabs.index("Replays in training") == tabs.index("Starts") + 1, "beside Starts"
+            assert tabs.index("Replays in training") == tabs.index("Lessons") + 1, "after Starts and Lessons"
             tab.click("[data-tab=replays]")
             for key in ("enabled", "share", "lr", "minibatch", "kickoff_only_seconds", "replays"):
                 tab.wait_for_selector(f"[data-item='replay_mix.{key}']")

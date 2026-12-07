@@ -3,9 +3,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rocketsim::{Mat3A, Vec3A};
+
 use crate::actions::{ActionTable, MaskRule};
 use crate::ball_prediction::BallPath;
 use crate::capture::Capture;
+use crate::lessons::Lessons;
 use crate::mechanics::Mechanics;
 use crate::obs::ObsKind;
 use crate::rewards::{RewardSet, RewardStats, RewardTerm};
@@ -53,6 +56,8 @@ pub struct EnvRules {
     pub actions: ActionTable,
     /// Each episode every car takes a random place among its team's in the padded observation.
     pub shuffle_slots: bool,
+    /// Lessons from specialist bots; their games are started by `lesson` state setters.
+    pub lessons: Lessons,
 }
 
 impl EnvRules {
@@ -154,6 +159,33 @@ pub fn kickoff_class(cars: &[CarSnapshot]) -> i8 {
         .unwrap_or(-1)
 }
 
+/// One finished lesson game.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LessonRecord {
+    pub env: u32,
+    pub episode: i64,
+    pub lesson: u16,
+    /// The stage it started at (0 = closest to the move).
+    pub stage: u16,
+    /// The learning car.
+    pub car: u32,
+    pub seconds: f32,
+    /// Seconds into the game when the success reward had paid enough; NaN if it never did.
+    pub success_seconds: f32,
+}
+
+/// The lesson game an environment is playing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ActiveLesson {
+    lesson: usize,
+    car: usize,
+    stage: usize,
+    paid: f32,
+    success_seconds: f32,
+    /// The other cars are dummy players.
+    dummies: bool,
+}
+
 /// What environments did since their stats were last taken.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EnvStats {
@@ -168,6 +200,8 @@ pub struct EnvStats {
     pub prediction_time: Duration,
     pub predictions_fresh: u64,
     pub episodes: Vec<EpisodeRecord>,
+    /// Lesson games that ended.
+    pub lessons: Vec<LessonRecord>,
     /// With mixed game sizes: `play` per players a side (index = the size); empty otherwise.
     pub play_by_size: Vec<PlayStats>,
 }
@@ -191,6 +225,7 @@ impl EnvStats {
             prediction_time,
             predictions_fresh,
             episodes,
+            lessons,
             play_by_size,
         } = self;
         rewards.reset(reward_terms);
@@ -201,6 +236,7 @@ impl EnvStats {
         *prediction_time = Duration::ZERO;
         *predictions_fresh = 0;
         episodes.clear();
+        lessons.clear();
         play_by_size.clear();
     }
 
@@ -213,6 +249,7 @@ impl EnvStats {
         self.prediction_time += other.prediction_time;
         self.predictions_fresh += other.predictions_fresh;
         self.episodes.extend_from_slice(&other.episodes);
+        self.lessons.extend_from_slice(&other.lessons);
         if self.play_by_size.len() < other.play_by_size.len() {
             self.play_by_size
                 .resize(other.play_by_size.len(), PlayStats::default());
@@ -409,6 +446,13 @@ pub struct AgentRows<'a> {
     pub step: &'a mut [i32],
     /// For truncated cars: the last observation before the reset (value bootstrap); untouched otherwise.
     pub final_obs: &'a mut [f32],
+    /// Per car: 0, or 1 + the lesson the car is the learning car of; a lesson game's dummy player
+    /// -(1 + the lesson), so the trainer leaves its rows out.
+    pub lesson: &'a mut [i32],
+    /// Per car, for a learning car: the specialist's observation (`Lessons::obs_width` wide, zero-padded)
+    /// and its action mask (`Lessons::mask_width`).
+    pub lesson_obs: &'a mut [f32],
+    pub lesson_mask: &'a mut [u8],
 }
 
 pub struct Env {
@@ -449,6 +493,16 @@ pub struct Env {
     predicted: Vec<Body>,
     /// The team that scored in the last step, which ended the episode; None after any other step.
     last_goal: Option<Team>,
+    /// The lesson game being played, if this episode is one.
+    lesson: Option<ActiveLesson>,
+    /// Per lesson: its own rewards and its success reward.
+    lesson_rewards: Vec<(RewardSet, RewardSet)>,
+    lesson_paid: Vec<f32>,
+    lesson_stats: RewardStats,
+    /// Per lesson: its specialist's own endings, if the lesson ends games there.
+    lesson_clocks: Vec<Option<EpisodeClock>>,
+    /// Per car: a dummy player of the current lesson game, which drives itself and earns nothing.
+    silent: Vec<bool>,
     /// Every step as the rewards see it, when a test records them.
     #[cfg(test)]
     record: Option<Vec<RecordedStep>>,
@@ -484,7 +538,40 @@ impl Env {
         let cars = sim.num_cars();
         let ball_path = (rules.prediction_len > 0)
             .then(|| BallPath::for_observation(rules.tick_skip, rules.prediction_len));
+        let lesson_rewards = rules
+            .lessons
+            .lessons
+            .iter()
+            .map(|lesson| {
+                (
+                    RewardSet::new(lesson.config.rewards.clone(), rules.tick_skip),
+                    RewardSet::new(vec![lesson.config.success.clone()], rules.tick_skip),
+                )
+            })
+            .collect();
+        let lesson_clocks = rules
+            .lessons
+            .lessons
+            .iter()
+            .map(|lesson| lesson.config.terminals.map(EpisodeClock::new))
+            .collect();
         let mut env = Self {
+            lesson: None,
+            lesson_rewards,
+            lesson_paid: vec![0.0; cars],
+            // Room for the most terms of any lesson's sets (its own rewards, or its one success reward);
+            // what they pay is not logged.
+            lesson_stats: RewardStats::new(
+                rules
+                    .lessons
+                    .lessons
+                    .iter()
+                    .map(|l| l.config.rewards.len().max(1))
+                    .max()
+                    .unwrap_or(0),
+            ),
+            lesson_clocks,
+            silent: vec![false; cars],
             rewards: RewardSet::new(rules.rewards.clone(), rules.tick_skip),
             counted: vec![true; cars],
             stats: EnvStats::new(rules.rewards.len()),
@@ -540,6 +627,26 @@ impl Env {
             .setters
             .apply(&mut self.sim, &mut self.rng, &mut self.prev);
         self.setter = setter as u8;
+        self.lesson = self.rules.setters.kind(setter).lesson().map(|lesson| {
+            let config = &self.rules.lessons.lessons[lesson];
+            let (car, stage) = config.start(&mut self.sim, &mut self.rng, &mut self.prev);
+            let (own, success) = &mut self.lesson_rewards[lesson];
+            own.reset();
+            success.reset();
+            ActiveLesson {
+                lesson,
+                car,
+                stage,
+                paid: 0.0,
+                success_seconds: f32::NAN,
+                dummies: config.config.dummy_players,
+            }
+        });
+        self.silent.fill(false);
+        if let Some(active) = self.lesson.filter(|active| active.dummies) {
+            self.place_dummies(active.car);
+        }
+        self.rewards.set_silent(&self.silent);
         for car in 0..self.sim.num_cars() {
             self.sim.set_controls(car, Controls::default());
         }
@@ -557,7 +664,13 @@ impl Env {
             capture.restart(&mut self.sim, &self.last_actions);
         }
         self.clock.restart(&self.snap);
-        // Read here, after the setter: where the cars start.
+        if let Some(clock) = self
+            .lesson
+            .and_then(|active| self.lesson_clocks[active.lesson].as_mut())
+        {
+            clock.restart(&self.snap);
+        }
+        // Read here, after the setter, a lesson's places and the dummy players: where the cars start.
         let kickoff = match self.rules.setters.kind(setter) {
             SetterKind::Kickoff { .. } => kickoff_class(&self.snap.cars),
             _ => -1,
@@ -608,6 +721,29 @@ impl Env {
     /// Players a side in this arena (mixed game sizes).
     pub fn team_size(&self) -> usize {
         self.sim.num_cars() / if self.rules.opponents { 2 } else { 1 }
+    }
+
+    /// A lesson game's dummy players start at their places, facing the ball, some on the move, and are
+    /// silent for the rewards.
+    fn place_dummies(&mut self, learner: usize) {
+        self.sim.read(&mut self.prev);
+        for car in 0..self.sim.num_cars() {
+            if car == learner {
+                continue;
+            }
+            self.silent[car] = true;
+            let spot = crate::extras::spot(&self.prev, car, learner);
+            let to_ball = self.prev.ball.pos - spot;
+            let rot = Mat3A::from_rotation_z(to_ball.y.atan2(to_ball.x));
+            let body = Body {
+                pos: Vec3A::new(spot.x, spot.y, 17.0),
+                rot,
+                vel: rot.x_axis * (self.rng.f32() * 900.0),
+                ang_vel: Vec3A::ZERO,
+            };
+            self.sim
+                .place_car(car, body, 20.0 + self.rng.f32() * 80.0, true);
+        }
     }
 
     fn episode_id(&self) -> i64 {
@@ -739,6 +875,40 @@ impl Env {
         }
         rows.episode.fill(self.episode_id());
         rows.step.fill(self.step_in_episode);
+        rows.lesson.fill(0);
+        if let Some(active) = self.lesson {
+            let lessons = &self.rules.lessons;
+            let (width, masks) = (lessons.obs_width, lessons.mask_width());
+            let car = active.car;
+            for (row, &silent) in rows.lesson.iter_mut().zip(&self.silent) {
+                if silent {
+                    *row = -(active.lesson as i32 + 1);
+                }
+            }
+            rows.lesson[car] = active.lesson as i32 + 1;
+            lessons.lessons[active.lesson].view(
+                &self.snap,
+                car,
+                self.last_actions[car],
+                &self.path_now,
+                &self.rules.actions,
+                &mut rows.lesson_obs[car * width..(car + 1) * width],
+                &mut rows.lesson_mask[car * masks..(car + 1) * masks],
+            );
+        }
+    }
+
+    /// The moment the learning car of a lesson game is in (`crate::snapshots`), with the episode and its
+    /// step: for recording a specialist's successful attempts.
+    pub fn lesson_moment(&self) -> Option<(i64, i32, [f32; 41])> {
+        let car = self.lesson?.car;
+        let (state, detail) = (&self.snap.cars[car], &self.events.details[car]);
+        let moment = crate::snapshots::record(state, detail, self.snap.ball);
+        Some((
+            self.episode_id(),
+            self.step_in_episode,
+            crate::snapshots::to_values(&moment),
+        ))
     }
 
     /// Plays one step with `actions` (indices into the action table, one per car).
@@ -766,6 +936,9 @@ impl Env {
         for (car, &action) in actions.iter().enumerate() {
             self.input.controls[car] = if let Some((script, memory)) = &mut self.scripted[car] {
                 crate::scripted::controls(*script, &self.snap, car, memory)
+            } else if self.silent[car] {
+                // A lesson game's dummy player drives itself; the action chosen for it is not used.
+                crate::extras::controls(&self.snap, car, self.lesson.map_or(0, |active| active.car))
             } else {
                 rules.actions.controls(action as usize)
             };
@@ -829,17 +1002,41 @@ impl Env {
         std::mem::swap(&mut self.events.details, &mut self.events.prev_details);
         self.sim.details(&mut self.events);
         self.events.tick = self.sim.tick();
-        let ending = self
-            .clock
-            .advance(rules.tick_skip, &self.snap, &self.events, &mut self.rng);
+        let mut ending =
+            self.clock
+                .advance(rules.tick_skip, &self.snap, &self.events, &mut self.rng);
+        if let Some(active) = self.lesson {
+            let max = rules.lessons.lessons[active.lesson].config.max_seconds;
+            if ending == Ending::Continues && self.clock.ticks() as f32 / TICK_RATE >= max {
+                ending = Ending::Truncated;
+            }
+            // Where the specialist's own game would have ended, the lesson game is cut short: what the
+            // specialist would choose after that is from games it never played.
+            if let Some(clock) = self.lesson_clocks[active.lesson].as_mut() {
+                let own = clock.advance(rules.tick_skip, &self.snap, &self.events, &mut self.rng);
+                if ending == Ending::Continues && own != Ending::Continues {
+                    ending = Ending::Truncated;
+                }
+            }
+        }
         self.tracker
             .update(self.clock.ticks(), &self.prev, &self.snap, &self.events);
-        self.stats.play.add(&self.snap, &self.events, &self.counted);
+        // A lesson game's dummy players count for no statistics.
+        let counted: std::borrow::Cow<'_, [bool]> = if self.silent.contains(&true) {
+            self.counted
+                .iter()
+                .zip(&self.silent)
+                .map(|(&counted, &silent)| counted && !silent)
+                .collect()
+        } else {
+            std::borrow::Cow::Borrowed(&self.counted)
+        };
+        self.stats.play.add(&self.snap, &self.events, &counted);
         self.mechanics.update(
             &self.prev,
             &self.snap,
             &self.events,
-            &self.counted,
+            &counted,
             &mut self.stats.play,
         );
         if let Some(capture) = &mut self.capture {
@@ -863,10 +1060,51 @@ impl Env {
             &self.prev,
             &self.snap,
             &self.events,
-            &self.counted,
+            &counted,
             rows.reward,
             &mut self.stats.rewards,
         );
+        drop(counted);
+        let episode = self.episode_id();
+        if let Some(active) = &mut self.lesson {
+            let car = active.car;
+            let (own, success) = &mut self.lesson_rewards[active.lesson];
+            own.compute(
+                &self.prev,
+                &self.snap,
+                &self.events,
+                &self.counted,
+                &mut self.lesson_paid,
+                &mut self.lesson_stats,
+            );
+            rows.reward[car] += self.lesson_paid[car];
+            success.compute(
+                &self.prev,
+                &self.snap,
+                &self.events,
+                &self.counted,
+                &mut self.lesson_paid,
+                &mut self.lesson_stats,
+            );
+            active.paid += self.lesson_paid[car];
+            let seconds = self.clock.ticks() as f32 / TICK_RATE;
+            if active.success_seconds.is_nan()
+                && active.paid >= rules.lessons.lessons[active.lesson].config.min_pay
+            {
+                active.success_seconds = seconds;
+            }
+            if ending != Ending::Continues {
+                self.stats.lessons.push(LessonRecord {
+                    env: self.id,
+                    episode,
+                    lesson: active.lesson as u16,
+                    stage: active.stage as u16,
+                    car: car as u32,
+                    seconds,
+                    success_seconds: active.success_seconds,
+                });
+            }
+        }
         rows.terminal.fill(u8::from(ending == Ending::Terminal));
         rows.truncated.fill(u8::from(ending == Ending::Truncated));
         ending
@@ -984,6 +1222,8 @@ pub(crate) fn record_episodes(
         agents: cars,
         obs_size: rules.obs_size(),
         num_actions: rules.actions.len(),
+        lesson_obs_size: 0,
+        lesson_actions: 0,
     });
     let mut env = Env::new(Arc::clone(&rules), 0, seed);
     env.record = Some(Vec::with_capacity(steps));
@@ -1001,6 +1241,9 @@ pub(crate) fn record_episodes(
             episode: &mut owned.episode,
             step: &mut owned.step,
             final_obs: &mut owned.final_obs,
+            lesson: &mut owned.lesson,
+            lesson_obs: &mut owned.lesson_obs,
+            lesson_mask: &mut owned.lesson_mask,
         };
         env.step(&actions, &mut rows);
         ended.push(owned.terminal[0] != 0 || owned.truncated[0] != 0);
@@ -1097,6 +1340,9 @@ mod tests {
             episode: &mut owned.episode,
             step: &mut owned.step,
             final_obs: &mut owned.final_obs,
+            lesson: &mut owned.lesson,
+            lesson_obs: &mut owned.lesson_obs,
+            lesson_mask: &mut owned.lesson_mask,
         }
     }
 
@@ -1163,6 +1409,8 @@ mod tests {
             agents: 4,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         };
         let mut endings = 0;
         for capture in [false, true] {
@@ -1229,6 +1477,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let mut env = Env::new(Arc::clone(&rules), 0, 5);
         let mut rng = fastrand::Rng::with_seed(3);
@@ -1300,6 +1550,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let drive = (0..NUM_ACTIONS)
             .find(|&i| {
@@ -1387,6 +1639,8 @@ mod tests {
             agents: 1,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         // Eight drop heights, so the first contact falls on every phase of the 8-tick step.
         for k in 0..8 {
@@ -1435,6 +1689,8 @@ mod tests {
             agents: 2,
             obs_size: size,
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let mut rng = fastrand::Rng::with_seed(3);
         let (mut truncations, mut goals) = (0, 0);
@@ -1522,6 +1778,8 @@ mod tests {
             agents: 1,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         env.sim.place(ball, &[(car, 0.0, false)]);
         for _ in 0..150 {
@@ -1695,6 +1953,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let mut rng = fastrand::Rng::with_seed(4);
         // The physics is mirror-symmetric up to float rounding (about 4e-6 after one step), not bit-exact.
@@ -1745,6 +2005,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         };
         let (mut a, mut b) = (OwnedBuffers::new(shape), OwnedBuffers::new(shape));
         let terms = rules.rewards.len();
@@ -1942,6 +2204,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let mut env = Env::new(Arc::clone(&rules), 0, 5);
         let mut records = Vec::new();
@@ -1972,6 +2236,293 @@ mod tests {
         assert!(
             kickoffs > 10 && touched > 2,
             "{kickoffs} kickoffs, {touched} touched"
+        );
+    }
+
+    /// Every game here is a lesson game: one Blue car is the learning car, with the specialist's own
+    /// view (a lone car's native observation, which is its own observation without the opponent) and mask;
+    /// the lesson's reward is paid to it alone; the game ends at the lesson's time limit and is recorded.
+    #[test]
+    fn a_lesson_game_gives_one_blue_car_the_specialists_view_and_ends_at_its_time_limit() {
+        use crate::setters::{SetterKind, WeightedSetter};
+        if !meshes_loaded() {
+            return;
+        }
+        let mut config = pool_config(1, 1, 1, 9);
+        config.rewards.clear();
+        config.lessons = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "lone", "observation": "native", "team_size": 1, "opponents": false,
+                "action_masks": "standard",
+                "rewards": [{"kind": {"name": "air"}, "weight": 2.0, "zero_sum": null},
+                            {"kind": {"name": "face_ball"}, "weight": 0.5, "zero_sum": null}],
+                "success": {"kind": {"name": "touch_ball"}, "weight": 1.0, "zero_sum": null},
+                "min_pay": 0.5, "max_seconds": 1.0,
+                "stages": [{"setters": [{"kind": {"name": "ball_touch", "min_distance_uu": 300.0,
+                                                  "max_distance_uu": 500.0}, "weight": 1.0}]}]
+            }))
+            .unwrap(),
+        ];
+        config.state_setters = vec![WeightedSetter {
+            kind: SetterKind::Lesson { lesson: 0 },
+            weight: 1.0,
+        }];
+        let rules = Arc::new(config.rules().unwrap());
+        let width = rules.lessons.obs_width;
+        assert!(
+            width > 0 && width < rules.obs_size(),
+            "a lone car sees less than a 1v1 car"
+        );
+        let mut owned = OwnedBuffers::new(BufferShape {
+            agents: 2,
+            obs_size: rules.obs_size(),
+            num_actions: rules.actions.len(),
+            lesson_obs_size: width,
+            lesson_actions: rules.lessons.mask_width(),
+        });
+        let mut env = Env::new(Arc::clone(&rules), 0, 5);
+        env.write_observations(&mut rows(&mut owned));
+        assert_eq!(
+            owned.lesson,
+            [1, 0],
+            "Blue's car (the only Blue car) learns"
+        );
+        assert!(owned.lesson_obs[..width].iter().any(|&x| x != 0.0));
+        assert!(
+            owned.lesson_obs[width..].iter().all(|&x| x == 0.0),
+            "the other car has no view"
+        );
+        assert!(
+            owned.lesson_mask[..rules.actions.len()]
+                .iter()
+                .any(|&m| m != 0)
+        );
+        let (view, me) = crate::lessons::view_of(&env.snap, 0, 1, false);
+        let mut own = vec![0.0; width];
+        rules.obs.build(&view, me, env.last_actions[0], 0, &mut own);
+        assert_eq!(
+            own,
+            owned.lesson_obs[..width],
+            "the specialist's view, as its own game would show it"
+        );
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            let ending = env.advance(&[0, 0], &mut rows(&mut owned));
+            if ending == Ending::Continues {
+                assert_eq!(
+                    owned.reward[1], 0.0,
+                    "the lesson's reward is the learning car's alone"
+                );
+                continue;
+            }
+            assert_eq!(
+                ending,
+                Ending::Truncated,
+                "ended by the lesson's time limit"
+            );
+            break;
+        }
+        assert_eq!(
+            steps,
+            (TICK_RATE / rules.tick_skip as f32).ceil() as usize,
+            "1 s of decisions"
+        );
+        let record = env.take_stats().lessons;
+        assert_eq!(record.len(), 1);
+        assert_eq!(
+            (record[0].lesson, record[0].stage, record[0].car),
+            (0, 0, 0)
+        );
+        assert!((record[0].seconds - 1.0).abs() < 0.01);
+    }
+
+    /// With dummy players, a 2v2 lesson game's other three cars drive themselves (not the actions
+    /// given), start at their places, earn nothing (zero-sum included), are marked for the trainer to leave
+    /// out, and keep off the ball while the learning car plays it.
+    #[test]
+    fn a_lesson_games_dummy_players_drive_themselves_earn_nothing_and_keep_off_the_ball() {
+        use crate::setters::{SetterKind, WeightedSetter};
+        if !meshes_loaded() {
+            return;
+        }
+        let mut config = pool_config(1, 1, 1, 4);
+        config.team_size = 2;
+        config.rewards = serde_json::from_value(serde_json::json!([
+            {"kind": {"name": "touch_ball"}, "weight": 1.0,
+             "zero_sum": {"team_spirit": 0.5, "opponent_scale": 1.0}},
+            {"kind": {"name": "pickup_boost"}, "weight": 1.0, "zero_sum": null}
+        ]))
+        .unwrap();
+        config.lessons = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "lone", "observation": "native", "team_size": 1, "opponents": false,
+                "action_masks": "standard", "rewards": [],
+                "success": {"kind": {"name": "touch_ball"}, "weight": 1.0, "zero_sum": null},
+                "min_pay": 0.5, "max_seconds": 4.0, "dummy_players": true,
+                "stages": [{"setters": [{"kind": {"name": "ball_touch", "min_distance_uu": 300.0,
+                                                  "max_distance_uu": 900.0}, "weight": 1.0}]}]
+            }))
+            .unwrap(),
+        ];
+        config.state_setters = vec![WeightedSetter {
+            kind: SetterKind::Lesson { lesson: 0 },
+            weight: 1.0,
+        }];
+        let rules = Arc::new(config.rules().unwrap());
+        let mut owned = OwnedBuffers::new(BufferShape {
+            agents: 4,
+            obs_size: rules.obs_size(),
+            num_actions: rules.actions.len(),
+            lesson_obs_size: rules.lessons.obs_width,
+            lesson_actions: rules.lessons.mask_width(),
+        });
+        let mut env = Env::new(Arc::clone(&rules), 0, 6);
+        env.write_observations(&mut rows(&mut owned));
+        // Every car is given the action that drives the learning car at the ball (full throttle, the
+        // nearest steer), so the ball is played hard around the dummies, which ignore it.
+        let chase = |snap: &GameSnapshot, car: usize| {
+            let body = &snap.cars[car].body;
+            let local = body.rot.transpose() * (snap.ball.pos - body.pos);
+            let steer = (local.y.atan2(local.x) * 2.5).clamp(-1.0, 1.0);
+            (0..rules.actions.len())
+                .filter(|&a| {
+                    let c = rules.actions.controls(a);
+                    c.throttle == 1.0 && !c.jump && !c.handbrake
+                })
+                .min_by(|&a, &b| {
+                    let d = |a: usize| (rules.actions.controls(a).steer - steer).abs();
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap() as i32
+        };
+        let (mut games, mut steps, mut dummy_touches, mut learner_touches) = (0, 0, 0, 0);
+        let mut ignored = false;
+        while games < 40 {
+            let learner = env.lesson.unwrap().car;
+            let action = chase(&env.snap, learner);
+            let dummies: Vec<usize> = (0..4).filter(|&c| c != learner).collect();
+            for &d in &dummies {
+                assert_eq!(owned.lesson[d], -1, "a dummy's rows are marked");
+                let spot = crate::extras::spot(&env.snap, d, learner);
+                if env.step_in_episode == 0 {
+                    assert!(env.snap.cars[d].body.pos.distance(env.snap.ball.pos) > 1000.0);
+                    assert!(
+                        spot.distance(Vec3A::new(
+                            env.snap.cars[d].body.pos.x,
+                            env.snap.cars[d].body.pos.y,
+                            0.0
+                        )) < 600.0,
+                        "starts near its place"
+                    );
+                }
+            }
+            assert_eq!(owned.lesson[learner], 1);
+            let ending = env.advance(&[action; 4], &mut rows(&mut owned));
+            steps += 1;
+            for &d in &dummies {
+                assert_eq!(owned.reward[d], 0.0, "a dummy earns nothing");
+                dummy_touches += usize::from(env.events.cars[d].touched_ball);
+                ignored |= env.last_actions[d] != rules.actions.controls(action as usize);
+            }
+            learner_touches += usize::from(env.events.cars[learner].touched_ball);
+            if ending != Ending::Continues {
+                games += 1;
+            }
+            env.conclude(ending, &mut rows(&mut owned));
+        }
+        assert!(ignored, "the dummies drive themselves");
+        assert!(
+            learner_touches > 80,
+            "the learning car plays the ball ({learner_touches} touches)"
+        );
+        assert_eq!(
+            dummy_touches, 0,
+            "no dummy touched the ball in {games} games, {steps} steps"
+        );
+    }
+
+    /// With the specialist's own endings, a lesson game is cut short (truncated) where the specialist's
+    /// game would have ended (here: at its first touch of the ball), though the bot's own game goes on.
+    #[test]
+    fn a_lesson_game_is_cut_short_where_the_specialists_own_game_would_end() {
+        use crate::setters::{SetterKind, WeightedSetter};
+        if !meshes_loaded() {
+            return;
+        }
+        let mut config = pool_config(1, 1, 1, 2);
+        config.terminals.no_touch_seconds = 0.0;
+        config.lessons = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "lone", "observation": "native", "team_size": 1, "opponents": false,
+                "action_masks": "standard", "rewards": [],
+                "success": {"kind": {"name": "touch_ball"}, "weight": 1.0, "zero_sum": null},
+                "min_pay": 0.5, "max_seconds": 4.0, "dummy_players": true,
+                "terminals": {"no_touch_seconds": 0.0, "max_episode_seconds": 0.0, "end_on_touch": true,
+                              "end_on_landing": false},
+                "stages": [{"setters": [{"kind": {"name": "ball_touch", "min_distance_uu": 300.0,
+                                                  "max_distance_uu": 900.0}, "weight": 1.0}]}]
+            }))
+            .unwrap(),
+        ];
+        config.state_setters = vec![WeightedSetter {
+            kind: SetterKind::Lesson { lesson: 0 },
+            weight: 1.0,
+        }];
+        let rules = Arc::new(config.rules().unwrap());
+        assert!(
+            !rules.terminals.end_on_touch,
+            "the bot's own game goes on after a touch"
+        );
+        let mut owned = OwnedBuffers::new(BufferShape {
+            agents: 2,
+            obs_size: rules.obs_size(),
+            num_actions: rules.actions.len(),
+            lesson_obs_size: rules.lessons.obs_width,
+            lesson_actions: rules.lessons.mask_width(),
+        });
+        let mut env = Env::new(Arc::clone(&rules), 0, 6);
+        env.write_observations(&mut rows(&mut owned));
+        let chase = |snap: &GameSnapshot, car: usize| {
+            let body = &snap.cars[car].body;
+            let local = body.rot.transpose() * (snap.ball.pos - body.pos);
+            let steer = (local.y.atan2(local.x) * 2.5).clamp(-1.0, 1.0);
+            (0..rules.actions.len())
+                .filter(|&a| {
+                    let c = rules.actions.controls(a);
+                    c.throttle == 1.0 && !c.jump && !c.handbrake
+                })
+                .min_by(|&a, &b| {
+                    let d = |a: usize| (rules.actions.controls(a).steer - steer).abs();
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap() as i32
+        };
+        let (mut touched_games, mut games) = (0, 0);
+        while games < 20 {
+            let learner = env.lesson.unwrap().car;
+            let action = chase(&env.snap, learner);
+            let ending = env.advance(&[action; 2], &mut rows(&mut owned));
+            let touched = env.events.cars[learner].touched_ball;
+            if env.snap.goal_scored.is_none() {
+                assert_eq!(
+                    ending != Ending::Continues,
+                    touched || env.clock.ticks() as f32 / TICK_RATE >= 4.0,
+                    "ends at the specialist's touch or the time limit"
+                );
+                if touched {
+                    assert_eq!(ending, Ending::Truncated, "cut short, not the game's end");
+                }
+            }
+            if ending != Ending::Continues {
+                games += 1;
+                touched_games += usize::from(touched);
+            }
+            env.conclude(ending, &mut rows(&mut owned));
+        }
+        assert!(
+            touched_games > 10,
+            "{touched_games} of {games} games ended at a touch"
         );
     }
 }

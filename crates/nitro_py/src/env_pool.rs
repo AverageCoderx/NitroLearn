@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use nitro_core::config::PoolConfig;
 use nitro_core::driver::PoolDriver;
-use nitro_core::env::{EnvStats, EpisodeRecord, PlayStats};
+use nitro_core::env::{EnvStats, EpisodeRecord, LessonRecord, PlayStats};
 use nitro_core::pool::{self, BufferShape, GroupBuffers, RawBuffers, Work};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -20,10 +20,12 @@ enum Columns {
     None,
     Obs,
     Actions,
+    LessonObs,
+    LessonActions,
 }
 
 /// Attribute name, dtype and row width of every tensor a group needs, in `RawBuffers` order.
-const TENSORS: [(&str, &str, Columns); 9] = [
+const TENSORS: [(&str, &str, Columns); 12] = [
     ("obs", "torch.float32", Columns::Obs),
     ("mask", "torch.bool", Columns::Actions),
     ("reward", "torch.float32", Columns::None),
@@ -33,6 +35,9 @@ const TENSORS: [(&str, &str, Columns); 9] = [
     ("step", "torch.int32", Columns::None),
     ("final_obs", "torch.float32", Columns::Obs),
     ("actions", "torch.int32", Columns::None),
+    ("lesson", "torch.int32", Columns::None),
+    ("lesson_obs", "torch.float32", Columns::LessonObs),
+    ("lesson_mask", "torch.bool", Columns::LessonActions),
 ];
 
 /// A group's tensors, held so they outlive any work that writes into them.
@@ -59,6 +64,8 @@ struct PyEnvStats {
     prediction_seconds: f64,
     predictions_fresh: u64,
     episodes: Vec<PyEpisodeRecord>,
+    /// Lesson games that ended.
+    lessons: Vec<PyLessonRecord>,
     /// Gameplay statistics of the counted cars (`nitro_core::env::PlayStats`) by name.
     play: std::collections::HashMap<&'static str, f64>,
     /// With mixed game sizes: the same per players a side; empty otherwise.
@@ -95,6 +102,33 @@ fn play_by_name(play: &PlayStats) -> std::collections::HashMap<&'static str, f64
     ]
     .into_iter()
     .collect()
+}
+
+/// One finished lesson game (`nitro_core::env::LessonRecord`).
+#[pyclass(frozen, get_all, skip_from_py_object, name = "LessonRecord")]
+#[derive(Clone)]
+struct PyLessonRecord {
+    env: u32,
+    episode: i64,
+    lesson: u16,
+    stage: u16,
+    car: u32,
+    seconds: f32,
+    success_seconds: f32,
+}
+
+impl From<LessonRecord> for PyLessonRecord {
+    fn from(r: LessonRecord) -> Self {
+        Self {
+            env: r.env,
+            episode: r.episode,
+            lesson: r.lesson,
+            stage: r.stage,
+            car: r.car,
+            seconds: r.seconds,
+            success_seconds: r.success_seconds,
+        }
+    }
 }
 
 /// One car's practice-task measurements for one finished episode (`nitro_core::env::EpisodeRecord`).
@@ -165,6 +199,7 @@ impl From<EnvStats> for PyEnvStats {
             prediction_seconds: stats.prediction_time.as_secs_f64(),
             predictions_fresh: stats.predictions_fresh,
             episodes: stats.episodes.into_iter().map(Into::into).collect(),
+            lessons: stats.lessons.into_iter().map(Into::into).collect(),
             play: play_by_name(&stats.play),
             play_by_size: stats
                 .play_by_size
@@ -377,6 +412,48 @@ impl PyEnvPool {
         self.pool.obs_layout().size
     }
 
+    /// Number of stages of each lesson.
+    fn lesson_stages(&self) -> Vec<usize> {
+        self.pool.lesson_stages()
+    }
+
+    /// The stage new games of lesson `lesson` start at (0 = closest to the move).
+    fn set_lesson_stage(&self, lesson: usize, stage: usize) -> PyResult<()> {
+        self.pool
+            .set_lesson_stage(lesson, stage)
+            .map_err(EnvError::new_err)
+    }
+
+    /// A factor on state setter `index`'s weight (1 = its settings weight; a graduated lesson's share).
+    fn set_setter_scale(&self, index: usize, scale: f32) -> PyResult<()> {
+        self.pool
+            .set_setter_scale(index, scale)
+            .map_err(EnvError::new_err)
+    }
+
+    /// The moment each lesson game of `group` is in now: (episode, step, the 41 snapshot numbers).
+    /// Call between steps.
+    fn lesson_moments(&self, group: usize) -> PyResult<Vec<(i64, i32, Vec<f32>)>> {
+        Ok(self
+            .pool
+            .lesson_moments(group)
+            .map_err(EnvError::new_err)?
+            .into_iter()
+            .map(|(episode, step, moment)| (episode, step, moment.to_vec()))
+            .collect())
+    }
+
+    /// Row widths of the lesson observation and mask tensors (0 without lessons).
+    #[getter]
+    fn lesson_obs_size(&self) -> usize {
+        self.pool.shape(0).lesson_obs_size
+    }
+
+    #[getter]
+    fn lesson_actions(&self) -> usize {
+        self.pool.shape(0).lesson_actions
+    }
+
     #[getter]
     fn num_actions(&self) -> usize {
         self.pool.num_actions()
@@ -412,7 +489,8 @@ impl PyEnvPool {
     }
 
     /// Lets `group` write into the tensors held as attributes of `tensors` (obs, mask, reward, terminal,
-    /// truncated, episode, step, final_obs, actions). They must stay alive and unresized while attached.
+    /// truncated, episode, step, final_obs, actions, lesson, lesson_obs, lesson_mask). They must stay alive
+    /// and unresized while attached.
     fn attach(&mut self, group: usize, tensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let shape = self.shape(group)?;
         if self.pool.is_busy(group) {
@@ -427,6 +505,8 @@ impl PyEnvPool {
                 Columns::None => vec![shape.agents],
                 Columns::Obs => vec![shape.agents, shape.obs_size],
                 Columns::Actions => vec![shape.agents, shape.num_actions],
+                Columns::LessonObs => vec![shape.agents, shape.lesson_obs_size],
+                Columns::LessonActions => vec![shape.agents, shape.lesson_actions],
             };
             let (ptr, numel) = checked_tensor(&tensor, name, dtype, &dims)?;
             held.push((tensor.unbind(), ptr, numel));
@@ -448,6 +528,9 @@ impl PyEnvPool {
                     step: ptr(6) as *mut i32,
                     final_obs: ptr(7) as *mut f32,
                     actions: ptr(8) as *mut i32,
+                    lesson: ptr(9) as *mut i32,
+                    lesson_obs: ptr(10) as *mut f32,
+                    lesson_mask: ptr(11) as *mut u8,
                 },
             )
         };
@@ -739,6 +822,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEnvPool>()?;
     m.add_class::<PyEnvStats>()?;
     m.add_class::<PyEpisodeRecord>()?;
+    m.add_class::<PyLessonRecord>()?;
     m.add_class::<PyObsLayout>()?;
     m.add_class::<PyBenchmarkResult>()?;
     m.add_function(wrap_pyfunction!(rust_driven_benchmark, m)?)?;

@@ -319,6 +319,39 @@ class Snapshots(_StateSetter):
         return [] if self.file.is_file() else [("file", f"no such file: {self.file}")]
 
 
+@dataclass(frozen=True)
+class Mawkzy(_StateSetter):
+    """Practice for the Mawkzy flick (a reverse diagonal flick off a hood dribble). A share of games starts
+    part-way into a recorded Mawkzy: "v2" moments (from half a second of dribbling before the pop) or "ramp"
+    moments (a slow dribble speeding up into it), 13,064 in all, with the car's jump and flip state as
+    recorded. The rest start from a plain dribble: the ball resting on the roof, the car on the floor at up
+    to 1,400 units per second heading roughly at the opponent goal. A recorded moment is moved to a random
+    spot in Blue's half with the ball and car moved together, so the ball stays exactly where it was on the
+    car. One Blue car gets the start; any other car waits at rest away from the ball."""
+
+    even_start: ClassVar[bool] = False
+    name: Literal["mawkzy"] = "mawkzy"
+    v2_share: float = setting(
+        0.30,
+        'Share of these starts taken from the "v2" moments, part-way into the flick. Lower it over '
+        "training to move toward plain dribbles.",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    ramp_share: float = setting(
+        0.35,
+        'Share taken from the "ramp" moments, a slow dribble speeding up into the flick. The rest are '
+        "plain dribbles.",
+        minimum=0.0,
+        maximum=1.0,
+    )
+
+    def problems(self) -> list[tuple[str, str]]:
+        if self.v2_share + self.ramp_share > 1.0 + 1e-9:
+            return [("ramp_share", f"v2_share + ramp_share must be at most 1 (v2_share is {self.v2_share})")]
+        return []
+
+
 def metrics_label(setter: StateSetter) -> str:
     """The setter's name in the per-start columns of metrics.csv."""
     return setter.name
@@ -337,6 +370,7 @@ StateSetter = (
     | WallRead
     | Replay
     | Snapshots
+    | Mawkzy
 )
 
 DEFAULT_STATE_SETTERS: tuple[StateSetter, ...] = (Kickoff(),)

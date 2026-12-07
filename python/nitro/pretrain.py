@@ -1246,8 +1246,7 @@ def _make_copy_in_batches(
             if ready.usable and ready.size in wanted:
                 pace.usable += 1
                 pace.tick("converting replays")
-                if not job(index).kept.is_file():
-                    sizes.note(ready.stem, str(ready.size))
+                sizes.note(ready.stem, str(ready.size))  # once a name; also when kept in the store just now
                 by_size = progress.setdefault("by_size", {})
                 by_size[str(ready.size)] = by_size.get(str(ready.size), 0) + 1
                 if held is None:

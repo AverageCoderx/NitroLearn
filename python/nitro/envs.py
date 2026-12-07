@@ -32,9 +32,23 @@ class GroupTensors:
     step: torch.Tensor  # [agents] int32: step number of that observation within its episode
     final_obs: torch.Tensor  # [agents, obs_size] float32: where a truncated episode ended
     actions: torch.Tensor  # [agents] int32: chosen by the caller before each step
+    # Lessons from specialist bots: 0, or 1 + the lesson whose learning car this row is now; a lesson game's
+    # dummy player -(1 + the lesson). The learning car's row also holds the specialist's view of the game.
+    lesson: torch.Tensor  # [agents] int32
+    lesson_obs: torch.Tensor  # [agents, lesson_obs_size] float32
+    lesson_mask: torch.Tensor  # [agents, lesson_actions] bool
 
     @classmethod
-    def allocate(cls, agents: int, obs_size: int, num_actions: int, *, pin_memory: bool) -> GroupTensors:
+    def allocate(
+        cls,
+        agents: int,
+        obs_size: int,
+        num_actions: int,
+        *,
+        pin_memory: bool,
+        lesson_obs_size: int = 0,
+        lesson_actions: int = 0,
+    ) -> GroupTensors:
         def empty(*shape: int, dtype: torch.dtype) -> torch.Tensor:
             return torch.zeros(shape, dtype=dtype, pin_memory=pin_memory)
 
@@ -48,6 +62,9 @@ class GroupTensors:
             step=empty(agents, dtype=torch.int32),
             final_obs=empty(agents, obs_size, dtype=torch.float32),
             actions=empty(agents, dtype=torch.int32),
+            lesson=empty(agents, dtype=torch.int32),
+            lesson_obs=empty(agents, lesson_obs_size, dtype=torch.float32),
+            lesson_mask=empty(agents, lesson_actions, dtype=torch.bool),
         )
 
 
@@ -80,12 +97,13 @@ def core_zero_sum(item: ZeroSum | None) -> dict[str, Any] | None:
     return {"team_spirit": item.team_spirit, "opponent_scale": item.opponent_scale}
 
 
-def core_reward(reward: Reward, *, weight: float | None = None) -> dict[str, Any]:
-    """A `[[rewards]]` block as the core takes it."""
+def core_reward(reward: Reward, *, weight: float | None = None, plain: bool = False) -> dict[str, Any]:
+    """A `[[rewards]]` block as the core takes it; `plain`: paid to the car alone, as written (no zero-sum),
+    as a lesson's rewards are."""
     return {
         "kind": tagged(reward),
         "weight": reward.weight if weight is None else weight,
-        "zero_sum": core_zero_sum(reward.zero_sum),
+        "zero_sum": None if plain else core_zero_sum(reward.zero_sum),
     }
 
 
@@ -93,11 +111,23 @@ def core_setter(setter: StateSetter) -> dict[str, Any]:
     return {"kind": tagged(setter), "weight": setter.weight}
 
 
-def core_settings(config: NitroConfig, views: Sequence[dict[str, Any]] = ()) -> str:
+def core_settings(
+    config: NitroConfig,
+    views: Sequence[dict[str, Any]] = (),
+    lessons: tuple[list[dict[str, Any]], list[float]] | None = None,
+) -> str:
     """The JSON the Rust core expects (it re-checks everything). `views`: other bots' views of the games
-    (a multi-model bot's models; `nitro.selector.views`)."""
+    (a multi-model bot's models; `nitro.selector.views`). `lessons`: the core's lessons and their state
+    setters' weights (`nitro.lessons.core_lessons`); worked out here from `config` when not given."""
     env = config.env
-    setters = [core_setter(setter) for setter in config.state_setters]
+    if lessons is None and config.active_lessons:
+        from nitro import lessons as lesson_games  # loads the specialist packages; only runs with lessons
+
+        lessons = lesson_games.core_lessons(config)
+    games, weights = lessons or ([], [])
+    setters = [core_setter(setter) for setter in config.state_setters] + [
+        {"kind": {"name": "lesson", "lesson": k}, "weight": weight} for k, weight in enumerate(weights)
+    ]
     return json.dumps(
         {
             "collision_meshes": str(config.paths.collision_meshes),
@@ -121,17 +151,18 @@ def core_settings(config: NitroConfig, views: Sequence[dict[str, Any]] = ()) -> 
             **({"team_size_shares": list(env.team_size_shares)} if env.team_size_shares else {}),
             **({"shuffle_slots": True} if env.shuffle_slots else {}),
             **({"views": list(views)} if views else {}),
+            **({"lessons": games} if games else {}),
         }
     )
 
 
 def probe_config(config: NitroConfig, seed: int | None = None) -> NitroConfig:
     """`config` cut down to one arena on one thread, for a shape probe (`nitro eval`) or a single game to
-    watch: without several game sizes with shuffled car places (the one game is team_size a side),
-    which belong to training, not to a look at the bot."""
+    watch: without lesson games and several game sizes with shuffled car places (the one game is team_size
+    a side), which belong to training, not to a look at the bot."""
     env = dataclasses.replace(config.env.one_size(), num_arenas=1, groups=1, threads=1)
     run = config.run if seed is None else dataclasses.replace(config.run, seed=seed)
-    return dataclasses.replace(config, env=env, run=run)
+    return dataclasses.replace(config, env=env, run=run, lessons=())
 
 
 class EnvPool:
@@ -150,18 +181,21 @@ class EnvPool:
         *,
         pin_memory: bool | None = None,
         views: Sequence[dict[str, Any]] = (),
+        lessons: tuple[list[dict[str, Any]], list[float]] | None = None,
     ) -> None:
-        """`views`: see `core_settings`."""
+        """`views`, `lessons`: see `core_settings`."""
         if pin_memory is None:
             pin_memory = torch.cuda.is_available()
         check_core()  # an old core with new settings fails in confusing ways
-        self._core = _core.EnvPool(core_settings(config, views))
+        self._core = _core.EnvPool(core_settings(config, views, lessons))
         self.groups = tuple(
             GroupTensors.allocate(
                 self._core.group_agents(group),
                 self._core.obs_size,
                 self._core.num_actions,
                 pin_memory=pin_memory,
+                lesson_obs_size=self._core.lesson_obs_size,
+                lesson_actions=self._core.lesson_actions,
             )
             for group in range(self._core.num_groups)
         )
@@ -239,6 +273,23 @@ class EnvPool:
     @property
     def num_actions(self) -> int:
         return self._core.num_actions
+
+    @property
+    def lesson_stages(self) -> list[int]:
+        """Number of stages of each lesson."""
+        return self._core.lesson_stages()
+
+    def set_lesson_stage(self, lesson: int, stage: int) -> None:
+        """The stage new games of `lesson` start at (0 = closest to the move); call between steps."""
+        self._core.set_lesson_stage(lesson, stage)
+
+    def set_setter_scale(self, index: int, scale: float) -> None:
+        """A factor on state setter `index`'s weight (lesson setters follow the settings' own)."""
+        self._core.set_setter_scale(index, scale)
+
+    def lesson_moments(self, group: int) -> list[tuple[int, int, list[float]]]:
+        """Each lesson game of `group` now: (episode, step, the 41 numbers of a snapshot)."""
+        return self._core.lesson_moments(group)
 
     def frame(self, arena: int) -> list[float]:
         """Arena `arena`'s current state for viewing (layout: `_core.EnvPool.frame`)."""

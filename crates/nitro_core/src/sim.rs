@@ -334,6 +334,12 @@ impl Sim {
         self.clear_persistent_manifolds();
     }
 
+    /// Teleports one car (body, boost, ground contact), the others left as they are.
+    pub fn place_car(&mut self, car: usize, body: Body, boost: f32, on_ground: bool) {
+        self.put_car(car, body, boost, on_ground);
+        self.clear_persistent_manifolds();
+    }
+
     /// A car at `body` with `boost`, fresh jump and flip state, its contacts dropped. RocketSim 0.3's setter
     /// leaves a placed car off the ground until its next tick; NitroLearn keeps the caller's `on_ground` (as
     /// 0.2.9 took it from the state), so a car placed on its wheels can jump on its first tick.

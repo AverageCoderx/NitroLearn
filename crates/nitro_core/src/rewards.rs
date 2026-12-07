@@ -382,6 +382,9 @@ pub struct RewardSet {
     /// When kept (`keep_parts`): each term's pay to each car in the last step, after zero-sum and weight,
     /// `[term * cars + car]`; a car's terms add up, in order, to its total.
     parts: Option<Vec<f32>>,
+    /// Per car: silent (a lesson game's dummy player), so it is paid nothing and left out of its team's
+    /// average; empty: none.
+    silent: Vec<bool>,
 }
 
 impl RewardSet {
@@ -393,7 +396,18 @@ impl RewardSet {
             raw: Vec::new(),
             memory,
             parts: None,
+            silent: Vec::new(),
         }
+    }
+
+    /// The cars that are silent from the next `compute` on (`silent`); an empty slice: none.
+    pub fn set_silent(&mut self, silent: &[bool]) {
+        self.silent.clear();
+        self.silent.extend_from_slice(silent);
+    }
+
+    fn is_silent(&self, car: usize) -> bool {
+        self.silent.get(car).copied().unwrap_or(false)
     }
 
     /// Keeps each term's pay of every step from the next `compute` on (`parts`), or stops keeping it.
@@ -459,12 +473,18 @@ impl RewardSet {
             let mut team_sum = [0.0f32; 2];
             let mut team_count = [0u32; 2];
             for (car, &value) in self.raw.iter().enumerate() {
+                if self.is_silent(car) {
+                    continue;
+                }
                 let team = cur.cars[car].team.index();
                 team_sum[team] += value;
                 team_count[team] += 1;
             }
             let team_avg = |team: usize| team_sum[team] / team_count[team].max(1) as f32;
             for (car, &value) in self.raw.iter().enumerate() {
+                if self.is_silent(car) {
+                    continue;
+                }
                 let shaped = match term.zero_sum {
                     None => value,
                     Some(zs) => {

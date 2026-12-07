@@ -5,7 +5,7 @@ function runningSeconds(b) { return b.running_since ? Math.max(0, Date.now() / 1
 function shortCount(x) { return x >= 1e6 ? (x / 1e6).toFixed(x >= 1e7 ? 0 : 1) + "M" : x >= 1e3 ? Math.round(x / 1e3) + "k" : String(x); }
 function networkWord(b) { return b.encoder === "mlp" && b.gco ? "GCO network" : b.encoder === "attention_communication" ? "Attention, talking" : NETWORK_WORDS[b.encoder] || b.encoder; }
 function whole(x) { return Number(x || 0).toLocaleString("en-US"); }
-function waitingChanges(b) { return Object.keys(b.pending || {}).length + (b.reward_changes || []).length + (b.start_changes || []).length; }
+function waitingChanges(b) { return Object.keys(b.pending || {}).length + (b.reward_changes || []).length + (b.start_changes || []).length + (b.lesson_changes || []).length; }
 
 // The one plain fact beside the state tag.
 function headFact(b) {
@@ -162,10 +162,10 @@ function updateHead() {
   if (html !== S.head) { S.head = html; box.innerHTML = html; }
 }
 
-const TABS = { overview: "Overview", coach: "Coach", rewards: "Rewards", starts: "Starts", replays: "Replays in training", settings: "Settings", tools: "Tools", console: "Console", notes: "Notes" };
+const TABS = { overview: "Overview", coach: "Coach", rewards: "Rewards", starts: "Starts", lessons: "Lessons", replays: "Replays in training", settings: "Settings", tools: "Tools", console: "Console", notes: "Notes" };
 function tabsHTML() {
   const waiting = Object.keys((S.data && S.data.pending) || {}), mixed = waiting.filter(k => k.startsWith("replay_mix.")).length;
-  const counts = { settings: waiting.length - mixed, replays: mixed, rewards: ((S.data && S.data.reward_changes) || []).length, starts: ((S.data && S.data.start_changes) || []).length };
+  const counts = { settings: waiting.length - mixed, replays: mixed, rewards: ((S.data && S.data.reward_changes) || []).length, starts: ((S.data && S.data.start_changes) || []).length, lessons: ((S.data && S.data.lesson_changes) || []).length };
   return Object.keys(TABS).map(t => `<button type="button" role="tab" data-tab="${t}" aria-selected="${S.tab === t}">${TABS[t]}${counts[t] ? `<span class="count">${counts[t]}</span>` : ""}</button>`).join("");
 }
 // In a short window a tab opened from the head is scrolled up to just under the top band, so its content shows.
@@ -200,7 +200,7 @@ async function loadBot(name) {
 }
 async function openBot(name, tab) {
   S.view = "bot"; S.bot = name; S.tab = tab || "overview"; S.data = null; S.tools = null; S.errors = {}; S.typed = {}; S.drafts = {}; S.consoleText = ""; S.consoleNext = 0; S.showChanges = false; S.tfPick = null;
-  S.rw = null; S.coach = null; S.rwNotesOpen = {}; S.rwAbout = {}; S.st = null; S.rm = null; S.span = "all"; S.ch = null; S.chHover = null;
+  S.rw = null; S.coach = null; S.rwNotesOpen = {}; S.rwAbout = {}; S.st = null; S.ls = null; S.lsMore = {}; S.rm = null; S.span = "all"; S.ch = null; S.chHover = null;
   render();
   const { data, tools } = await loadBot(name);
   if (S.view !== "bot" || S.bot !== name) return;  // another bot was opened meanwhile

@@ -229,7 +229,9 @@ def run_output(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            env=None if env is None else dict(env),
+            # A Python program (pip, our own steps) writes UTF-8 into the pipe, not the Windows code page,
+            # which cannot write uv's and pip's tree letters and stopped the program.
+            env={"PYTHONIOENCODING": "utf-8"} | dict(os.environ if env is None else env),
         )
     except OSError as err:
         return Ran(127, (f"{Path(str(command[0])).name} could not be started: {err}",))

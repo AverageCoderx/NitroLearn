@@ -41,6 +41,7 @@ from nitro.ppo import (
 from nitro.rollout import Rollout
 
 if TYPE_CHECKING:
+    from nitro.lessons import LessonTargets
     from nitro.multigpu import Cards, GradientSums
 
 log = logging.getLogger(__name__)
@@ -91,6 +92,11 @@ class LearnStats:
     start_value: float = math.nan
     # KL(starting policy || policy) on sampled states, with an anchor (`Learner.set_anchor`); NaN without.
     start_kl: float = math.nan
+    # Per lesson from a specialist: the mean KL(specialist || policy) on its rows before the update (NaN
+    # without rows), and the mean factor its copying was scaled by to stay within its pull_cap (1 = not
+    # scaled; NaN without copying). Empty without lessons.
+    copy_kl: list[float] = field(default_factory=list)
+    copy_scale: list[float] = field(default_factory=list)
 
     @property
     def losses_finite(self) -> bool:
@@ -246,9 +252,24 @@ class _Identity:
         pass
 
 
-def _standardised(advantages: torch.Tensor, samples: torch.Tensor | None = None) -> torch.Tensor:
+def _standardised(
+    advantages: torch.Tensor,
+    groups: tuple[torch.Tensor, int] | None = None,
+    samples: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Zero mean and unit spread. `samples`: per sample 1, or 0 for padding, which the statistics leave
-    out."""
+    out. `groups` (per sample 0, or 1 + a lesson, and the number of lessons): each group on its own (lesson
+    scale_apart)."""
+    if groups is not None:
+        group, lessons = groups
+        out = torch.zeros_like(advantages)
+        for g in range(lessons + 1):
+            inside = group == g if samples is None else (group == g) & (samples > 0)
+            count = inside.sum()
+            mean = torch.where(inside, advantages, 0.0).sum() / count.clamp_min(1)
+            spread = torch.where(inside, (advantages - mean).pow(2), 0.0).sum() / (count - 1).clamp_min(1)
+            out = torch.where(inside, (advantages - mean) / (spread.sqrt() + 1e-8), out)
+        return out
     if samples is None:
         return (advantages - advantages.mean()) / (advantages.std() + 1e-8)
     inside = samples > 0
@@ -369,6 +390,10 @@ class Learner:
         self.fp16_sums = "off"
         groups = model.parameter_groups()
         self.groups = groups
+        # Per lesson, the copying's scale factors summed over an update's steps, and the steps
+        # (`_add_copying`).
+        self._copy_factor_sums = torch.zeros(0)
+        self._copy_factor_counts = torch.zeros(0)
         # The layers a LayerNorm follows, by network in `groups`' order: ppo.weight_decay shrinks them
         # (weight and bias), the turn and growth metrics measure their weights; with model.init =
         # "orthogonal" their weights' starting size, sqrt(2 x sum of min(rows, cols)), per network.
@@ -537,6 +562,7 @@ class Learner:
         heads: HeadValues | None = None,
         *,
         samples_kept: torch.Tensor | None = None,
+        lessons: LessonTargets | None = None,
     ) -> LearnStats:
         """One PPO update on the rollout.
 
@@ -544,10 +570,20 @@ class Learner:
         versions, nitro.selfplay); every other agent's data is left out. `heads`: the extra value heads on
         the rollout before the update (`head_values_on`), which the goal critic and the twin critics need.
         `samples_kept` ([T, N] bool): only these samples are learned from (a multi-model bot's model learns
-        from the steps it drove).
+        from the steps it drove). `lessons`: the specialists' choices on the lesson games' rows
+        (`nitro.lessons.Teachers.targets`): each joint step pulls the policy toward them on those rows, the
+        dummy players' rows are left out and, per lesson, its rows' advantages may be standardised apart.
         """
+        # Lessons learn in plain steps (their copying is not in the recorded graphs).
+        graphed = self.graphed if lessons is None else None
+        if lessons is not None:
+            if self.cards is not None or self.config.advantage_keep_rest < 1:
+                raise ValueError("lessons do not work with several cards or ppo.advantage_keep_rest yet")
+            played = self._played(lessons, rollout.steps, rollout.agents)
+            if played is not None:
+                samples_kept = played if samples_kept is None else samples_kept & played
         if samples_kept is not None and (
-            self.graphed is not None
+            graphed is not None
             or self.cards is not None
             or self.config.advantage_keep_rest < 1
             or self.extra_heads
@@ -625,6 +661,18 @@ class Learner:
         def flat_rows(t: torch.Tensor) -> torch.Tensor:
             return t.reshape(-1) if keep is None else t.reshape(-1)[keep]
 
+        # Per flat sample, its row in `lessons` (-1: none), and per sample its standardising group.
+        teach: torch.Tensor | None = None
+        groups: torch.Tensor | None = None
+        lesson_count = lessons.pulls.numel() if lessons is not None else 0
+        copy_kl = [math.nan] * lesson_count
+        if lessons is not None and lessons.step.numel() > 0:
+            teach = flat_rows(select(self._lesson_grid(lessons, rollout.steps, rollout.agents)))
+            groups = self._advantage_groups(lessons, teach)
+            copy_kl = self._copy_kl(lessons, teach, obs, mask)
+        self._copy_factor_sums = torch.zeros(lesson_count, device=self.device)
+        self._copy_factor_counts = torch.zeros(lesson_count, device=self.device)
+
         flat_advantages = flat_rows(advantages)
         flat_targets = flat_rows(self.value_norm.normalize(targets))
         head_targets = (
@@ -651,15 +699,13 @@ class Learner:
         steps = value_only_steps = 0
         # A frozen policy (a value warm-up) trains the value side alone in every pass.
         passes = [self.policy_frozen] * self.config.epochs
-        if self.graphed is not None:  # its buffers fit the largest minibatch this rollout can give
+        if graphed is not None:  # its buffers fit the largest minibatch this rollout can give
             driven = index.numel() if index is not None else rollout.agents
             capacity = rollout.steps * driven // self.config.minibatches
             example = {"obs": obs, "mask": mask, "actions": actions, "old_log_probs": old_log_probs}
             if head_targets is not None:  # the extra heads' targets, buffers as the advantages'
                 example |= {HEAD_TARGET + name: t for name, t in head_targets.items()}
-            self.graphed.reserve(
-                capacity, {**example, "advantages": flat_advantages, "targets": flat_targets}
-            )
+            graphed.reserve(capacity, {**example, "advantages": flat_advantages, "targets": flat_targets})
         for value_only in passes:
             if picked is not None:
                 every = picked.picked.numel()
@@ -668,17 +714,21 @@ class Learner:
                 order = torch.randperm(samples, device=self.device)
             for begin in range(0, minibatch * self.config.minibatches, minibatch):
                 batch = order[begin : begin + minibatch]
-                if self.graphed is not None and self.graphed.takes():
+                if graphed is not None and graphed.takes():
                     flats = {"obs": obs, "mask": mask, "actions": actions, "old_log_probs": old_log_probs}
                     flats |= {"advantages": flat_advantages, "targets": flat_targets}
                     if head_targets is not None:
                         flats |= {HEAD_TARGET + name: t for name, t in head_targets.items()}
-                    measured, norms = self.graphed.step(flats, batch, value_only)
+                    measured, norms = graphed.step(flats, batch, value_only)
                 else:
                     extra: dict[str, Any] = {}
                     if head_targets is not None:
                         extra["head_targets"] = {name: t[batch] for name, t in head_targets.items()}
                     step_advantages = flat_advantages[batch]
+                    if lessons is not None and teach is not None:
+                        extra |= {"teach": teach[batch], "lessons": lessons}
+                        if groups is not None:
+                            extra["groups"] = (groups[batch], lesson_count)
                     if picked is not None:  # standardised and filtered for the whole update already
                         step_advantages, weights = picked.step(batch)
                         extra |= {"samples": weights, "prepared": True}
@@ -808,6 +858,8 @@ class Learner:
             signals=measured_signals,
             start_value=start_sum / start_count * one("reward_scale") if start_count > 0 else math.nan,
             start_kl=start_kl,
+            copy_kl=copy_kl,
+            copy_scale=self._copy_scales(),
         )
 
     @property
@@ -1069,6 +1121,9 @@ class Learner:
         head_targets: dict[str, torch.Tensor] | None = None,
         entropy_coef: torch.Tensor | None = None,
         prepared: bool = False,
+        teach: torch.Tensor | None = None,
+        lessons: LessonTargets | None = None,
+        groups: tuple[torch.Tensor, int] | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """One gradient step on a minibatch. Returns [policy loss, value loss, entropy, approx KL, clip
         fraction] (the policy entries 0 when `value_only`) and each network's gradient norm before
@@ -1095,6 +1150,9 @@ class Learner:
             head_targets,
             entropy_coef,
             prepared=prepared,
+            teach=teach,
+            lessons=lessons,
+            groups=groups,
         )
         measured, count, sums = next(parts)
         if sums is not None:
@@ -1119,6 +1177,9 @@ class Learner:
         head_targets: dict[str, torch.Tensor] | None = None,
         entropy_coef: torch.Tensor | None = None,
         prepared: bool = False,
+        teach: torch.Tensor | None = None,
+        lessons: LessonTargets | None = None,
+        groups: tuple[torch.Tensor, int] | None = None,
     ) -> Generator[_Half, torch.Tensor, tuple[torch.Tensor, dict[str, torch.Tensor]]]:
         """`_step` in two halves: yields (measured, this card's samples, the sums running beside the backward
         pass or None) once the gradients are in, takes `measured` back as the cards summed it, then clips and
@@ -1129,7 +1190,7 @@ class Learner:
             if self.cards is not None:
                 advantages = self.cards.standardised(advantages, samples)
             else:
-                advantages = _standardised(advantages, samples)
+                advantages = _standardised(advantages, groups, samples)
         if not value_only and 0 < self.config.advantage_keep < 1 and not apart and not prepared:
             advantages = self._filtered(advantages, samples)  # over the whole step, before any parts
         self.optimizer.zero_grad(set_to_none=True)
@@ -1180,6 +1241,8 @@ class Learner:
                 self.scaler.scale(loss).backward()  # type: ignore[no-untyped-call]
             measured = measured_part if measured is None else measured + measured_part
         assert measured is not None
+        if lessons is not None and teach is not None and not value_only:
+            self._add_copying(obs, mask, teach, lessons)
         measured = yield measured, count, sums
         self.scaler.unscale_(self.optimizer)
         # A network without gradients (the policy in a value-only step) has a norm of 0, made on the device:
@@ -1195,6 +1258,151 @@ class Learner:
         # FP32 keeps its scale at exactly 1; only FP16 adapts (halving on a skip, growing slowly).
         self.scaler.update(None if self.fp16 else 1.0)
         return measured, norms
+
+    def _lesson_grid(self, lessons: LessonTargets, steps: int, agents: int) -> torch.Tensor:
+        """Per rollout step and agent, its row in `lessons` (-1: none)."""
+        grid = torch.full((steps, agents), -1, dtype=torch.int64, device=self.device)
+        grid[lessons.step, lessons.agent] = torch.arange(lessons.step.numel(), device=self.device)
+        return grid
+
+    def _played(self, lessons: LessonTargets, steps: int, agents: int) -> torch.Tensor | None:
+        """Per rollout step and agent, whether it is not a lesson game's dummy player; None without any."""
+        if lessons.dummy_step is None or lessons.dummy_step.numel() == 0:
+            return None
+        assert lessons.dummy_agent is not None
+        played = torch.ones(steps, agents, dtype=torch.bool, device=self.device)
+        played[lessons.dummy_step, lessons.dummy_agent] = False
+        return played
+
+    def _lesson_rows(
+        self, lessons: LessonTargets | None, rows: torch.Tensor | None, agents: int, samples: int
+    ) -> torch.Tensor | None:
+        """Per flat sample (step-major, the agents `rows` marks only), its row in `lessons` (-1: none); a
+        row of an agent the learner does not drive is dropped. None without lesson rows."""
+        if lessons is None or lessons.step.numel() == 0:
+            return None
+        steps = samples // agents
+        every = rows.numel() if rows is not None else agents
+        grid = self._lesson_grid(lessons, steps, every)
+        if rows is not None:
+            grid = grid[:, rows]
+        return grid.reshape(-1)
+
+    def _played_rows(
+        self, lessons: LessonTargets | None, rows: torch.Tensor | None, agents: int, samples: int
+    ) -> torch.Tensor | None:
+        """The flat samples (step-major, the agents `rows` marks only) that are not a lesson game's dummy
+        players; None when there are none to leave out."""
+        if lessons is None:
+            return None
+        steps = samples // agents
+        every = rows.numel() if rows is not None else agents
+        played = self._played(lessons, steps, every)
+        if played is None:
+            return None
+        if rows is not None:
+            played = played[:, rows]
+        return played.reshape(-1).nonzero().squeeze(1)
+
+    @staticmethod
+    def _advantage_groups(lessons: LessonTargets | None, teach: torch.Tensor | None) -> torch.Tensor | None:
+        """Per sample 0, or 1 + its lesson where that lesson's advantages are standardised apart."""
+        if lessons is None or lessons.apart is None or teach is None:
+            return None
+        lesson = lessons.lesson[teach.clamp_min(0)]
+        return torch.where((teach >= 0) & lessons.apart[lesson], lesson + 1, 0)
+
+    @torch.no_grad()
+    def _copy_kl(
+        self, lessons: LessonTargets, teach: torch.Tensor, obs: torch.Tensor, mask: torch.Tensor
+    ) -> list[float]:
+        """Per lesson, the mean KL(specialist || policy) over its rows, before the update."""
+        count = lessons.pulls.numel()
+        inside = (teach >= 0).nonzero().squeeze(1)
+        totals = torch.zeros(count, device=self.device)
+        counts = torch.zeros(count, device=self.device)
+        for chunk in torch.split(inside, 65536):
+            row = teach[chunk]
+            kl = self._from_teacher(lessons.log_probs[row], self._log_probs(obs[chunk], mask[chunk]))
+            totals.index_add_(0, lessons.lesson[row], kl)
+            counts.index_add_(0, lessons.lesson[row], torch.ones_like(kl))
+        return [float(m) for m in (totals / counts).tolist()]
+
+    @staticmethod
+    def _from_teacher(theirs: torch.Tensor, log_probs: torch.Tensor) -> torch.Tensor:
+        """KL(teacher || policy) over the teacher's actions (a lesson's specialist): `theirs` holds its
+        log-probabilities, -inf where it may not choose."""
+        return masked_kl(theirs, log_probs[:, : theirs.shape[1]], theirs.isfinite())
+
+    def _copied(self) -> list[torch.nn.Parameter]:
+        """The weights the lessons' copying moves: the policy and any shared trunk."""
+        return [p for name in ("shared", "policy") for p in self.groups.get(name, [])]
+
+    def _add_copying(
+        self, obs: torch.Tensor, mask: torch.Tensor, teach: torch.Tensor, lessons: LessonTargets
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Adds each lesson's copying, pull x the mean KL(specialist || policy) over its samples in this step,
+        to the gradients the step's own loss left (between its backward pass and the unscaling, so at the
+        same loss scale). With `lessons.caps`, a lesson whose gradient on the weights it moves (the policy
+        and any shared trunk) is larger than its cap times the step's own gradient there is scaled down to
+        that size: the copying pulls the same way on every lesson sample, so it adds up where the bot's own
+        learning mostly cancels, and uncapped it can overwrite a trained bot's other skills in a few
+        updates. Returns, per lesson, whether it had samples here and the factor applied (1 = not scaled);
+        the factors also go to `_copy_scales`."""
+        count = lessons.pulls.numel()
+        present = torch.zeros(count, dtype=torch.bool, device=self.device)
+        factors = torch.ones(count, device=self.device)
+        inside = (teach >= 0).nonzero().squeeze(1)
+        if inside.numel() == 0:
+            return present, factors
+        params = self._copied()
+        zero = torch.zeros((), device=self.device)
+        rows = teach[inside]
+        lesson = lessons.lesson[rows]
+        counts = torch.zeros(count, device=self.device).index_add(
+            0, lesson, torch.ones(rows.numel(), device=self.device)
+        )
+        own = torch.sqrt(sum((p.grad.float().pow(2).sum() for p in params if p.grad is not None), zero))
+        scale = self.scaler.get_scale() if self.scaler.is_enabled() else 1.0
+        with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.fp16):
+            logits = self.model.logits(obs[inside])
+        kl = self._from_teacher(lessons.log_probs[rows], masked_log_probs(logits.float(), mask[inside]))
+        totals = torch.zeros(count, device=self.device).index_add(0, lesson, kl)
+        losses = lessons.pulls * totals / counts.clamp_min(1.0)
+        present = counts > 0
+        had = present.tolist()
+        last = max((k for k in range(count) if had[k]), default=-1)
+        for k in range(count):
+            if not had[k]:
+                continue
+            grads = torch.autograd.grad(losses[k] * scale, params, retain_graph=k < last, allow_unused=True)
+            size = torch.sqrt(sum((g.float().pow(2).sum() for g in grads if g is not None), zero))
+            factor = torch.ones((), device=self.device)
+            if lessons.caps is not None:
+                factor = (lessons.caps[k] * own / size).clamp(max=1.0)
+                # No copying gradient (0 / 0) or one that is not finite: nothing is added.
+                factor = torch.where(factor.isfinite(), factor, zero)
+            factors[k] = factor
+            if self._copy_factor_sums.numel() == count:
+                self._copy_factor_sums[k] += factor
+                self._copy_factor_counts[k] += 1
+            for p, g in zip(params, grads, strict=True):
+                if g is None:
+                    continue
+                g = torch.where(factor > 0, g * factor.to(g.dtype), torch.zeros_like(g))
+                if p.grad is None:
+                    p.grad = g
+                else:
+                    p.grad.add_(g)
+        return present, factors
+
+    def _copy_scales(self) -> list[float]:
+        """Per lesson, the mean factor its copying was scaled by in the update (NaN without copying)."""
+        counts = self._copy_factor_counts
+        if counts.numel() == 0:
+            return []
+        means = torch.where(counts > 0, self._copy_factor_sums / counts.clamp_min(1.0), math.nan)
+        return [float(m) for m in means.tolist()]
 
     def _say_value_share(self, minibatch: int) -> None:
         part = self.config.microbatch or minibatch

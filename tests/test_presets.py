@@ -11,6 +11,7 @@ import pytest
 
 from nitro.cli import main
 from nitro.config import load_config
+from nitro.config.loader import ConfigError
 from nitro.runs import RunFolder
 from nitro.training import TrainingRun
 
@@ -20,6 +21,30 @@ PRESETS = sorted((ROOT / "configs" / "presets").glob("*.toml"))
 STARTERS = [p for p in PRESETS if re.fullmatch(r"(\d)v\1_starter", p.stem)]
 GCO_STARTER = ROOT / "configs" / "presets" / "gco_1v1_starter.toml"
 MESHES = ROOT / "collision_meshes"
+
+
+SPECIALISTS = [p for p in PRESETS if p.stem.endswith("_specialist")]
+
+
+@pytest.mark.parametrize("preset", SPECIALISTS, ids=[p.stem for p in SPECIALISTS])
+def test_a_specialist_is_one_car_alone_practising_its_move(preset: Path, tmp_path: Path) -> None:
+    config = load_config(preset)
+    assert config.problems() == []
+    assert config.env.team_size == 1 and not config.env.opponents
+    assert config.env.tick_skip == 4, "the starters' tick skip, so it can be a model of a multi-model bot"
+    (setter,) = config.state_setters
+    assert setter.name == "mawkzy"
+    move = "mawkzy_flick"
+    assert move in [r.name for r in config.rewards]
+    # Shares adding up to more than all of the starts are refused, with the setting named
+    shares = [f.name for f in dataclasses.fields(setter) if f.name.endswith("_share")]
+    text = preset.read_text(encoding="utf-8")
+    for share in shares:
+        text = re.sub(rf"(?m)^{share} = .*$", f"{share} = 0.9", text)
+    bad = tmp_path / preset.name
+    bad.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match=rf"{shares[1]}: .* must be at most 1"):
+        load_config(bad)
 
 
 @pytest.mark.parametrize("preset", STARTERS, ids=[p.stem for p in STARTERS])
@@ -33,7 +58,13 @@ def test_preset_loads_without_problems(preset: Path) -> None:
 
 
 def test_the_presets_exist() -> None:
-    assert [p.stem for p in PRESETS] == ["1v1_starter", "2v2_starter", "3v3_starter", "gco_1v1_starter"]
+    assert [p.stem for p in PRESETS] == [
+        "1v1_starter",
+        "2v2_starter",
+        "3v3_starter",
+        "gco_1v1_starter",
+        "mawkzy_specialist",
+    ]
     assert PRESETS[:3] == STARTERS
 
 

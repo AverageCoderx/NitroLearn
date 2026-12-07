@@ -610,11 +610,31 @@ fn custom_rewards() -> Vec<(
         .collect()
 }
 
+/// Reads a snapshot CSV (`nitro_core::snapshots`): per moment, its group, its attempt (-1 when the file has
+/// none) and its seconds to success (NaN when none). Raises ValueError, saying why, for a bad file.
+#[pyfunction]
+fn read_snapshots(text: &str) -> PyResult<Vec<(String, i64, f32)>> {
+    let rows =
+        nitro_core::snapshots::parse_csv(text).map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.group,
+                row.attempt.unwrap_or(-1),
+                row.seconds_to_success.unwrap_or(f32::NAN),
+            )
+        })
+        .collect())
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", nitro_core::VERSION)?;
     m.add("SIMULATOR", nitro_core::SIMULATOR)?;
     m.add("SOURCE_HASH", env!("NITRO_SOURCE_HASH"))?;
+    m.add("SNAPSHOT_COLUMNS", nitro_core::snapshots::COLUMNS.to_vec())?;
+    m.add_function(wrap_pyfunction!(read_snapshots, m)?)?;
     m.add("MeshLoadError", m.py().get_type::<MeshLoadError>())?;
     m.add_class::<PyMeshReport>()?;
     m.add_function(wrap_pyfunction!(load_collision_meshes, m)?)?;

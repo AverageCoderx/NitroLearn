@@ -105,6 +105,11 @@ PRESET_CARDS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    "mawkzy_specialist": {
+        "title": "Mawkzy flick specialist",
+        "about": "One car alone practising the Mawkzy flick, to use as a model of a multi-model bot.",
+        "tags": ["Specialist"],
+    },
 }
 _STARTER = re.compile(r"^(\d)v\1_starter$")  # a plain starter for one game size, as 1v1_starter
 

@@ -1,0 +1,14 @@
+/* The Lessons tab: the rows are the Rewards tab's; the specialist's facts fold open under a lesson, and the
+   panel on the right shows where each lesson stands. */
+.ls-facts > summary { cursor: pointer; list-style: none; padding: 0; }
+.ls-facts > summary::-webkit-details-marker { display: none; }
+.ls-facts-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding-left: 14px; border-left: 3px solid var(--rule2); font-size: 13px; max-width: 84ch; }
+.ls-facts-body ol, .ls-stages { margin: 4px 0 0; padding-left: 20px; }
+.ls-stand { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.ls-stand:last-of-type { border-bottom: 0; }
+.ls-stages { font-size: 12.5px; }
+.ls-stages li.now { font-weight: 800; }
+.ls-stages li.done { color: var(--dim); }
+/* The Tools tab's .share (a fixed-height range bar, joined after the Rewards tab's) must not shape a lesson's
+   "Does the move" row: it is the Rewards tab's share row. */
+.ls-stand .share { position: static; height: auto; margin-top: 0; border-bottom: 0; }

@@ -96,7 +96,7 @@ def release_files(version: str, changes: dict[str, str] | None = None) -> dict[s
 def installed(root: Path, files: dict[str, str]) -> Path:
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(text, encoding="utf-8")
+        (root / name).write_bytes(text.encode("utf-8"))  # LF, as the release archives have, on Windows too
     return root
 
 
@@ -709,7 +709,8 @@ def test_the_installer_runs_as_the_install_scripts_run_it(tmp_path: Path) -> Non
     assert "install.ps1" not in update.finisher_command(1, None, None, folder)[-1]
     # PowerShell also ends a '...' string at a typographic quote (U+2018 to U+201B): each is doubled too.
     curly = update.finisher_command(1, None, ["python", "-m"], Path("C:/Sam\u2019s \u2018bots\u201b"))[-1]
-    assert "'C:/Sam\u2019\u2019s \u2018\u2018bots\u201b\u201b'" in curly
+    doubled = str(Path("C:/Sam\u2019\u2019s \u2018\u2018bots\u201b\u201b"))  # C:\\... on Windows
+    assert f"'{doubled}'" in curly
 
     assert update.reopen_command(["dashboard", "--runs", "runs"], "/v/bin/python") == [
         str(Path("/v/bin/python")),

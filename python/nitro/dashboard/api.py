@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nitro import gauntlet_card, keeper, pack, rebuild, reward_check, rlbot_find, rlbot_install
+from nitro import gauntlet_card, keeper, pack, rebuild, reward_check, rlbot_find, rlbot_install, specialist
 from nitro.config.loader import ConfigError, load_toml
 from nitro.config.rewards import custom_kinds
 from nitro.config.schema import NitroConfig, large_networks
@@ -31,6 +31,7 @@ from nitro.dashboard import (
     describe,
     edits,
     guide,
+    lesson_tab,
     livery,
     machine,
     multimodel,
@@ -207,6 +208,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             str, list[dict[str, Any]]
         ] = {}  # bot -> its rewards as Apply will write them
         self._start_pending: dict[str, list[dict[str, Any]]] = {}  # bot -> its game starts, likewise
+        self._lesson_pending: dict[str, list[dict[str, Any]]] = {}  # bot -> its lessons, likewise
         # Kept in the runs folder, so closing the window loses no waiting change.
         self._pending_file = runs / ".dashboard" / PENDING
         self._load_pending()
@@ -222,6 +224,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             self._pending = {str(k): dict(v) for k, v in data.get("settings", {}).items()}
             self._reward_pending = {str(k): list(v) for k, v in data.get("rewards", {}).items()}
             self._start_pending = {str(k): list(v) for k, v in data.get("starts", {}).items()}
+            self._lesson_pending = {str(k): list(v) for k, v in data.get("lessons", {}).items()}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
 
@@ -230,6 +233,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             "settings": self._pending,
             "rewards": self._reward_pending,
             "starts": self._start_pending,
+            "lessons": self._lesson_pending,
         }
         try:
             self._pending_file.parent.mkdir(parents=True, exist_ok=True)
@@ -241,7 +245,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         """Drops every change waiting for a bot called `name`: one deleted or replaced, or one whose folder
         went outside the dashboard, whose waiting changes a new bot of that name must not take."""
         with self._lock:
-            waiting = (self._pending, self._reward_pending, self._start_pending)
+            waiting = (self._pending, self._reward_pending, self._start_pending, self._lesson_pending)
             if [kept.pop(name, None) for kept in waiting] != [None] * len(waiting):
                 self._keep_pending()
 
@@ -298,6 +302,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         out["pending"] = dict(self._pending.get(name, {}))
         out["reward_changes"] = self._reward_changes(folder, name)
         out["start_changes"] = self._start_changes(folder, name)
+        out["lesson_changes"] = self._lesson_changes(folder, name)
         out["notes"] = self._notes(folder)
         out["gauntlet"] = gauntlet_card.newest(folder.root / gauntlet_card.REPORT)
         out["newest"] = bots.newest(folder)
@@ -357,6 +362,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             self._pending.pop(name, None)
             self._reward_pending.pop(name, None)
             self._start_pending.pop(name, None)
+            self._lesson_pending.pop(name, None)
             self._keep_pending()
         return {"pending": {}}
 
@@ -550,7 +556,100 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             text = rewards.written(text, self._reward_pending[name])
         if name in self._start_pending:
             text = starts.written(text, self._start_pending[name])
+        if name in self._lesson_pending:
+            text = lesson_tab.written(text, self._lesson_pending[name])
         return text
+
+    # ---------- lessons from specialists ----------
+    @_safe
+    def lessons(self, name: str) -> dict[str, Any]:
+        """The bot's lessons as the editor shows them (waiting changes in), the packages there are and
+        whether each can teach this bot, and where its lessons stand in training."""
+        folder = self._folder(name)
+        out = self._lesson_state(folder, name)
+        try:
+            config: NitroConfig | None = folder.load_settings()
+        except ConfigError:
+            config = None
+        out["packages"] = lesson_tab.packages(config)
+        out["fields"] = lesson_tab.fields()
+        out["guide"] = guide.under("lesson.")
+        out["progress"] = lesson_tab.progress(folder.root)
+        if config is not None:
+            env = config.env
+            out["game"] = {"tick_skip": env.tick_skip, "team_size": env.team_size, "opponents": env.opponents}
+        return out
+
+    @_safe
+    def lesson_progress(self, name: str) -> dict[str, Any]:
+        """Only where the bot's lessons stand (redrawn while the tab is open)."""
+        return {"progress": lesson_tab.progress(self._folder(name).root)}
+
+    @_safe
+    def stage_lessons(self, name: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
+        """Keeps the edited lessons (each {"from": its place in the file or None, "view": ...}) for Apply."""
+        folder = self._folder(name)
+        cleaned = [_lesson_entry(e) for e in entries]
+        before = lesson_tab.read(folder.settings.read_text(encoding="utf-8-sig"))
+        with self._lock:
+            if not lesson_tab.changes(before, cleaned) and len(cleaned) == len(before):
+                self._lesson_pending.pop(name, None)
+            else:
+                self._lesson_pending[name] = cleaned
+            self._keep_pending()
+        return self._lesson_state(folder, name)
+
+    def _lesson_state(self, folder: RunFolder, name: str) -> dict[str, Any]:
+        before = lesson_tab.read(folder.settings.read_text(encoding="utf-8-sig"))
+        entries = self._lesson_pending.get(name) or [{"from": i, "view": v} for i, v in enumerate(before)]
+        text = self._written(folder, name)
+        found = edits.issues(text, folder.settings, self._settings_dir(folder))
+        per_lesson: dict[int, list[str]] = {}
+        try:  # the settings check's warning about copying that can overwrite the bot
+            warned = [] if found else folder.load_settings(text=text).lesson_advice()
+        except ConfigError:
+            warned = []
+        for i, note in warned:
+            per_lesson.setdefault(i, []).append(f"Warning (Apply still works): {note}")
+        general = []
+        for issue in found:
+            match = re.match(r"^lessons\[(\d+)\]\.?(.*)$", issue.path)
+            if match:
+                where = describe.label(match.group(2)) if match.group(2) else ""
+                per_lesson.setdefault(int(match.group(1)), []).append(
+                    f"{where}: {issue.message}" if where else issue.message
+                )
+            elif issue.path == "lessons":
+                general.append(issue.message)
+        return {
+            "lessons": [{**entry, "problems": per_lesson.get(i, [])} for i, entry in enumerate(entries)],
+            "original": before,
+            "changes": lesson_tab.changes(before, entries) if name in self._lesson_pending else [],
+            "general": general,
+            "pending": name in self._lesson_pending,
+        }
+
+    def _lesson_changes(self, folder: RunFolder, name: str) -> list[str]:
+        entries = self._lesson_pending.get(name)
+        if entries is None:
+            return []
+        before = lesson_tab.read(folder.settings.read_text(encoding="utf-8-sig"))
+        return lesson_tab.changes(before, entries) or ["lessons: reordered"]
+
+    def _lesson_problems(self, folder: RunFolder, text: str) -> list[str]:
+        """Why a lesson in `text` cannot teach this bot: its package is missing, unchecked or too big."""
+        from nitro.config.loader import parse_toml
+
+        config = parse_toml(text, NitroConfig, file=folder.settings, base_dir=self._settings_dir(folder))
+        found = []
+        for lesson in config.active_lessons:
+            try:
+                package = specialist.load(lesson.specialist)
+            except specialist.PackageError as err:
+                found.append(str(err))
+                continue
+            found += [f"lesson {package.name}: {p}" for p in lesson_tab.fit(package, config)["problems"]]
+        return found
 
     # ---------- game starts (state setters) ----------
     @_safe
@@ -620,7 +719,11 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         folder = self._folder(name)
         with self._lock:
             pending = self._pending.get(name, {})
-            reward_changes = self._reward_changes(folder, name) + self._start_changes(folder, name)
+            reward_changes = (
+                self._reward_changes(folder, name)
+                + self._start_changes(folder, name)
+                + self._lesson_changes(folder, name)
+            )
             if not pending and not reward_changes:
                 return {"applied": 0}
             switch, switched = self._new_rewards_switch(folder, name, pending)
@@ -634,6 +737,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
                 changes = {**given, **changes}
             text = self._written(folder, name, changes)
             found = edits.problems(text, folder.settings, self._settings_dir(folder))
+            if not found and name in self._lesson_pending:
+                found = self._lesson_problems(folder, text)
             if found:
                 return {"error": "fix these first: " + "; ".join(found)}
             edits.save(folder.settings, text)
@@ -645,6 +750,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             self._pending.pop(name, None)
             self._reward_pending.pop(name, None)
             self._start_pending.pop(name, None)
+            self._lesson_pending.pop(name, None)
             self._keep_pending()
         restarting = bots.running(folder) is not None
         if restarting:
@@ -750,7 +856,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             return {"error": f"{name} starts again by itself in a moment (auto restart); Stop stops it"}
         if busy := self._busy(name):
             return {"error": busy}
-        waiting = (self._pending, self._reward_pending, self._start_pending)
+        waiting = (self._pending, self._reward_pending, self._start_pending, self._lesson_pending)
         if self._pending.get(name) or any(name in kind for kind in waiting[1:]):
             return {"error": "apply or discard the waiting changes first"}
         self._jobs.start(name, "train", ["resume", name, "--runs", str(self._runs)], folder.root)
@@ -880,7 +986,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             edits.save(info_file, json.dumps(info))
         self._forget_waiting(new_name)
         with self._lock:
-            for kept in (self._pending, self._reward_pending, self._start_pending):
+            for kept in (self._pending, self._reward_pending, self._start_pending, self._lesson_pending):
                 if name in kept:
                     kept[new_name] = kept.pop(name)  # type: ignore[assignment]
             self._keep_pending()
@@ -1744,3 +1850,17 @@ def _open(path: Path) -> None:
         subprocess.Popen(["open", str(path)])
     else:
         subprocess.Popen(["xdg-open", str(path)])
+
+
+def _lesson_entry(entry: Any) -> dict[str, Any]:
+    """One lesson entry from the window, checked for shape (its values are checked as settings)."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("view"), dict):
+        raise ValueError("a lesson entry needs its view")
+    origin = entry.get("from")
+    view = dict(entry["view"])
+    if not isinstance(view.get("specialist"), str):
+        raise ValueError("a lesson needs its specialist")
+    return {
+        "from": origin if isinstance(origin, int) and not isinstance(origin, bool) else None,
+        "view": view,
+    }

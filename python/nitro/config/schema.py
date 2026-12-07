@@ -1725,6 +1725,132 @@ class WandbConfig:
 
 
 @dataclass(frozen=True)
+class LessonConfig:
+    """A lesson from a specialist bot: a small bot trained in NitroLearn for one move teaches it to this
+    bot. One `[[lessons]]` block per specialist. How much a lesson helps is not measured: results vary from
+    bot to bot, so compare with the bot's play before the lesson."""
+
+    specialist: str = setting(
+        "",
+        "The specialist package that teaches: its name (its folder in NitroLearn's specialists folder) or "
+        "the path of a package folder. A package is made with `nitro specialist package` (or the dashboard) "
+        "from a NitroLearn bot trained for one move, and must be checked first (`nitro specialist check`).",
+    )
+    enabled: bool = setting(
+        True, "false keeps the block in the file but gives no lesson games (like a reward's enabled)."
+    )
+    share: float = setting(
+        0.2,
+        "Share of all games that are lesson games of this specialist: 0.2 = one game in five starts from "
+        "its starts and is given to one of this bot's Blue cars. The other games start as the state setters "
+        "say. All lessons together must stay below 0.9.",
+        minimum=0.0,
+        maximum=0.9,
+    )
+    pull: float = setting(
+        1.0,
+        "How strongly the learning car is pulled toward choosing as the specialist would in lesson games "
+        "(the weight of their difference, a KL divergence, in the learning loss). It fades by itself: at "
+        "full strength while the bot never does the move, and down to 0 as its success rate reaches the "
+        "target (graduate_at). 0 = no copying, only the starts and the lesson's rewards. Try 0.5 to 2.",
+        minimum=0.0,
+        maximum=10.0,
+    )
+    pull_floor: float = setting(
+        0.5,
+        "The least the pull fades to while the bot is still below a stage's target, as a fraction of pull: "
+        "0.5 = never weaker than half strength until the target is reached, then 0. Without a floor the "
+        "pull fades in step with the success rate, so just below the target almost nothing is left to "
+        "carry the bot over it. Once the lesson has graduated there is no floor. 0 = fade all the way.",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    pull_cap: float = setting(
+        0.1,
+        "The most the copying may move the bot's networks in one learning step, as a multiple of how far "
+        "the bot's own learning moves them in that step: 0.1 = a tenth of its own learning. A lesson starts "
+        "with the bot choosing very differently from the specialist; without a cap the copying can outweigh "
+        "everything else and overwrite the bot's other skills in a few updates. Raise it with care.",
+        minimum=0.05,
+        maximum=100.0,
+    )
+    graduate_at: float = setting(
+        0.8,
+        "The bot passes a stage when its success rate there reaches this fraction of the specialist's own "
+        "rate from that stage (measured by the check): 0.8 = 80% as often as the specialist. It then moves "
+        "one stage further back. Lower passes stages sooner; at 1 or above the bot must match the "
+        "specialist or do better (a target is never above 100%).",
+        minimum=0.05,
+        maximum=1.5,
+    )
+    reward_weight: float = setting(
+        1.0,
+        "Multiplies every reward the package recommends. They are paid to the learning car in lesson games "
+        "only, on top of this bot's own rewards. 0 = none of them.",
+        minimum=0.0,
+    )
+    min_games: int = setting(
+        200,
+        "Lesson games at a stage before the bot may pass it, so one lucky streak does not count. The success "
+        "rate is that of the latest this-many games at the stage.",
+        minimum=10,
+        maximum=100_000,
+    )
+    after_graduating: float = setting(
+        0.25,
+        "Once the last stage is passed, lesson games keep coming at this fraction of share, from the last "
+        "stage, so the move is not forgotten. 0 = no more lesson games.",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    reopen_below: float = setting(
+        0.0,
+        "After graduating, if the bot's success in its lesson games falls below this fraction of the last "
+        "stage's target (over the latest min_games of them), the lesson opens again: full share and full "
+        "pull until it passes the last stage once more. Teaching a new move can make a bot forget an old "
+        "one. 0 = never. Try 0.6.",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    dummy_players: bool = setting(
+        True,
+        "In lesson games, the cars other than the learning car are dummy players: they drive themselves to "
+        "the places players take around the play (opponents goal-side of the ball, teammates behind it), "
+        "keep clear of the ball and of the learning car, earn nothing and are not learned from. The bot "
+        "sees a full, moving field while it practises the move undisturbed, as the specialist did alone, "
+        "so the stage targets from the specialist's check are fair. false: they play as in any game and "
+        "can take the ball away.",
+    )
+    scale_apart: bool = setting(
+        True,
+        "Scale the learning signal (advantages) of lesson games on its own, apart from the bot's other "
+        "games. A specialist's rewards are often far larger than the bot's: scaled together, a few percent "
+        "of moments from lesson games can make a large part of the spread, so the bot's normal games count "
+        "for less and the lesson for far more than its share of games. false: scaled together. Works with "
+        "ppo advantage_scaling 'std' (the default).",
+    )
+    specialist_endings: bool = setting(
+        True,
+        "End a lesson game where the specialist's own game would have ended: its time limits and, for "
+        "specialists like Mawkzy, 'the game ends when the ball comes down'. The game is cut short (not "
+        "lost), so the bot's own sense of how the game goes on is kept. After that point the specialist "
+        "is asked about moments it never trained in and its answers are poor teaching. false: lesson games "
+        "go on to the move's time limit.",
+    )
+    auto_stages: bool = setting(
+        True,
+        "Also use the automatic stages the check made from the specialist's own successful attempts: starts "
+        "0.5, 1, 2 and 4 seconds before the move was done, closer than any of the package's stages, so the "
+        "bot begins right before the move and works backwards.",
+    )
+
+    def problems(self) -> list[tuple[str, str]]:
+        return (
+            [("specialist", "needs the name of a specialist package")] if not self.specialist.strip() else []
+        )
+
+
+@dataclass(frozen=True)
 class NitroConfig:
     paths: PathsConfig = section(PathsConfig, "Where NitroLearn finds files on this PC.")
     run: RunConfig = section(RunConfig, "Settings for the run as a whole.")
@@ -1761,9 +1887,82 @@ class NitroConfig:
     selector: SelectorConfig = section(
         SelectorConfig, "A multi-model bot: a selector over several of your trained bots (off by default)."
     )
+    lessons: tuple[LessonConfig, ...] = setting(
+        (),
+        "Lessons from specialist bots: a small bot trained for one move teaches it to this bot; one "
+        "[[lessons]] block per specialist. None by default.",
+    )
     wandb: WandbConfig = section(
         WandbConfig, "Sending the run's numbers to Weights & Biases (off by default)."
     )
+
+    @property
+    def active_lessons(self) -> tuple[LessonConfig, ...]:
+        """The lessons that give games: every one not switched off with `enabled = false`."""
+        return tuple(lesson for lesson in self.lessons if lesson.enabled)
+
+    def lesson_advice(self) -> list[tuple[int, str]]:
+        """Per lesson (its place in `lessons`): copying allowed above the safe cap, and a specialist's move
+        reward that the bot's own rewards do not pay."""
+        from nitro import specialist  # here: the package module reads these settings itself
+
+        notes: list[tuple[int, str]] = []
+        paid = {reward.name for reward in self.active_rewards}
+        for i, lesson in enumerate(self.lessons):
+            move = specialist.move_reward(lesson.specialist) if lesson.enabled else None
+            if move and move not in paid:
+                notes.append(
+                    (
+                        i,
+                        f"lesson {lesson.specialist}: the bot's own rewards do not have {move}, the reward "
+                        "for the specialist's move. A lesson shows the move, but the bot keeps doing it in "
+                        "its own games only when its rewards pay for it: add a [[rewards]] block with "
+                        f'name = "{move}". The bot should also already dribble well.',
+                    )
+                )
+            if lesson.enabled and lesson.pull > 0 and lesson.pull_cap > 0.1:
+                notes.append(
+                    (
+                        i,
+                        f"lesson {lesson.specialist}: pull_cap = {lesson.pull_cap:g} lets the copying "
+                        f"move the bot up to {lesson.pull_cap:g}x as far as its own learning does each step. "
+                        "A lesson that copied without a limit has overwritten a bot's other skills within "
+                        "a few updates; 0.1 (the default) is the safe value.",
+                    )
+                )
+        return notes
+
+    def _lesson_problems(self) -> list[tuple[str, str]]:
+        lessons = self.active_lessons
+        if not lessons:
+            return []
+        found = []
+        share = sum(lesson.share for lesson in lessons)
+        if share > 0.9 + 1e-9:
+            found.append(
+                ("lessons", f"the lessons' shares add up to {share:g}; together they must be 0.9 at most")
+            )
+        names = [lesson.specialist for lesson in lessons]
+        if len(set(names)) < len(names):
+            found.append(("lessons", "names one specialist twice; one [[lessons]] block per specialist"))
+        if self.env.team_sizes:
+            found.append(("lessons", "cannot be used with env.team_sizes (several game sizes) yet"))
+        if self.selector.specialists:
+            found.append(("lessons", "cannot be used in a multi-model bot (selector.specialists) yet"))
+        if self.run.cards > 1:
+            found.append(("lessons", "cannot be used with several graphics cards (run.cards) yet"))
+        if self.ppo.advantage_keep_rest < 1:
+            found.append(("lessons", "cannot be used with ppo.advantage_keep_rest below 1 yet"))
+        heads = self.ppo.goal_critic_weight > 0 or self.ppo.vdag_beta > 0
+        if heads and any(lesson.dummy_players for lesson in lessons):
+            found.append(
+                (
+                    "lessons",
+                    "dummy_players cannot be used with the extra value heads (ppo.goal_critic_weight, "
+                    "ppo.vdag_beta) yet: set dummy_players = false in the lesson, or switch those off",
+                )
+            )
+        return found
 
     @property
     def active_rewards(self) -> tuple[Reward, ...]:
@@ -1810,7 +2009,7 @@ class NitroConfig:
                 f"({x.every_steps:,}): an exploiter that never clearly beats the bot keeps it paused half "
                 "its training time or more (the defaults: at most 1.5B every 5B)."
             )
-        return notes
+        return notes + [note for _, note in self.lesson_advice()]
 
     def _goal_ends_problems(self) -> list[tuple[str, str]]:
         """What ppo.goal_ends = 'continue' cannot be used with."""
@@ -1945,7 +2144,7 @@ class NitroConfig:
             return [("state_setters", "needs at least one state setter")]
         if sum(setter.weight for setter in self.state_setters) <= 0:
             return [("state_setters", "at least one state setter needs a weight above 0")]
-        found = []
+        found = self._lesson_problems()
         if self.run.fp16_sums != "off" and self.run.precision != "fp16":
             found.append(("run.fp16_sums", "needs run.precision = 'fp16'"))
         if self.rewards and not self.active_rewards:

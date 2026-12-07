@@ -2,6 +2,14 @@
 
 The newest version's changes are at the top of NitroLearn's README.
 
+## What's new in 1.0.7
+- **Multi-model bots (new, off by default):** make one bot out of several of your bots. A selector learns
+  which of them should drive, moment by moment. How well it plays is not measured yet: compare it with your
+  best single bot. In the dashboard: + New bot, then A multi-model bot from my bots. See
+  [Multi-model bots](multi-model.md).
+- **A faster dashboard:** a bot's page opens much faster and uses far less memory when its training run is
+  long, because the dashboard no longer reads the bot's whole numbers file each time.
+
 ## What's new in 1.0.6
 - **Rewards without code (new):** in a bot's Rewards tab, **Add reward**, **Build your own (no code)** puts a
   reward together from ready-made pieces: conditions such as "in the air" or "ball above 300", measures such

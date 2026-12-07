@@ -131,6 +131,7 @@ Type: filesandordirs; Name: "{app}\crates"
 Type: filesandordirs; Name: "{app}\docs"
 Type: filesandordirs; Name: "{app}\installer"
 Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\site"
 Type: filesandordirs; Name: "{app}\tests"
 Type: filesandordirs; Name: "{app}\tools"
 

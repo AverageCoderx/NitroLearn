@@ -50,6 +50,9 @@ pub struct BufferShape {
     pub agents: usize,
     pub obs_size: usize,
     pub num_actions: usize,
+    /// Row widths of the lesson observation and mask buffers (0 without lessons).
+    pub lesson_obs_size: usize,
+    pub lesson_actions: usize,
 }
 
 impl BufferShape {
@@ -59,6 +62,14 @@ impl BufferShape {
 
     pub fn mask_len(self) -> usize {
         self.agents * self.num_actions
+    }
+
+    pub fn lesson_obs_len(self) -> usize {
+        self.agents * self.lesson_obs_size
+    }
+
+    pub fn lesson_mask_len(self) -> usize {
+        self.agents * self.lesson_actions
     }
 }
 
@@ -75,6 +86,9 @@ pub struct GroupBuffers {
     step: Raw<i32>,
     final_obs: Raw<f32>,
     actions: Raw<i32>,
+    lesson: Raw<i32>,
+    lesson_obs: Raw<f32>,
+    lesson_mask: Raw<u8>,
 }
 
 pub struct RawBuffers {
@@ -87,12 +101,16 @@ pub struct RawBuffers {
     pub step: *mut i32,
     pub final_obs: *mut f32,
     pub actions: *mut i32,
+    pub lesson: *mut i32,
+    pub lesson_obs: *mut f32,
+    pub lesson_mask: *mut u8,
 }
 
 impl GroupBuffers {
     /// # Safety
     /// Every pointer must reference memory of the length `shape` implies (`obs`/`final_obs`:
-    /// `agents × obs_size`, `mask`: `agents × num_actions`, the rest: `agents`), which stays valid and
+    /// `agents × obs_size`, `mask`: `agents × num_actions`, the lesson rows as `shape` says, the rest:
+    /// `agents`), which stays valid and
     /// is not touched by anyone else while the pool works on this group.
     pub unsafe fn from_raw(shape: BufferShape, raw: RawBuffers) -> Self {
         let n = shape.agents;
@@ -134,6 +152,18 @@ impl GroupBuffers {
                 ptr: raw.actions,
                 len: n,
             },
+            lesson: Raw {
+                ptr: raw.lesson,
+                len: n,
+            },
+            lesson_obs: Raw {
+                ptr: raw.lesson_obs,
+                len: shape.lesson_obs_len(),
+            },
+            lesson_mask: Raw {
+                ptr: raw.lesson_mask,
+                len: shape.lesson_mask_len(),
+            },
         }
     }
 
@@ -154,6 +184,15 @@ impl GroupBuffers {
                 episode: self.episode.slice(first_agent, agents),
                 step: self.step.slice(first_agent, agents),
                 final_obs: self.final_obs.slice(first_agent * size, agents * size),
+                lesson: self.lesson.slice(first_agent, agents),
+                lesson_obs: self.lesson_obs.slice(
+                    first_agent * self.shape.lesson_obs_size,
+                    agents * self.shape.lesson_obs_size,
+                ),
+                lesson_mask: self.lesson_mask.slice(
+                    first_agent * self.shape.lesson_actions,
+                    agents * self.shape.lesson_actions,
+                ),
             };
             (rows, self.actions.slice(first_agent, agents))
         }
@@ -171,6 +210,9 @@ pub struct OwnedBuffers {
     pub step: Vec<i32>,
     pub final_obs: Vec<f32>,
     pub actions: Vec<i32>,
+    pub lesson: Vec<i32>,
+    pub lesson_obs: Vec<f32>,
+    pub lesson_mask: Vec<u8>,
 }
 
 impl OwnedBuffers {
@@ -186,6 +228,9 @@ impl OwnedBuffers {
             step: vec![0; n],
             final_obs: vec![0.0; shape.obs_len()],
             actions: vec![0; n],
+            lesson: vec![0; n],
+            lesson_obs: vec![0.0; shape.lesson_obs_len()],
+            lesson_mask: vec![0; shape.lesson_mask_len()],
         }
     }
 
@@ -205,6 +250,9 @@ impl OwnedBuffers {
                     step: self.step.as_mut_ptr(),
                     final_obs: self.final_obs.as_mut_ptr(),
                     actions: self.actions.as_mut_ptr(),
+                    lesson: self.lesson.as_mut_ptr(),
+                    lesson_obs: self.lesson_obs.as_mut_ptr(),
+                    lesson_mask: self.lesson_mask.as_mut_ptr(),
                 },
             )
         }
@@ -526,6 +574,8 @@ impl EnvPool {
             agents: self.shared.rows[group].last().copied().unwrap_or(0),
             obs_size: self.rules.obs_size(),
             num_actions: self.rules.actions.len(),
+            lesson_obs_size: self.rules.lessons.obs_width,
+            lesson_actions: self.rules.lessons.mask_width(),
         }
     }
 
@@ -705,6 +755,52 @@ impl EnvPool {
             .get(view)
             .ok_or_else(|| format!("there is no view {view}"))?
             .obs_size()
+    }
+
+    /// Number of stages of each lesson.
+    pub fn lesson_stages(&self) -> Vec<usize> {
+        self.rules
+            .lessons
+            .lessons
+            .iter()
+            .map(|l| l.stages())
+            .collect()
+    }
+
+    /// The stage new games of lesson `lesson` start at (0 = closest to the move).
+    pub fn set_lesson_stage(&self, lesson: usize, stage: usize) -> Result<(), String> {
+        let lessons = &self.rules.lessons.lessons;
+        lessons
+            .get(lesson)
+            .ok_or_else(|| format!("there is no lesson {lesson}"))?
+            .set_stage(stage);
+        Ok(())
+    }
+
+    /// A factor on state setter `index`'s weight (1 = its settings weight; a graduated lesson's share).
+    pub fn set_setter_scale(&self, index: usize, scale: f32) -> Result<(), String> {
+        if index >= self.rules.setters.len() {
+            return Err(format!("there is no state setter {index}"));
+        }
+        self.rules.setters.set_scale(index, scale);
+        Ok(())
+    }
+
+    /// The moment each lesson game of `group` is in now: (episode, step, the 41 snapshot numbers).
+    pub fn lesson_moments(&self, group: usize) -> Result<Vec<(i64, i32, [f32; 41])>, String> {
+        let envs = self
+            .shared
+            .groups
+            .get(group)
+            .ok_or_else(|| format!("there is no group {group}"))?;
+        Ok(envs
+            .iter()
+            .filter_map(|env| {
+                env.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .lesson_moment()
+            })
+            .collect())
     }
 
     /// Every car of `group` as view `view` sees it now: `obs` one row of `view_size` numbers per car and

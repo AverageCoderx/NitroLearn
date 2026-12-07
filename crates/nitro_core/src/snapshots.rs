@@ -18,11 +18,14 @@ pub struct Snapshot {
     pub ball: Body,
 }
 
-/// A moment as a CSV line holds it, with its label (the `group` column, if any).
+/// A moment as a CSV line holds it: its label (the `group` column, or `pool`, if any), and for a recorded
+/// attempt which one it was and how many seconds before the move was done.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub group: String,
     pub snapshot: Snapshot,
+    pub attempt: Option<i64>,
+    pub seconds_to_success: Option<f32>,
 }
 
 const CAR_REST_Z: f32 = 17.0;
@@ -87,7 +90,9 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
         .iter()
         .map(|&name| find(name).ok_or(format!("no column '{name}' in the header")))
         .collect::<Result<Vec<_>, _>>()?;
-    let group = find("group");
+    let group = find("group").or_else(|| find("pool"));
+    let attempt = find("attempt");
+    let to_success = find("seconds_to_success");
     let mut rows = Vec::new();
     for (number, line) in lines {
         let cells: Vec<&str> = line.split(',').map(str::trim).collect();
@@ -115,9 +120,17 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
             .iter()
             .map(|&at| number_at(at))
             .collect::<Result<Vec<f32>, _>>()?;
+        let optional = |at: Option<usize>| -> Result<Option<f32>, String> {
+            match at {
+                Some(at) if !cell(at)?.is_empty() => number_at(at).map(Some),
+                _ => Ok(None),
+            }
+        };
         rows.push(Row {
             group: group.map_or(Ok(""), cell)?.to_owned(),
             snapshot: from_values(&v),
+            attempt: optional(attempt)?.map(|a| a as i64),
+            seconds_to_success: optional(to_success)?,
         });
     }
     Ok(rows)
@@ -275,6 +288,50 @@ pub fn turned_around(s: &Snapshot) -> Snapshot {
         ball: body(&s.ball),
         ..*s
     }
+}
+
+/// Uniform in [low, high).
+pub(crate) fn between(rng: &mut fastrand::Rng, low: f32, high: f32) -> f32 {
+    low + rng.f32() * (high - low)
+}
+
+/// Where a moment may be moved to: the car's x and y ranges (uu).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: (f32, f32),
+    pub y: (f32, f32),
+}
+
+/// The moment moved so the car is at a random spot of `area` (car and ball together) and both given the
+/// same random sideways speed of up to `nudge` uu/s: the ball keeps its place and speed relative to the
+/// car exactly.
+pub fn moved(
+    snapshot: &Snapshot,
+    rng: &mut fastrand::Rng,
+    area: Option<Area>,
+    nudge: f32,
+) -> Snapshot {
+    let mut s = *snapshot;
+    if let Some(area) = area {
+        let target = Vec3A::new(
+            between(rng, area.x.0, area.x.1),
+            between(rng, area.y.0, area.y.1),
+            0.0,
+        );
+        let shift = Vec3A::new(target.x - s.car.pos.x, target.y - s.car.pos.y, 0.0);
+        s.car.pos += shift;
+        s.ball.pos += shift;
+    }
+    if nudge > 0.0 {
+        let push = Vec3A::new(
+            between(rng, -nudge, nudge),
+            between(rng, -nudge, nudge),
+            0.0,
+        );
+        s.car.vel += push;
+        s.ball.vel += push;
+    }
+    s
 }
 
 /// Gives the moment to car `car` (its jump and flip state included) and parks every other car at rest,

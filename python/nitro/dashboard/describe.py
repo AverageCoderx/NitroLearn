@@ -17,7 +17,7 @@ from nitro.dashboard import guide, layout
 from nitro.runs import FIXED_SETTINGS, game_size_free
 
 # Lists of their own kind, edited in their own tabs (rewards, starts).
-SKIPPED = ("rewards", "state_setters")
+SKIPPED = ("rewards", "state_setters", "lessons")
 _WHY_FIXED = "The bot's saved networks were made with this; start a new bot from this one to change it."
 _WORDS = (
     ("lr", "learning rate"), ("kl", "KL"), ("ppo", "PPO"), ("gpu", "GPU"), ("fp16", "FP16"),

@@ -25,6 +25,7 @@ from nitro import (
     exploiter_folders,
     exploiters,
     fp16_sums,
+    lessons,
     multigpu,
     pretrain,
     selector,
@@ -54,6 +55,7 @@ from nitro.runs import (
 from nitro.selector import Engine, SelectorEnvs, Specialist
 from nitro.selector_learning import ModelLearning, model_columns, model_row
 from nitro.selfplay import Frozen, SelfPlay
+from nitro.specialist import Package
 from nitro.trainer import Envs, StageTimes, Trainer, release_memory
 
 log = logging.getLogger("nitro")
@@ -223,12 +225,17 @@ def arena_seed(run_seed: int, checkpoint: int) -> int:
 
 
 def build_envs(
-    config: NitroConfig, checkpoint: int, device: torch.device, views: Sequence[dict[str, Any]] = ()
+    config: NitroConfig,
+    checkpoint: int,
+    device: torch.device,
+    views: Sequence[dict[str, Any]] = (),
+    lesson_games: tuple[list[dict[str, Any]], list[float]] | None = None,
 ) -> EnvPool:
-    """The arenas of checkpoint `checkpoint`; `views`: a multi-model bot's models' views of them."""
+    """The arenas of checkpoint `checkpoint`; `views`: a multi-model bot's models' views of them;
+    `lesson_games`: the run's lessons, each at its coach's stage and share (`nitro.lessons.core_lessons`)."""
     seed = arena_seed(config.run.seed, checkpoint)
     seeded = dataclasses.replace(config, run=dataclasses.replace(config.run, seed=seed))
-    return EnvPool(seeded, pin_memory=device.type == "cuda", views=views)
+    return EnvPool(seeded, pin_memory=device.type == "cuda", views=views, lessons=lesson_games)
 
 
 def selector_seed(run_seed: int, checkpoint: int) -> int:
@@ -255,13 +262,16 @@ def build(
     start: transfer.Source | None = None,
     frozen: Frozen | None = None,
     specialists: Sequence[Specialist] = (),
+    lesson_packages: Sequence[Package] = (),
+    lesson_games: tuple[list[dict[str, Any]], list[float]] | None = None,
 ) -> TrainingSetup:
     """A ready-to-train setup; from `state` (a checkpoint) it continues exactly where that left off.
 
     Self-play against past versions needs `pool_folder` (the run's `pool/`); without one it stays off. A new
     run (no `state`) starts from `start`'s networks when given (transfer learning). `frozen`: frozen networks
     with games of their own (exploiters). With `selector.specialists` set, `specialists` are the bots the
-    selector chooses between (a multi-model bot).
+    selector chooses between (a multi-model bot). With lessons, `lesson_packages` are their specialists and
+    `lesson_games` the core's lessons (from stage 1 without them).
     """
     device = resolve_device(config.run)
     fp16 = config.run.precision == "fp16" and device.type == "cuda"
@@ -272,7 +282,11 @@ def build(
     multi = bool(config.selector.specialists)
     if state and not multi and (problem := actions_problem(state["learner"]["model"])):
         raise ValueError(f"{problem}.")  # a selector's choices are its models, not the action table
-    envs = build_envs(config, checkpoint, device, selector.views(specialists, config) if multi else ())
+    if config.active_lessons and not lesson_packages:
+        lesson_packages = lessons.packages(config)
+    envs = build_envs(
+        config, checkpoint, device, selector.views(specialists, config) if multi else (), lesson_games
+    )
     games: Envs = envs
     chooser = None
     models = None
@@ -348,6 +362,17 @@ def build(
         [tensors.reward.numel() for tensors in envs.groups],
         frozen,
     )
+    teachers = None
+    if lesson_packages:
+        active = config.active_lessons
+        teachers = lessons.Teachers(
+            lesson_packages,
+            [lesson.pull for lesson in active],
+            device,
+            fp16,
+            [lesson.pull_cap for lesson in active],
+            [lesson.scale_apart for lesson in active],
+        )
     trainer = Trainer(
         games,
         model,
@@ -360,8 +385,10 @@ def build(
         selfplay=selfplay if selfplay.in_use else None,
         pipelined=config.env.pipelined_inference,
         concurrent=config.env.concurrent_passes,
-        card_starts=config.env.card_starts_games,
+        # The lesson rows are recorded between the games' steps, so lesson runs start them from here.
+        card_starts=config.env.card_starts_games and not lesson_packages,
         fp16_sums=sums in fp16_sums.PLAYING,
+        teachers=teachers,
     )
     return TrainingSetup(envs, model, trainer, gamma, selfplay, chooser, models, model_learning)
 
@@ -575,7 +602,26 @@ class TrainingRun:
             log.info("A multi-model bot over: %s.", "; ".join(s.label for s in self.specialists))
         steps = state["agent_steps"] if state else 0
         frozen = exploiters.frozen_for(config, folder.root, steps)
-        setup = build(config, state, folder.root / "pool", source, frozen, self.specialists)
+        # Lessons from specialists: the packages are read once, so the run's lessons stay the same through
+        # every rebuild of its games, and each rebuild starts them where the coach has them.
+        self.lesson_packages = lessons.packages(config)
+        self.coach = (
+            lessons.LessonCoach(config, self.lesson_packages, (state or {}).get("lessons"))
+            if self.lesson_packages
+            else None
+        )
+        for note in lessons.tick_skip_notes(config, self.lesson_packages):
+            log.warning(note)
+        setup = build(
+            config,
+            state,
+            folder.root / "pool",
+            source,
+            frozen,
+            self.specialists,
+            self.lesson_packages,
+            self.lesson_games(),
+        )
         self.trainer = setup.trainer
         self.envs = setup.envs
         self.model = setup.model
@@ -592,6 +638,18 @@ class TrainingRun:
                     "sizes, and a run like this was seen to stall (Pulsar). Training 1v1 first (with "
                     "env.obs_team_size = %d) and adding the bigger sizes on a resume is the advice.",
                     max(config.env.team_sizes),
+                )
+        if self.coach is not None:
+            self.coach.apply(self.envs)
+            for package, lesson in zip(self.lesson_packages, config.active_lessons, strict=True):
+                log.info(
+                    "Lesson '%s': %.0f%% of the games, %d stages, pull %g, passing a stage at %g of the "
+                    "specialist's success rate.",
+                    package.title,
+                    100 * lesson.share,
+                    len(package.lesson_stages(lesson.auto_stages)),
+                    lesson.pull,
+                    lesson.graduate_at,
                 )
         self.checkpoint_index = state["checkpoint"] if state else 0
         self.said_saves_over = False  # the saves disk cap warned once already
@@ -681,6 +739,7 @@ class TrainingRun:
                 config.selector.train_models,
                 config.selector.goal_heads and self.selector is not None,
             ),
+            *(self.coach.column_names() if self.coach else []),
         ]  # fmt: skip
         self.setter_labels = setter_labels(config)
         self.metrics = MetricsLog(folder.metrics, columns, until=self.agent_steps)
@@ -759,6 +818,8 @@ class TrainingRun:
         if self.cards is None:
             self.trainer.learner.restart_twins(trained_at)  # ppo.vdag_reinit_steps
         models_rate = self._selector_turn()
+        if self.coach is not None and self.trainer.teachers is not None:
+            self.trainer.teachers.pulls = self.coach.pulls()
         with self.cards.iteration(trained_at) if self.cards is not None else contextlib.nullcontext():
             # Several cards: once the helpers heard of this iteration, so they restart with it.
             if self.cards is not None:
@@ -847,6 +908,17 @@ class TrainingRun:
             row["ball_prediction_fresh_share"] = env.predictions_fresh / max(env.env_steps, 1)
             row["ball_prediction_time_share"] = env.prediction_seconds / max(env.step_seconds, 1e-9)
         row |= stats.signals
+        lesson_notices: list[str] = []
+        if self.coach is not None:
+            self.coach.update(env.lessons, self.agent_steps)
+            self.coach.copy_kl = list(stats.copy_kl) or self.coach.copy_kl
+            self.coach.copy_scale = list(stats.copy_scale) or self.coach.copy_scale
+            row |= self.coach.columns()
+            lesson_notices = self.coach.notices[:]
+            self.coach.notices.clear()
+            lessons.write_progress(self.folder.root, self.coach.report(self.agent_steps))
+            # A lesson game starts the learner in a practice place with its opponents parked: not a match.
+            episodes = [e for e in episodes if e.setter < len(self.config.state_setters)]
         if self.replay_mix is not None:
             row |= mix_columns(report.copy)
         if self.setter_labels:
@@ -896,6 +968,9 @@ class TrainingRun:
         self.warming_up = False
         notices = self.trainer.notices[:]  # already logged by the trainer when they happened
         self.trainer.notices.clear()
+        for notice in lesson_notices:
+            log.info(notice)
+        notices += lesson_notices
         if self.replay_mix is not None:  # likewise
             notices += self.replay_mix.notices
             self.replay_mix.notices.clear()
@@ -1007,7 +1082,10 @@ class TrainingRun:
                     self.checkpoint_index,
                     self.trainer.device,
                     selector.views(self.specialists, self.config) if self.specialists else (),
+                    self.lesson_games(),
                 )
+                if self.coach is not None:
+                    self.coach.apply(self.envs)
                 if self.selector is None:
                     return self.envs
                 return self.selector.attach(
@@ -1100,7 +1178,15 @@ class TrainingRun:
                 "games": self.selector.state_dict() if self.selector is not None else {},
                 "learning": self.model_learning.state_dict() if self.model_learning is not None else {},
             }
+        if self.coach is not None:
+            state["lessons"] = self.coach.state_dict()  # where each lesson stands
         return state
+
+    def lesson_games(self) -> tuple[list[dict[str, Any]], list[float]] | None:
+        """The run's lessons for its games, each at its current stage and share; None without."""
+        if self.coach is None:
+            return None
+        return lessons.core_lessons(self.config, self.lesson_packages, self.coach)
 
     def _current_specialists(self) -> list[Specialist]:
         """The models as they are now: trained ones (selector.train_models) with their new weights and the

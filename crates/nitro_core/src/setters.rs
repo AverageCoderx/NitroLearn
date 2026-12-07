@@ -1,6 +1,7 @@
 //! How each episode starts, picked at random from a weighted mix in the settings file.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rocketsim::{Mat3A, Vec3A};
 use serde::Deserialize;
@@ -92,6 +93,27 @@ pub enum SetterKind {
     /// Recorded moments (`crate::snapshots`): `file` as the settings loader resolved it, one moment drawn at
     /// random and given to a random Blue car with its jump and flip state, the others parked away.
     Snapshots { file: String },
+    /// Practice: the Mawkzy flick (`crate::mawkzy_starts`). With chance `v2_share` a moment recorded
+    /// part-way into a scripted Mawkzy, with `ramp_share` one from a slow dribble speeding up into it,
+    /// otherwise a plain dribble with the ball on the roof; given to a random Blue car, the others parked away.
+    Mawkzy { v2_share: f32, ramp_share: f32 },
+    /// A lesson from a specialist bot (`crate::lessons`): the environment starts it from the lesson's
+    /// current stage. `lesson` is its index in the settings' lessons.
+    Lesson { lesson: usize },
+}
+
+impl SetterKind {
+    /// The lesson this setter starts, if it is a lesson.
+    pub fn lesson(&self) -> Option<usize> {
+        match self {
+            Self::Lesson { lesson } => Some(*lesson),
+            _ => None,
+        }
+    }
+
+    pub fn is_lesson(&self) -> bool {
+        self.lesson().is_some()
+    }
 }
 
 /// The goal line (uu); Blue defends -Y and attacks +Y.
@@ -208,6 +230,15 @@ impl WeightedSetter {
             SetterKind::Replay { air_bias, .. } if !within(air_bias, 0.0, 10.0) => {
                 Some("replay air_bias must be 0 to 10")
             }
+            SetterKind::Mawkzy {
+                v2_share,
+                ramp_share,
+            } if !(within(v2_share, 0.0, 1.0)
+                && within(ramp_share, 0.0, 1.0)
+                && v2_share + ramp_share <= 1.0 + 1e-6) =>
+            {
+                Some("mawkzy needs v2_share and ramp_share of 0 to 1, adding up to 1 at most")
+            }
             _ => None,
         }
     }
@@ -234,6 +265,9 @@ fn load_moments(file: &str) -> Result<Vec<Snapshot>, String> {
 pub struct SetterMix {
     setters: Vec<SetterKind>,
     weights: Vec<f32>,
+    /// A factor on each weight the trainer may change during a run (a graduated lesson's share), as
+    /// f32 bits.
+    scales: Vec<AtomicU32>,
     /// The loaded recordings of each replay setter (None for the other kinds).
     replays: Vec<Option<ReplayLibrary>>,
     /// The moments of each snapshots setter (empty for the other kinds).
@@ -283,6 +317,10 @@ impl SetterMix {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
+            scales: weighted
+                .iter()
+                .map(|_| AtomicU32::new(1f32.to_bits()))
+                .collect(),
             setters: weighted.into_iter().map(|setter| setter.kind).collect(),
             weights,
             replays,
@@ -290,9 +328,14 @@ impl SetterMix {
         })
     }
 
-    /// Setter `index`'s weight.
+    /// Setter `index`'s weight now (its settings weight times its scale).
     pub fn weight(&self, index: usize) -> f32 {
-        self.weights[index]
+        self.weights[index] * f32::from_bits(self.scales[index].load(Ordering::Relaxed))
+    }
+
+    /// Changes setter `index`'s scale (1 = its settings weight).
+    pub fn set_scale(&self, index: usize, scale: f32) {
+        self.scales[index].store(scale.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
     /// Number of setters in the mix.
@@ -334,6 +377,11 @@ impl SetterMix {
         };
         sim.reset_to_kickoff(rng.u64(..));
         match self.setters[index] {
+            SetterKind::Mawkzy {
+                v2_share,
+                ramp_share,
+            } => crate::mawkzy_starts::apply(sim, rng, v2_share, ramp_share),
+            SetterKind::Lesson { .. } => {} // started by the environment (Env::start_episode)
             SetterKind::Snapshots { .. } => {
                 let moments = &self.moments[index];
                 let moment = &moments[rng.usize(..moments.len())];
@@ -848,6 +896,31 @@ fn boost_pickup(sim: &mut Sim, rng: &mut fastrand::Rng) {
 mod tests {
     use super::*;
     use crate::testing::meshes_loaded;
+
+    #[test]
+    fn the_mawkzy_practice_start_reads_as_the_python_side_writes_them_and_refuse_too_many_shares() {
+        let read = |json: &str| serde_json::from_str::<WeightedSetter>(json).unwrap();
+        let mawkzy = read(
+            r#"{"kind": {"name": "mawkzy", "v2_share": 0.3, "ramp_share": 0.35}, "weight": 1}"#,
+        );
+        assert_eq!(
+            mawkzy.kind,
+            SetterKind::Mawkzy {
+                v2_share: 0.3,
+                ramp_share: 0.35
+            }
+        );
+        assert_eq!(mawkzy.problem(), None);
+        let too_many = read(
+            r#"{"kind": {"name": "mawkzy", "v2_share": 0.6, "ramp_share": 0.5}, "weight": 1}"#,
+        );
+        assert!(
+            too_many
+                .problem()
+                .unwrap()
+                .contains("adding up to 1 at most")
+        );
+    }
 
     /// The meshes must be loaded first (`meshes_loaded`).
     fn start(kind: SetterKind, cars: usize, seed: u64) -> GameSnapshot {

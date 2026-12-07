@@ -275,6 +275,8 @@ mod tests {
             agents: 2,
             obs_size: rules.obs_size(),
             num_actions: n,
+            lesson_obs_size: 0,
+            lesson_actions: 0,
         });
         let mut env = Env::new(Arc::clone(&rules), 0, 7);
         let mut rng = fastrand::Rng::with_seed(3);
@@ -303,6 +305,9 @@ mod tests {
                     episode: &mut owned.episode,
                     step: &mut owned.step,
                     final_obs: &mut owned.final_obs,
+                    lesson: &mut owned.lesson,
+                    lesson_obs: &mut owned.lesson_obs,
+                    lesson_mask: &mut owned.lesson_mask,
                 },
             );
             assert!(

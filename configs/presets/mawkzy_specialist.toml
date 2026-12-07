@@ -1,0 +1,85 @@
+# NitroLearn specialist preset: the Mawkzy flick (a reverse diagonal flick off a hood dribble, toward the
+# opponents' net). A small bot that practises only this move: package it to teach the move to your other bots
+# in a lesson (docs\guide\lessons.md), use it as one of the models of a multi-model bot
+# (docs\guide\multi-model.md), or watch it to see the move.
+#
+#   .\nitro train configs\presets\mawkzy_specialist.toml --name mawkzy-specialist
+#
+# One car alone, short games that start from recorded moments part-way into Mawkzy flicks or from a plain
+# dribble, and the mawkzy_flick reward as the big pay. How many steps it needs to land the flick reliably is
+# not measured yet: watch it (`.\nitro watch mawkzy-specialist`) now and then.
+#
+# The run keeps its own copy of this file (runs\mawkzy-specialist\settings.toml). Every setting and its
+# meaning: `.\nitro check-settings <file>`.
+
+[paths]
+# The Rocket League arena meshes: NitroLearn's own collision_meshes folder unless a path is written here.
+
+[run]
+seed = 0
+precision = "fp32"
+checkpoint_minutes = 15     # Save this often. A stopped run resumes from its last save.
+keep_checkpoints = 5
+
+[env]
+team_size = 1               # One car...
+opponents = false           # ...alone: it only practises the move, so it can be a model of any bot.
+tick_skip = 4               # 30 decisions a second, as the starter presets: a multi-model bot's models
+                            # must all use the same tick skip.
+action_delay = 1            # Ticks before the car uses a decision.
+
+[terminals]
+max_episode_seconds = 6     # Short games, so it practises the flick again and again.
+no_touch_seconds = 3
+truncate_on_ball_landing = 1  # The game ends when the ball comes down to the floor: a lost dribble or a
+                              # landed flick.
+
+[model]                     # Small and fast: it only does one thing.
+policy = [256, 256]
+value = [256, 256]
+
+[ppo]
+steps_per_iteration = 50_000
+epochs = 2
+minibatches = 4
+policy_lr = 1.5e-4
+value_lr = 1.5e-4
+discount_half_life = 4.6    # A discount of 0.995 per decision at tick skip 4; pose_gamma below matches it.
+entropy = 0.035
+
+# Driving at the ball, hitting it hard and sending it goalward (the mawkzy_flick_bot reward set)...
+[[rewards]]
+name = "face_ball"
+weight = 0.25
+
+[[rewards]]
+name = "velocity_player_to_ball"
+weight = 4
+
+[[rewards]]
+name = "strong_touch"
+weight = 60
+min_speed_kph = 20
+max_speed_kph = 100
+
+[[rewards]]
+name = "velocity_ball_to_goal"
+weight = 2
+
+# ...and the flick itself, the big one. It also pays for the dribble that leads into it (0.1 a second each
+# for keeping control and for carrying the ball toward goal): this bot has no other dribble reward.
+# reset_grants_possession: a game that starts in the air part-way into the flick counts as "in control".
+[[rewards]]
+name = "mawkzy_flick"
+weight = 100
+dribble_rate = 0.1
+setup_rate = 0.1
+reset_grants_possession = true
+pose_gamma = 0.995          # The run's discount per decision, so the pose shaping cancels out over a game.
+
+# 30% of games start part-way into the flick, 35% from a slow dribble speeding up into it, 35% from a plain
+# dribble. Lower the two shares over training to move toward plain dribbles.
+[[state_setters]]
+name = "mawkzy"
+v2_share = 0.30
+ramp_share = 0.35

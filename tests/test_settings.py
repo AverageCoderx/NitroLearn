@@ -148,7 +148,7 @@ fuzz_uu = 50
         ('[[rewards]]\nname = "touch_ball"\nramp = { to = 2.0 }\n', "rewards[0].ramp"),
         ("[env.physics]\ngravity_z = -600\n", "env.physics"),
         ("[actions]\n", "actions"),
-        ('[[lessons]]\npackage = "x"\n', "lessons"),
+        ('[[lessons]]\npackage = "x"\n', "lessons[0].package"),
     ],
 )
 def test_settings_this_version_does_not_have_are_refused_plainly(text: str, path: str) -> None:

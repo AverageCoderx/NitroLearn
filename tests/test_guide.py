@@ -4,6 +4,7 @@ file outside the docs, and the report for Discord holds no user name or folder."
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -154,7 +155,8 @@ def test_the_report_names_no_user_or_folder(tmp_path: Path) -> None:
     scrubbed = helping.scrub(text, project, runs, user="samplayer", home=home)
     assert "NitroLearn " in scrubbed and "Python " in scrubbed, "the versions"
     assert "WARNING: Disk: little room on <NitroLearn>" in scrubbed and "1 checks OK" in scrubbed
-    assert "[pretrain]" in scrubbed and "saved <runs>/my-bot/checkpoints" in scrubbed
+    assert "[pretrain]" in scrubbed, "the bot's settings"
+    assert f"saved <runs>{os.sep}my-bot{os.sep}checkpoints" in scrubbed, "the folder as this system writes it"
     assert "C:/Users/<you>/Documents/My Games/x" in scrubbed
     assert r"C:\Users\<you>\AppData" in scrubbed and "/home/<you>/.cache" in scrubbed
     assert "/Users/<you>/x" in scrubbed and "user <you> said hi; <you> too" in scrubbed

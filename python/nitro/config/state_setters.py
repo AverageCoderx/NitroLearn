@@ -243,6 +243,29 @@ class FiftyFifty(_StateSetter):
 
 
 @dataclass(frozen=True)
+class OpponentCarry(_StateSetter):
+    """Practice: carrying the opponent's car on the roof. The first Orange car rests on the first Blue car's
+    roof, both moving the same way (roof_share of the time), or falls from 120-450 units up, 150-700 units
+    beside it; the ball rolls loose at least 1200 units away. Pairs with the opponent_carry reward. Needs an
+    opponent (env.opponents = true)."""
+
+    even_start: ClassVar[bool] = False
+    name: Literal["opponent_carry"] = "opponent_carry"
+    roof_share: float = setting(
+        0.7,
+        "Share of these starts with the opponent already on the roof (the rest fall beside it).",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    max_speed: float = setting(
+        800.0,
+        "Fastest the two cars may start moving together, in units per second.",
+        minimum=0.0,
+        maximum=2300.0,
+    )
+
+
+@dataclass(frozen=True)
 class WallRead(_StateSetter):
     """Practice: reading a ball off a side wall. The ball rolls or bounces toward a side wall from
     600-1500 units off it, so it climbs the wall or comes back off it; the car waits at rest on the field
@@ -367,6 +390,7 @@ StateSetter = (
     | Save
     | AerialBall
     | FiftyFifty
+    | OpponentCarry
     | WallRead
     | Replay
     | Snapshots

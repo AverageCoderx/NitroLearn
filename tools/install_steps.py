@@ -184,7 +184,7 @@ LOCKED_HINT = (
 # Said when the reason is none of the usual ones.
 HELP_HINT = (
     "Run the installer again; what was already downloaded is kept. If it stops the same way, ask in "
-    "NitroLearn's Discord (https://discord.gg/bYP3kYtryg) with install-log.txt from NitroLearn's folder (the "
+    "NitroLearn's Discord (https://discord.gg/MNGn6vKPMC) with install-log.txt from NitroLearn's folder (the "
     "setup wizard's log) or the text of this window."
 )
 

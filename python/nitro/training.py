@@ -27,6 +27,7 @@ from nitro import (
     fp16_sums,
     lessons,
     multigpu,
+    my_bots,
     pretrain,
     selector,
     tracking,
@@ -39,6 +40,7 @@ from nitro.health import TrainingProblem, TrendWarnings
 from nitro.learner import Learner, signal_columns
 from nitro.metrics import MetricsLog
 from nitro.model import ActorCritic, build_networks
+from nitro.outside import OutsideGames
 from nitro.ppo import discount_from_half_life
 from nitro.replay_mix import COLUMNS as MIX_COLUMNS
 from nitro.replay_mix import KICKOFF_COLUMNS as MIX_KICKOFF_COLUMNS
@@ -190,6 +192,7 @@ TIME_COLUMNS = [
     "playing_seconds", "env_wait_seconds", "inference_seconds", "launch_seconds", "submit_seconds",
     "other_seconds", "learning_seconds", "playing_steps_per_second", "wall_steps_per_second",
 ]  # fmt: skip
+OUTSIDE_COLUMNS = ["rlbot_games", "rlbot_goal_share", "rlbot_late_share"]
 SELFPLAY_COLUMNS = ["rating_mu", "rating_sigma", "pool_size", "pool_goal_share", "matchmaking"]
 # Self-play read apart from the scripted (uneven) starts: only when some setter is one.
 EVEN_START_COLUMNS = ["pool_goal_share_even", "pool_games_even", "start_edge"]
@@ -602,6 +605,10 @@ class TrainingRun:
             log.info("A multi-model bot over: %s.", "; ".join(s.label for s in self.specialists))
         steps = state["agent_steps"] if state else 0
         frozen = exploiters.frozen_for(config, folder.root, steps)
+        if config.opponents.my_bots:  # your other bots (never together with exploiters)
+            frozen, lines = my_bots.frozen_for(config, folder.root.parent)
+            for line in lines:
+                log.info(line)
         # Lessons from specialists: the packages are read once, so the run's lessons stay the same through
         # every rebuild of its games, and each rebuild starts them where the coach has them.
         self.lesson_packages = lessons.packages(config)
@@ -626,6 +633,17 @@ class TrainingRun:
         self.envs = setup.envs
         self.model = setup.model
         self.selfplay = setup.selfplay
+        # An RLBot bot in some games: its programs run, and talk to a port on this PC only, while this trains.
+        self.outside: OutsideGames | None = None
+        self.outside_ticks = (0, 0)  # its ticks played and answered late, at the last metrics row
+        if config.opponents.games > 0:
+            self.outside = OutsideGames(config)
+            self.outside.start()
+            try:
+                self.outside.attach(self.envs)
+            except Exception:
+                self.outside.stop()
+                raise
         self.selector = setup.selector
         self.selector_labels = selector.labels(self.specialists)
         self.models = setup.models
@@ -725,6 +743,8 @@ class TrainingRun:
             *(MIX_KICKOFF_COLUMNS if self.replay_mix is not None and self.replay_mix.kickoff_only else []),
             *(SELFPLAY_COLUMNS if self.selfplay.enabled else []),
             *exploiters.columns(config, folder.root, self.selfplay.frozen),
+            *my_bots.columns(config),
+            *(OUTSIDE_COLUMNS if config.opponents.games > 0 else []),
             *(EVEN_START_COLUMNS if self.even_starts is not None else []),
             *(f"{name}_{label}" for label in setter_labels(config) for name in SETTER_COLUMNS),
             *(KICKOFF_COLUMNS if kickoff_columns_on(config) else []),
@@ -955,7 +975,8 @@ class TrainingRun:
         if self.exploiters_retired is not None:  # counted with this iteration's retirements
             beaten = len(self.exploiter_scores.beaten()) if self.exploiter_scores is not None else 0
             row[exploiter_folders.RETIRED_COLUMN] = self.exploiters_retired + beaten
-        row |= self.selfplay.frozen_metrics()  # exploiters' games, or an exploiter's against the bot
+        row |= self.selfplay.frozen_metrics()  # exploiters' or your bots' games, or an exploiter's
+        row |= self._outside_columns()
         # Agent steps since the last row over the wall clock: all of the time between iterations counted too.
         now = time.perf_counter()
         row["wall_steps_per_second"] = ""
@@ -1086,6 +1107,8 @@ class TrainingRun:
                 )
                 if self.coach is not None:
                     self.coach.apply(self.envs)
+                if self.outside is not None:
+                    self.outside.attach(self.envs)  # the same bot programs, in the new games
                 if self.selector is None:
                     return self.envs
                 return self.selector.attach(
@@ -1292,10 +1315,32 @@ class TrainingRun:
             *(f"When resumed: {note}" for note in self.missing_notes),  # what the save expected
             *([f"Phase: {phase}"] if (phase := exploiters.phase_text(self)) else []),
             *exploiters.results(self),
+            *(
+                [f"RLBot bot {self.outside.program.name}: " + "; ".join(self.outside.status())]
+                if self.outside is not None
+                else []
+            ),
             "Every save restarts all games from a kickoff (so a resumed run continues exactly), which shows "
             "as a small blip in some charts at each save.",
         ]
         self.metrics.write_report(self.folder.report, self.folder.root.name, notes, self.recent_warnings)
+
+    def _outside_columns(self) -> dict[str, Any]:
+        """The RLBot bot's games this iteration, and the share of its ticks it answered late (each late
+        tick held its game; a share near 1 means its games wait out answer_ms nearly every tick)."""
+        if self.outside is None:
+            return {}
+        row = self.selfplay.outside_metrics()
+        ticks, late = self.outside.late_ticks()
+        played = ticks - self.outside_ticks[0]
+        row["rlbot_late_share"] = (late - self.outside_ticks[1]) / played if played > 0 else ""
+        self.outside_ticks = (ticks, late)
+        for gone in self.outside.gone():
+            note = f"The RLBot bot's copy {gone}; its games go on without it (its cars stand still)."
+            if note not in self.recent_warnings:
+                log.warning(note)
+                self.recent_warnings = [*self.recent_warnings[-4:], note]
+        return row
 
     @property
     def exploiter_due(self) -> bool:
@@ -1401,6 +1446,7 @@ class TrainingRun:
             self.write_report,
             self.metrics.close,
             self.selfplay.close,
+            *([self.outside.stop] if self.outside is not None else []),
             tracker.finish,
             *([self.replay_mix.close] if self.replay_mix is not None else []),
         ]

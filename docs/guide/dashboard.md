@@ -73,7 +73,7 @@ again brings the open window to the front. Dark by default; a button switches to
 **Open RLBot** starts RLBot, and the first time says what RLBot is for and asks where its program is. **App
 settings** has the look, where RLBot is, and an About block with the version and the licences of what comes
 with NitroLearn. **Help** holds this handbook, a **Copy a report for Discord** button, and where to ask for help, report a
-bug or suggest an idea (the Vanta Discord server). Nothing in the dashboard listens on a network port.
+bug or suggest an idea (the NitroLearn Discord server). Nothing in the dashboard listens on a network port.
 
 ## Resources
 

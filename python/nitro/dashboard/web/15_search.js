@@ -40,7 +40,7 @@ COMMANDS.push(
 );
 
 // ---------- what is searched ----------
-const FINDER_PAGES = [["home", "Garage", "your bots", "home start"], ["resources", "Resources", "your files, rewards and replays", "library settings"], ["doctor", "Check this PC", "is it ready to train", "doctor"], ["prefs", "App settings", "the look, RLBot, updates, the code", "theme preferences update editing"], ["help", "Help", "support, bug reports and ideas on the Vanta Discord server", "help support bug report idea suggestion discord vanta"]];
+const FINDER_PAGES = [["home", "Garage", "your bots", "home start"], ["resources", "Resources", "your files, rewards and replays", "library settings"], ["doctor", "Check this PC", "is it ready to train", "doctor"], ["prefs", "App settings", "the look, RLBot, updates, the code", "theme preferences update editing"], ["help", "Help", "support, bug reports and ideas on the NitroLearn Discord server", "help support bug report idea suggestion discord vanta"]];
 // One entry a thing that can be found: its group, its label, a one-line hint, the words it is found by (lower
 // case: the label first, then names, then the rest), and what choosing it does.
 function finderEntry(group, label, hint, words, run, mono, sub) {

@@ -265,6 +265,20 @@ class EnvPool:
         its frozen opponents out so the logged rewards are the learner's alone."""
         self._core.set_counted(arena, counted)
 
+    def attach_outside(
+        self,
+        arena: int,
+        bots: _core.OutsideBots,
+        slots: list[int],
+        bot_name: str,
+        answer_ms: int,
+        start_s: int,
+        ticks_per_packet: int,
+    ) -> None:
+        """Gives `arena`'s Orange cars to the RLBot bot programs `slots` of `bots` (`nitro.outside`); the
+        actions chosen for them are ignored from the next step. Call again after every rebuild."""
+        self._core.attach_outside(arena, bots, slots, bot_name, answer_ms, start_s, ticks_per_packet)
+
     def set_scripted(self, arena: int, team: int, script: str | None) -> None:
         """Gives `arena`'s cars of `team` (0 Blue, 1 Orange) to a scripted benchmark opponent
         (`nitro.gauntlet`), or back to the policy with None; the actions chosen for them are ignored."""

@@ -86,6 +86,10 @@ pub enum SetterKind {
     /// first car at rest 1500-3000 uu from the ball on the field side, facing it. Any other car starts at
     /// rest somewhere else.
     WallRead { min_speed: f32, max_speed: f32 },
+    /// Practice: carrying an opponent. The first Orange car on the first Blue car's roof (`roof_share` of the
+    /// time, both moving at up to `max_speed`), else falling beside it; the ball loose elsewhere
+    /// (`crate::carry_starts`). Needs an opponent.
+    OpponentCarry { roof_share: f32, max_speed: f32 },
     /// A situation from a recording of a real game (`crate::replay`): `files` are RLPR recordings (plain or
     /// zstd-compressed, as the settings loader resolved them); `air_bias` favours frames with something high
     /// up (a frame's weight is 1 + air_bias × height / ceiling height).
@@ -224,6 +228,12 @@ impl WeightedSetter {
             } if !(within(min_speed, 300.0, 3000.0) && within(max_speed, min_speed, 3000.0)) => {
                 Some("wall_read needs 300 <= min_speed <= max_speed <= 3000")
             }
+            SetterKind::OpponentCarry {
+                roof_share,
+                max_speed,
+            } if !(within(roof_share, 0.0, 1.0) && within(max_speed, 0.0, 2300.0)) => {
+                Some("opponent_carry needs 0 <= roof_share <= 1 and 0 <= max_speed <= 2300")
+            }
             SetterKind::Replay { ref files, .. } if files.is_empty() => {
                 Some("replay needs at least one recording file")
             }
@@ -294,6 +304,13 @@ impl SetterMix {
                 .any(|s| matches!(s.kind, SetterKind::FiftyFifty { .. }))
         {
             return Err("the fifty_fifty start needs an opponent (env.opponents = true)".into());
+        }
+        if !opponents
+            && weighted
+                .iter()
+                .any(|s| matches!(s.kind, SetterKind::OpponentCarry { .. }))
+        {
+            return Err("the opponent_carry start needs an opponent (env.opponents = true)".into());
         }
         let weights: Vec<f32> = weighted.iter().map(|s| s.weight).collect();
         let replays = weighted
@@ -463,6 +480,10 @@ impl SetterMix {
                 min_speed,
                 max_speed,
             } => wall_read(sim, rng, min_speed, max_speed),
+            SetterKind::OpponentCarry {
+                roof_share,
+                max_speed,
+            } => crate::carry_starts::apply(sim, rng, roof_share, max_speed),
         }
         index
     }
@@ -597,7 +618,7 @@ fn random_state(sim: &mut Sim, rng: &mut fastrand::Rng, max_ball_speed: f32, gro
     sim.place(ball, &cars);
 }
 
-fn in_field(p: Vec3A) -> bool {
+pub(crate) fn in_field(p: Vec3A) -> bool {
     p.x.abs() <= 3500.0 && p.y.abs() <= 4200.0 && p.x.abs() + p.y.abs() < 6500.0
 }
 
@@ -737,7 +758,7 @@ fn facing(pos: Vec3A, target: Vec3A) -> Body {
 }
 
 /// The other cars of a practice start: at rest on their wheels, away from the ball and from each other.
-fn park_the_rest(
+pub(crate) fn park_the_rest(
     sim: &Sim,
     rng: &mut fastrand::Rng,
     ball: Vec3A,

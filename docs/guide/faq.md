@@ -53,5 +53,5 @@ about you; you can turn that off in App settings. Weights & Biases charts are se
 Nothing in the dashboard listens on a network port.
 
 **Where do I get help?**
-The Vanta Discord server, <https://discord.gg/bYP3kYtryg>. Paste a report from the **Help** page's **Copy a
+The NitroLearn Discord server, <https://discord.gg/MNGn6vKPMC>. Paste a report from the **Help** page's **Copy a
 report for Discord** button with your question.

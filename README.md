@@ -40,30 +40,31 @@ use them to cheat online. See [LICENSE](LICENSE) and [BOTS-LICENSE.md](BOTS-LICE
 
 ## Help and support
 
-Questions, bugs, or a bot to share: NitroLearn is supported in the Vanta Discord server,
-<https://discord.gg/bYP3kYtryg>. The dashboard's **Help** page (in its top band) has the link too.
+Questions, bugs, or a bot to share: NitroLearn is supported in the NitroLearn Discord server,
+<https://discord.gg/MNGn6vKPMC>. The dashboard's **Help** page (in its top band) has the link too.
 When you ask, paste the report from the Help page's **Copy a report for Discord** button: it holds
 NitroLearn's version, what Check this PC found, the bot's settings and the end of its console, with your
 user name and folder names taken out.
 
-## What's new in 1.0.8
-- **Lessons (new, off by default):** teach your bot a move from a specialist, a small bot trained for that one
-  move. A share of your bot's games start where the specialist practised; one of your cars plays them and is
-  pulled a little toward what the specialist would do, and the starts move back from the move stage by stage
-  as your bot gets it. The pull is capped so it cannot overwrite your bot's other skills. How much a lesson
-  helps is not measured and results vary from bot to bot: compare your bot with and without it. Your bot
-  must already have the move's reward (such as `mawkzy_flick`) among its own rewards, and should already
-  dribble; the settings check warns when the reward is missing. In the dashboard: a bot's **Lessons** tab.
-  See [Lessons from a specialist](docs/guide/lessons.md).
-- **The Mawkzy flick specialist (new preset):** trains a small bot, one car alone, that practises only the
-  Mawkzy flick (a reverse diagonal flick off a hood dribble), starting from moments recorded part-way into the
-  move. Package it and use it in a lesson, or as a model of a multi-model bot. In the dashboard: + New bot,
-  then Mawkzy flick specialist; or `nitro train configs/presets/mawkzy_specialist.toml`. How many steps it
-  needs to land the flick reliably is not measured yet.
-- **A new practice start, `mawkzy`** (under `[[state_setters]]`): starts games part-way into the flick or from
-  a hood dribble, for any bot of your own.
+## What's new in 1.0.9
+- **Training against other bots (new, off by default):** a share of your bot's games can be against another
+  bot. **An RLBot bot**: pick any RLBot v5 bot's folder (Nexto, Element, an exported NitroLearn bot) and a
+  number of games; NitroLearn runs the bot's own program as RLBot would, inside its simulated games, with no
+  Rocket League. **Your own bots**: tick your other bots and a share of games; they play on the graphics
+  card at full speed. Both work with self-play, your bot learns only from its own cars, and the new **Other
+  bots** charts show the games, the goal share and how often the RLBot bot answered late. How much it helps
+  is not measured. In the dashboard: Settings, **Other bots**. See
+  [Training against other bots](docs/guide/other-bots.md).
+- **More rewards to choose from:** team-play rewards (last man back, double commits, kickoff roles,
+  completed passes, team spacing, a penalty for bumping a teammate), the community GigaLearn bots' rewards
+  (air dribbles, flip resets and reset shots, dribbles, flicks, kickoff rewards and more), speed gained
+  without boost, a simple flick, multi-reset musty goals, and carrying the ball past an opponent with its own
+  start. Each has its See more text in the Rewards tab; see [Rewards](docs/rewards.md).
+- **Car design for your RLBot bot:** Make RLBot bot has a Car design part: pick the car's body, wheels,
+  boost, trail, goal explosion, paints and colours by name, for blue and orange (or
+  `nitro export --loadout FILE`).
 
-The changes in 1.0.7 and earlier are in [What was new in earlier versions](docs/guide/whats-new.md).
+The changes in 1.0.8 and earlier are in [What was new in earlier versions](docs/guide/whats-new.md).
 
 ## What you need
 - Windows 10 or 11 (64-bit), or Linux on a 64-bit Intel or AMD computer.

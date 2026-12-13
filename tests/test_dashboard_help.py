@@ -38,7 +38,7 @@ def test_the_handbook_reads_in_the_window_and_the_report_is_scrubbed(tmp_path: P
             titles = tab.locator(".guide-list .guide-nav").all_text_contents()
             assert titles[:3] == ["The handbook", "Getting started", "Your first bot"]
             assert "The training coach" in titles and "Troubleshooting" in titles
-            assert "Join the Vanta Discord server" in tab.text_content("#main"), "the support part stays"
+            assert "Join the NitroLearn Discord server" in tab.text_content("#main"), "the support part stays"
 
             tab.click(".guide-list >> text=The training coach")
             tab.wait_for_selector("#guide-reader h3 >> text=The plan: four stages")
@@ -59,9 +59,9 @@ def test_the_handbook_reads_in_the_window_and_the_report_is_scrubbed(tmp_path: P
             tab.wait_for_selector("#md-farming-paid-without-playing")
             tab.click(".guide-list >> text=Troubleshooting")
             tab.wait_for_selector("#guide-reader h3 >> text=Installing")
-            tab.click("#guide-reader [data-href='https://discord.gg/bYP3kYtryg'] >> nth=0")
+            tab.click("#guide-reader [data-href='https://discord.gg/MNGn6vKPMC'] >> nth=0")
             tab.wait_for_function("true")
-            assert opened_urls[-1:] == ["https://discord.gg/bYP3kYtryg"], "a web page opens in the browser"
+            assert opened_urls[-1:] == ["https://discord.gg/MNGn6vKPMC"], "a web page opens in the browser"
 
             tab.select_option("[data-help-bot]", "coached")
             tab.click("[data-act=help-report-show]")

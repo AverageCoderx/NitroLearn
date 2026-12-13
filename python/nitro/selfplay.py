@@ -13,8 +13,12 @@ With several game sizes in one run an arena's rows are its own car count, and a 
 the past versions drive Orange in every size, and one rating covers them all.
 
 Frozen networks with games of their own (`Frozen`: the bot's exploiters, or in an exploiter's run the bot it
-learns to beat; `nitro.exploiters`) drive the Orange cars of their arenas the same way, with or without
-self-play; their games are counted, never rated.
+learns to beat, `nitro.exploiters`; or your own other bots, `nitro.my_bots`) drive the Orange cars of their
+arenas the same way, with or without self-play; their games are counted, never rated.
+
+An RLBot bot's games (`[opponents] games`, `nitro.outside`) are a block of their own: the core gives their
+Orange cars to the bot's programs, and here those cars are left out of learning and of the statistics, and
+each goal there is counted as a game against it.
 """
 
 from __future__ import annotations
@@ -98,6 +102,10 @@ class Frozen:
     stop: int
     weights: tuple[dict[str, torch.Tensor], ...]  # each one's policy (and shared trunk) weights
     numbers: tuple[int, ...] = ()  # the bot's exploiters: each network's exploiter number
+    # Your own other bots: each network's own settings (its networks may differ in size from this bot's;
+    # it reads the same observation). Empty: the bot's own kind of network.
+    configs: tuple[NitroConfig, ...] = ()
+    labels: tuple[str, ...] = ()  # each network's name in the metrics columns (your own bots)
 
     def blocks(self) -> list[tuple[Block, dict[str, torch.Tensor]]]:
         """Each network's arenas with its weights; a network left without an arena (fewer arenas than
@@ -210,8 +218,12 @@ class SelfPlay:
         self.config = config.selfplay
         self.enabled = self.config.enabled and pool_folder is not None
         self.frozen = frozen if frozen is not None and frozen.weights else None
-        # Whether others than the learner drive any rows (past versions, frozen networks).
-        self.in_use = self.enabled or self.frozen is not None
+        # An RLBot bot's games: their Orange cars are its programs' (nitro.outside).
+        (start, stop), _ = config.opponent_arenas()
+        self.outside = Block(0, start, stop) if config.opponents.games > 0 and stop > start else None
+        self.outside_score = Score()
+        # Whether others than the learner drive any rows (past versions, frozen networks, an RLBot bot).
+        self.in_use = self.enabled or self.frozen is not None or self.outside is not None
         self.seed = config.run.seed
         self.device = device
         self.model = model
@@ -251,7 +263,11 @@ class SelfPlay:
         # Frozen networks: each block with its network (loaded once, never swapped), and their Orange rows.
         self.frozen_blocks: list[tuple[Block, ActorCritic]] = []
         for block, weights in self.frozen.blocks() if self.frozen is not None else []:
-            model = self._frozen_copy()
+            assert self.frozen is not None
+            if self.frozen.configs:
+                model = self._other_bot(self.frozen.configs[block.slot])
+            else:
+                model = self._frozen_copy()
             model.load_policy_state_dict(weights)
             self.frozen_blocks.append((block, model))
         self._frozen_selects: dict[tuple[int, int], torch.Tensor] = {}
@@ -264,7 +280,7 @@ class SelfPlay:
         self.frozen_score = Score()
         # This iteration's games against them: (the network's slot, 1 if the learner scored).
         self.frozen_results: list[tuple[int, int]] = []
-        if self.frozen_blocks:
+        if self.frozen_blocks or self.outside is not None:
             self._apply_active()  # rows others drive are never the learner's, from the first step
 
     def _frozen_copy(self) -> ActorCritic:
@@ -272,6 +288,19 @@ class SelfPlay:
         # restores before building these, so a resume continues exactly as the straight run.
         with torch.random.fork_rng(devices=[]):
             return self._new_frozen_copy()
+
+    def _other_bot(self, config: NitroConfig) -> ActorCritic:
+        """A network of another of your bots (its own settings), reading this bot's observation, frozen."""
+        from nitro.model import build_networks
+
+        with torch.random.fork_rng(devices=[]):
+            model = build_networks(config, self.model.obs_size, self.model.num_actions).to(self.device)
+        if self.fp16:
+            model = fp16_inference_copy(model)
+        model.eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
+        return model
 
     def _new_frozen_copy(self) -> ActorCritic:
         if self.fp16:  # weights held in FP16 as autocast would cast them each step: the same answers
@@ -355,6 +384,10 @@ class SelfPlay:
                 rows = group_rows(block, self.groups, group, self.arena_cars)
                 selected = self._frozen_selects[group, block.slot]
                 self._learner_rows[offset + rows.start : offset + rows.stop] &= ~selected
+            if self.outside is not None:  # the RLBot bot's programs drive its games' Orange cars
+                rows = group_rows(self.outside, self.groups, group, self.arena_cars)
+                orange = torch.arange(rows.start, rows.stop, device=self.device) % 2 == 1
+                self._learner_rows[offset + rows.start : offset + rows.stop] &= ~orange
             offset += self.group_agents[group]
 
     def _read(self, steps: int) -> dict[str, torch.Tensor] | None:
@@ -385,7 +418,7 @@ class SelfPlay:
                 cars = self.arena_cars[arena]
                 empty = self.active[block.slot] is None
                 counted[arena] = [empty or car % 2 == 0 for car in range(cars)]
-        for block, _ in self.frozen_blocks:
+        for block in [b for b, _ in self.frozen_blocks] + ([self.outside] if self.outside else []):
             for arena in range(block.start, block.stop):
                 counted[arena] = [car % 2 == 0 for car in range(self.arena_cars[arena])]
         return counted
@@ -405,6 +438,10 @@ class SelfPlay:
         even_games = even_wins = 0
         for record in episodes:
             if record.car != 0 or record.goal == 0:
+                continue
+            if self.outside is not None and self.outside.start <= record.env < self.outside.stop:
+                self.outside_score.games += 1
+                self.outside_score.wins += int(record.goal > 0)
                 continue
             frozen = self.frozen_block_of_arena(record.env)
             if frozen is not None:
@@ -495,12 +532,28 @@ class SelfPlay:
         if self.frozen is None:
             return {}
         score, column = self.frozen_score, self.frozen.column
-        row = {
+        row: dict[str, Any] = {
             f"{column}_games": score.games,
             f"{column}_goal_share": score.wins / score.games if score.games else "",
         }
+        for slot, label in enumerate(self.frozen.labels):  # your own bots: each one's games too
+            mine = [scored for at, scored in self.frozen_results if at == slot]
+            row[f"{column}_{label}_games"] = len(mine)
+            row[f"{column}_{label}_goal_share"] = sum(mine) / len(mine) if mine else ""
         score.games = score.wins = 0
         self.frozen_results.clear()
+        return row
+
+    def outside_metrics(self) -> dict[str, Any]:
+        """This iteration's games against the RLBot bot: how many, the learner's goal share."""
+        if self.outside is None:
+            return {}
+        score = self.outside_score
+        row = {
+            "rlbot_games": score.games,
+            "rlbot_goal_share": score.wins / score.games if score.games else "",
+        }
+        score.games = score.wins = 0
         return row
 
     def take_frozen_results(self) -> list[tuple[int, int]]:

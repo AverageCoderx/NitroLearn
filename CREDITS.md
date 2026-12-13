@@ -64,6 +64,10 @@ next to the release's ready-made programs, and in every exported bot folder (`NO
   `ball_y_coordinate.rs` are adapted from rlgym-sim, and `aerial_chain_distance` follows rlgym-tools'
   AerialDistanceReward (Rolv Arild Braaten). Each file says what was changed; `docs/rewards.md` lists every
   reward's origin.
+- **RLBotGUI's item list and colours (MIT)** — github.com/RLBot/RLBotGUI, the RLBot community; the licence's
+  text is in `LICENSES/RLBotGUI-MIT.txt`. The car design editor's item names (its `items.csv`), paint colour
+  names and colour swatches (its `colors.json`) are kept in `python/nitro/loadout_items.json`, which
+  `tools/rlbot_items.py` makes from a copy of RLBotGUI. The item names are Rocket League's own.
 - **Wall dash rules from samuelkassi's walldashcoach (MIT)** — github.com/samuelkassi/walldashcoach, Copyright
   (c) 2026 samuelkassi; the licence's text is in `LICENSES/walldashcoach-MIT.txt`. The `wall_dash` reward
   (`crates/nitro_core/src/custom/library/wall_dash.rs`) uses its rules: what counts as a made dash,
@@ -82,7 +86,12 @@ next to the release's ready-made programs, and in every exported bot folder (`NO
   `gigalearn_padder` observation (`obs.rs`), and the same bots' KickoffProximityReward and
   SpeedTowardsOpponentReward (`custom/library/kickoff_proximity.rs`, `speed_towards_opponent.rs`), written
   again in Rust, their C++ copied unchanged into the import's test project (`tests/fixtures/gigalearn/`;
-  `LICENSES/GigaLearn-notice.md`).
+  `LICENSES/GigaLearn-notice.md`); and the same author's other rewards in `custom/library/` (their
+  `CommonRewards.h` and `GeometryGatedFlipResetReward.h`: `air_touch.rs`, `airdribble.rs`,
+  `continuous_flip_reset.rs`, `dribble.rs`, `dribble_airdribble_bump_demo.rs`, `dribble_bump.rs`, `energy.rs`,
+  `flick.rs`, the 2v2 kickoff rewards in `kickoff_proximity.rs`, `team_spacing.rs`, `teammate_bump_penalty.rs`,
+  `threatening_flip_reset.rs`, and `human_air_dribble.rs` from a HumanAirDribbleReward written for GigaLearn),
+  written again in Rust.
 - **Muon** (`python/nitro/muon.py`) — Keller Jordan's optimizer, written from its public description; the
   Newton-Schulz coefficients (3.4445, −4.7750, 2.0315) are the published ones.
 - **Game constants** shared with RLGym's common values: max car speed 2300, max ball speed 6000, back of the

@@ -261,6 +261,10 @@ impl CarEvents {
         self.past_goal = true;
         self.touched_ball |= touched;
     }
+    /// Touched the ball up to the step's goal, if it had one.
+    pub fn touched_ball_by_goal(&self) -> bool {
+        self.touched_ball && (!self.past_goal || self.first_touch_tick.is_some())
+    }
 }
 
 /// Below this height (uu) the ball's centre is on the floor (its resting height is 93.15).

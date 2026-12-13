@@ -66,6 +66,7 @@ function controlHTML(item) {
   const v = valueOf(item), dis = item.fixed ? "disabled" : "", id = "f-" + item.path.replace(/\W/g, "-");
   const typed = S.typed[item.path];  // a value refused: kept in its box, beside the reason
   const label = `aria-label="${esc(settingName(item))}"`;
+  if (item.path === "opponents.bot" || item.path === "opponents.my_bots") return opponentsControl(item, id, dis, label, v, typed);
   if (item.kind === "bool") return `<input id="${id}" class="sw" type="checkbox" data-set="${esc(item.path)}" ${v ? "checked" : ""} ${dis} ${label}>`;
   if (item.kind === "choice") {
     const opts = (item.nullable ? [""] : []).concat(item.options);
@@ -76,6 +77,38 @@ function controlHTML(item) {
   const hint = numeric && limitWords(item) ? `placeholder="${esc(limitWords(item).toLowerCase())}"` : item.nullable ? 'placeholder="not set"' : "";
   return `<input id="${id}" class="field${numeric ? " mono number" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} data-set="${esc(item.path)}" value="${esc(typed != null ? typed : showValue(item, v))}" ${hint} ${dis} ${label}>`;
 }
+
+// ---------- other bots as opponents: the RLBot bot's folder chosen in a window, your bots ticked ----------
+function myBotNames(v) {
+  return (Array.isArray(v) ? v : String(v == null ? "" : v).split(",")).map(x => String(x).trim()).filter(Boolean);
+}
+function opponentsControl(item, id, dis, label, v, typed) {
+  if (item.path === "opponents.bot") {
+    const box = `<input id="${id}" class="field grow" type="text" data-set="opponents.bot" value="${esc(typed != null ? typed : show(v))}" ${dis} ${label}>`;
+    return `<div class="row">${box}<button type="button" class="btn" data-act="set-pick-bot" ${dis}>Choose folder…</button></div>`;
+  }
+  const chosen = myBotNames(typed != null ? typed : v), others = homeBots().map(b => b.name).filter(n => n !== S.bot);
+  const extra = chosen.filter(c => !others.includes(c.split("@")[0]));  // a bot not in this runs folder
+  if (!others.length && !extra.length) return '<div class="muted" style="font-size:13px;">No other bots yet: train another bot first, then tick it here.</div>';
+  const tick = n => {
+    const at = chosen.find(c => c.split("@")[0] === n), save = at && at.includes("@") ? ` <span class="muted mono">@${esc(at.split("@")[1])}</span>` : "";
+    return `<label class="check"><input type="checkbox" data-mybot="${esc(n)}" ${at ? "checked" : ""} ${dis}><span>${esc(n)}${save}</span></label>`;
+  };
+  return `<div class="row wrap" id="${id}" role="group" ${label}>${others.map(tick).join("")}${extra.map(n => `<span class="badge mono" title="Not in this runs folder">${esc(n)}</span>`).join("")}</div>`;
+}
+// A bot ticked or unticked: the list keeps each bot's chosen save (name@steps) and bots not in this folder.
+function myBotsEdit(name, on) {
+  const item = settingItem("opponents.my_bots");
+  if (!item) return;
+  const now = myBotNames(valueOf(item)), kept = now.filter(c => c.split("@")[0] !== name);
+  const next = on ? kept.concat(now.find(c => c.split("@")[0] === name) || name) : kept;
+  return stage("opponents.my_bots", next.join(", "));
+}
+ACTIONS["set-pick-bot"] = async () => {
+  const bot = S.bot, out = await call("choose_folder");
+  if (S.bot !== bot || !out.folder) return out.error ? toast(out.error, true) : undefined;
+  return stage("opponents.bot", out.folder);
+};
 
 // ---------- "Nerd explanation": a written text when there is one, then the facts and the lines to copy ----------
 function codeBlockHTML(text) { return `<div class="codeblock"><pre class="mono">${esc(text)}</pre><button type="button" class="btn small ghost" data-copy="1" title="Copy these lines">Copy</button></div>`; }
@@ -583,6 +616,7 @@ on("change", el => {
   if (el.dataset.tf) return transferEdit(el.dataset.tf, el.type === "checkbox" ? el.checked : el.value);
   if (el.dataset.cp) return copyEdit(el.dataset.cp, el.checked);
   if (el.dataset.cpsize) return copyEdit("size", { size: Number(el.dataset.cpsize), on: el.checked });
+  if (el.dataset.mybot) return myBotsEdit(el.dataset.mybot, el.checked);
   return SKIP;
 });
 document.addEventListener("keydown", e => {

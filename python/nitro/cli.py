@@ -1670,6 +1670,7 @@ def _unpack(args: argparse.Namespace) -> int:
 
 
 def _export(args: argparse.Namespace) -> int:
+    from nitro import loadout
     from nitro.export import ExportError, export_run
     from nitro.runs import RunFolder
 
@@ -1678,8 +1679,17 @@ def _export(args: argparse.Namespace) -> int:
         print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
         return 1
     out = args.out or Path("bots") / args.name
+    car = None
+    if args.loadout is not None:
+        try:
+            car = loadout.read(args.loadout)
+        except loadout.LoadoutError as err:
+            print(f"The car design cannot be used: {err}", file=sys.stderr)
+            return 1
+        for note in loadout.notes(car):
+            print(f"Note: {note}")
     try:
-        exported = export_run(folder, out, args.bot_name, build=not args.no_build)
+        exported = export_run(folder, out, args.bot_name, build=not args.no_build, car=car)
     except ExportError as err:
         print(err, file=sys.stderr)
         return 1
@@ -2504,6 +2514,12 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--bot-name", help="the name RLBot shows for the bot (default: the run's name)")
     export.add_argument(
         "--no-build", action="store_true", help="write the files but don't build the bot program"
+    )
+    export.add_argument(
+        "--loadout",
+        type=Path,
+        help="a loadout.toml with the car's design for blue and orange (as RLBot reads it; the dashboard's "
+        "Car design writes one). Without it the bot folder's own loadout.toml is kept",
     )
     export.set_defaults(run=_export)
 

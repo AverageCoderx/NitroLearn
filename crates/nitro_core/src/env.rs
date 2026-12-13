@@ -11,6 +11,7 @@ use crate::capture::Capture;
 use crate::lessons::Lessons;
 use crate::mechanics::Mechanics;
 use crate::obs::ObsKind;
+use crate::outside::{Driver, SharedLink};
 use crate::rewards::{RewardSet, RewardStats, RewardTerm};
 use crate::setters::{SetterKind, SetterMix};
 use crate::sim::Sim;
@@ -478,6 +479,8 @@ pub struct Env {
     setter: u8,
     /// Frames for the viewer every few ticks; None while training.
     capture: Option<Capture>,
+    /// An outside RLBot bot driving the Orange cars, tick by tick; None for NitroLearn's own games.
+    outside: Option<Driver>,
     /// Per car: the scripted benchmark opponent driving it, with what it remembers; None for the policy.
     scripted: Vec<Option<(crate::scripted::Script, crate::scripted::Memory)>>,
     /// The physics of the step in progress (`step_begin`).
@@ -590,6 +593,7 @@ impl Env {
             step_in_episode: 0,
             setter: 0,
             capture: None,
+            outside: None,
             scripted: vec![None; cars],
             input: PhysicsInput::default(),
             slots: Vec::new(),
@@ -728,7 +732,7 @@ impl Env {
     fn place_dummies(&mut self, learner: usize) {
         self.sim.read(&mut self.prev);
         for car in 0..self.sim.num_cars() {
-            if car == learner {
+            if car == learner || self.drives_outside(car) {
                 continue;
             }
             self.silent[car] = true;
@@ -799,6 +803,43 @@ impl Env {
         }
     }
 
+    /// Hands the Orange cars to an outside bot: from the next step it is shown the game before every
+    /// physics tick (or every `ticks_per_packet`) and its answers drive them; the actions given for those
+    /// cars are ignored. `links`: one program for all of them, or one per car.
+    pub fn attach_outside(
+        &mut self,
+        links: Vec<SharedLink>,
+        bot_name: String,
+        answer_timeout: Duration,
+        start_timeout: Duration,
+        ticks_per_packet: u32,
+    ) -> Result<(), String> {
+        let mut snap = GameSnapshot::default();
+        self.sim.read(&mut snap);
+        let teams = snap.cars.iter().map(|c| c.team).collect();
+        self.outside = Some(Driver::new(
+            links,
+            teams,
+            self.sim.pad_layout(),
+            bot_name,
+            answer_timeout,
+            start_timeout,
+            ticks_per_packet,
+        )?);
+        Ok(())
+    }
+
+    /// Whether an outside bot drives `car`.
+    pub fn drives_outside(&self, car: usize) -> bool {
+        self.outside.as_ref().is_some_and(|o| o.drives(car))
+    }
+
+    /// The outside bot's state: why it is gone (None while it plays) and its late ticks so far; None
+    /// without an outside bot.
+    pub fn outside_status(&self) -> Option<(Option<String>, u64)> {
+        self.outside.as_ref().map(|o| (o.gone(), o.late_ticks()))
+    }
+
     /// Starts writing a viewer frame every `every_ticks` ticks (`capture`), beginning with the current state.
     pub fn start_capture(&mut self, every_ticks: u32) {
         self.capture = Some(Capture::new(every_ticks, &mut self.sim, &self.last_actions));
@@ -841,11 +882,14 @@ impl Env {
     }
 
     fn run_ticks(&mut self, ticks: u32) {
-        if self.capture.is_none() {
+        if self.capture.is_none() && self.outside.is_none() {
             self.sim.step(ticks, &mut self.events);
             return;
         }
         for _ in 0..ticks {
+            if let Some(outside) = &mut self.outside {
+                outside.before_tick(&mut self.sim, &mut self.last_actions);
+            }
             self.sim.step(1, &mut self.events);
             if let Some(capture) = &mut self.capture {
                 capture.after_tick(&mut self.sim, &self.events, &self.last_actions);
@@ -934,6 +978,9 @@ impl Env {
             ..PhysicsInput::default()
         };
         for (car, &action) in actions.iter().enumerate() {
+            if self.drives_outside(car) {
+                continue; // the outside bot's cars keep the controls it set
+            }
             self.input.controls[car] = if let Some((script, memory)) = &mut self.scripted[car] {
                 crate::scripted::controls(*script, &self.snap, car, memory)
             } else if self.silent[car] {
@@ -1362,6 +1409,9 @@ mod tests {
             env.run_ticks(delay);
         }
         for (car, &action) in actions.iter().enumerate() {
+            if env.drives_outside(car) {
+                continue;
+            }
             let controls = rules.actions.controls(action as usize);
             env.sim.set_controls(car, controls);
             env.last_actions[car] = controls;
@@ -1537,6 +1587,151 @@ mod tests {
         let plain = Arc::new(pool_config(1, 1, 1, 21).rules().unwrap());
         assert_eq!(plain.obs_size(), plain_size);
         assert!(Env::new(plain, 0, 5).ball_path.is_none());
+    }
+
+    /// With an outside bot, Orange's car follows the bot's answers tick by tick and the action
+    /// chosen for it is ignored; Blue's car plays as without the bot.
+    #[test]
+    fn an_outside_bot_drives_the_orange_car_tick_by_tick() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        use rlbot::flat::{
+            ConnectionSettings, ControllerState, CoreMessage, InitComplete, PlayerInput,
+        };
+
+        use crate::outside::{LinkState, Listener};
+        if !meshes_loaded() {
+            return;
+        }
+        let rules = Arc::new(pool_config(1, 1, 1, 5).rules().unwrap());
+        let mut owned = OwnedBuffers::new(BufferShape {
+            agents: 2,
+            obs_size: rules.obs_size(),
+            num_actions: rules.actions.len(),
+            lesson_obs_size: 0,
+            lesson_actions: 0,
+        });
+        let drive = (0..NUM_ACTIONS)
+            .find(|&i| {
+                let c = rules.actions.controls(i);
+                c.throttle == 1.0 && c.steer == 0.0 && !c.boost && !c.jump && !c.handbrake
+            })
+            .unwrap() as i32;
+        let listener = Listener::bind().unwrap();
+        let port = listener.port();
+        let bot = std::thread::spawn(move || {
+            let mut c = rlbot::RLBotConnection::new(&format!("127.0.0.1:{port}")).unwrap();
+            c.send_packet(ConnectionSettings {
+                agent_id: "nitro-outside-0".to_owned(),
+                wants_ball_predictions: true,
+                wants_comms: false,
+                close_between_matches: true,
+            })
+            .unwrap();
+            let info = c.get_starting_info().unwrap();
+            let index = info.controllable_team_info.controllables[0].index;
+            c.send_packet(InitComplete {}).unwrap();
+            let (mut packets, mut predictions) = (0u64, 0u64);
+            loop {
+                match c.recv_packet() {
+                    Ok(CoreMessage::GamePacket(_)) => {
+                        packets += 1;
+                        let state = ControllerState {
+                            throttle: 1.0,
+                            steer: -1.0,
+                            boost: true,
+                            ..Default::default()
+                        };
+                        c.send_packet(PlayerInput {
+                            player_index: index,
+                            controller_state: state,
+                        })
+                        .unwrap();
+                    }
+                    Ok(CoreMessage::BallPrediction(p)) => {
+                        assert_eq!(p.slices.len(), 720);
+                        predictions += 1;
+                    }
+                    Ok(CoreMessage::DisconnectSignal(_)) | Err(_) => {
+                        return (index, packets, predictions);
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+        let mut pending = listener
+            .accept(&["nitro-outside-0".to_owned()], Duration::from_secs(10))
+            .unwrap();
+        let link = Arc::new(Mutex::new(LinkState::Waiting(
+            pending.remove("nitro-outside-0").unwrap(),
+        )));
+        let (mut plain, mut outside) = (
+            Env::new(Arc::clone(&rules), 0, 5),
+            Env::new(Arc::clone(&rules), 0, 5),
+        );
+        outside
+            .attach_outside(
+                vec![Arc::clone(&link)],
+                "Outside".to_owned(),
+                Duration::from_secs(2),
+                Duration::from_secs(10),
+                1,
+            )
+            .unwrap();
+        let steps = 6;
+        for step in 0..steps {
+            plain.step(&[drive, drive], &mut rows(&mut owned));
+            outside.step(&[drive, drive], &mut rows(&mut owned));
+            if step == 0 {
+                assert_eq!(
+                    plain.snap.cars[0].body.pos, outside.snap.cars[0].body.pos,
+                    "Blue plays as without the bot"
+                );
+            }
+        }
+        let bot_controls = outside.last_actions[1];
+        assert!(
+            bot_controls.boost && bot_controls.steer == -1.0,
+            "the bot's, not the action's"
+        );
+        let apart = plain.snap.cars[1]
+            .body
+            .pos
+            .distance(outside.snap.cars[1].body.pos);
+        assert!(
+            apart > 20.0,
+            "Orange followed the bot ({apart} uu from the plain game)"
+        );
+        match &*link.lock().unwrap() {
+            LinkState::Playing(bot) => {
+                assert_eq!(bot.ticks, steps * u64::from(rules.tick_skip));
+                assert_eq!(bot.late_ticks, 0);
+            }
+            _ => panic!("the bot should be playing"),
+        }
+        // A rebuilt game (as at every save) on the same link carries on the tick count.
+        let mut rebuilt = Env::new(Arc::clone(&rules), 0, 6);
+        rebuilt
+            .attach_outside(
+                vec![Arc::clone(&link)],
+                "Outside".to_owned(),
+                Duration::from_secs(2),
+                Duration::from_secs(10),
+                1,
+            )
+            .unwrap();
+        rebuilt.step(&[drive, drive], &mut rows(&mut owned));
+        match &mut *link.lock().unwrap() {
+            LinkState::Playing(bot) => {
+                assert_eq!(bot.ticks, (steps + 1) * u64::from(rules.tick_skip));
+                bot.close();
+            }
+            _ => panic!("the bot should still be playing"),
+        }
+        let (index, packets, predictions) = bot.join().unwrap();
+        assert_eq!(index, 1, "the bot drives Orange's car");
+        assert_eq!((packets, predictions), ((steps + 1) * 8, (steps + 1) * 8));
     }
 
     #[test]

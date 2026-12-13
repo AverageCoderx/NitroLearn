@@ -1698,6 +1698,88 @@ class SelectorConfig:
 
 
 @dataclass(frozen=True)
+class OpponentsConfig:
+    """Other bots as opponents in a share of the games: an RLBot v5 bot run as RLBot would run it, and your
+    own NitroLearn bots."""
+
+    games: int = setting(
+        0,
+        "How many games have the RLBot bot below driving the Orange cars (0 = none). Each game runs its own "
+        "copy of the bot's program, which plays at its own pace, so keep this small (a few of hundreds of "
+        "games); this bot learns only from its own cars there. NitroLearn starts the bot's program as RLBot "
+        "would and talks to it through a port on this PC that only this PC can reach, open only while the "
+        "bot trains.",
+        minimum=0,
+    )
+    bot: Path = setting(
+        Path("bot.toml"),
+        "The RLBot bot: its RLBot v5 bot.toml, or the folder that holds it (any bot RLBot v5 can run, such "
+        "as Nexto, Element or an exported NitroLearn bot). Its program is started on this PC, as RLBot "
+        "itself would start it. Relative paths are relative to the settings file.",
+    )
+    answer_ms: int = setting(
+        50,
+        "How long a physics tick waits for the RLBot bot's answer before its cars keep their last controls "
+        "(as in the real game, where a slow bot's car keeps its last input).",
+        minimum=1,
+        maximum=10_000,
+    )
+    ticks_per_packet: int = setting(
+        1,
+        "Show the RLBot bot the game every this many physics ticks instead of every tick (RLBot shows it "
+        "every tick, 120 a second). Fewer messages make its games faster, but the bot sees the game less "
+        "often and holds its controls in between: fine for a bot that decides every few ticks anyway, worse "
+        "for one that steers tick by tick. 1 = as RLBot.",
+        minimum=1,
+        maximum=8,
+    )
+    one_thread: bool = setting(
+        False,
+        "Start each copy of the RLBot bot with its maths libraries told to use one thread (OMP_NUM_THREADS, "
+        "MKL_NUM_THREADS and OPENBLAS_NUM_THREADS = 1, unless already set). A Python bot otherwise starts a "
+        "thread per processor core in every copy, and many copies fight NitroLearn for the processor.",
+    )
+    start_seconds: int = setting(
+        120,
+        "How long the RLBot bot's programs may take to start and connect (a Python bot loading its network "
+        "can take a while).",
+        minimum=1,
+    )
+    my_bots: tuple[str, ...] = setting(
+        (),
+        "Your own NitroLearn bots to play against, by name in the runs folder: 'name' for its newest save "
+        "when this bot starts, or 'name@steps' for one save. They drive the Orange cars of a share of the "
+        "games (my_bots_share, split evenly between them) and never learn. Each must read the same "
+        "observation as this bot (the same game size, observation and tick skip); its networks may be of "
+        "another size.",
+    )
+    my_bots_share: float = setting(
+        0.1,
+        "The share of the games against your bots in my_bots, split evenly between them.",
+        minimum=0.0,
+        maximum=0.9,
+    )
+
+    @property
+    def active(self) -> bool:
+        return self.games > 0 or bool(self.my_bots)
+
+    def problems(self) -> list[tuple[str, str]]:
+        found = []
+        for name in self.my_bots:
+            bot, _, at = name.partition("@")
+            if not bot.strip() or any(c in bot for c in "/\\:"):
+                found.append(("my_bots", f"'{name}' is not a bot name in the runs folder"))
+            elif at and not at.replace("_", "").isdigit():
+                found.append(("my_bots", f"'{name}': after @ comes a save's agent steps, such as 500000000"))
+        if len(set(self.my_bots)) < len(self.my_bots):
+            found.append(("my_bots", "names one bot twice"))
+        if self.my_bots and self.my_bots_share <= 0:
+            found.append(("my_bots_share", "is 0, so my_bots would get no games"))
+        return found
+
+
+@dataclass(frozen=True)
 class WandbConfig:
     """Weights & Biases tracking."""
 
@@ -1886,6 +1968,10 @@ class NitroConfig:
     )
     selector: SelectorConfig = section(
         SelectorConfig, "A multi-model bot: a selector over several of your trained bots (off by default)."
+    )
+    opponents: OpponentsConfig = section(
+        OpponentsConfig,
+        "Other bots as opponents in a share of the games: an RLBot bot, and your own bots (off by default).",
     )
     lessons: tuple[LessonConfig, ...] = setting(
         (),
@@ -2091,6 +2177,58 @@ class NitroConfig:
             if used
         ]
 
+    def opponent_arenas(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        """The games against other bots, as arena ranges [start, stop): the RLBot bot's and your own bots'.
+        From the end: the past versions' games (self-play), then the exploiters' or your bots' (one or the
+        other), then the RLBot bot's; the bot plays itself in the rest."""
+        n = self.env.num_arenas
+        stop = n - round(n * self.selfplay.past_share) if self.selfplay.enabled else n
+        mine = round(n * self.opponents.my_bots_share) if self.opponents.my_bots else 0
+        mine_start = stop - mine
+        before = stop - round(n * self.exploiters.share) if self.exploiters.enabled else mine_start
+        return (before - self.opponents.games, before), (mine_start, stop)
+
+    def _opponent_problems(self) -> list[tuple[str, str]]:
+        """What [opponents] needs."""
+        o = self.opponents
+        if not o.active:
+            return []
+        found: list[tuple[str, str]] = []
+        path = "opponents.games" if o.games else "opponents.my_bots"
+        if not self.env.opponents:
+            found.append((path, "needs an opposing team (env.opponents = true)"))
+        not_yet = [
+            ("env.team_sizes", bool(self.env.team_sizes), "several game sizes in one bot"),
+            ("run.cards", self.run.cards > 1, "several graphics cards"),
+            ("selector.specialists", bool(self.selector.specialists), "a multi-model bot"),
+        ]
+        found += [(where, f"cannot be used with other bots as opponents ([opponents]) yet: {what}")
+                  for where, used, what in not_yet if used]  # fmt: skip
+        if o.my_bots and self.exploiters.enabled:
+            found.append(
+                ("opponents.my_bots", "cannot be used together with exploiters (exploiters.enabled) yet")
+            )
+        (outside, _), (mine_start, mine_stop) = self.opponent_arenas()
+        groups = self.env.groups
+        if o.my_bots and mine_stop - mine_start < len(o.my_bots) * groups:
+            found.append(
+                (
+                    "opponents.my_bots_share",
+                    f"gives {mine_stop - mine_start} games to your bots but {len(o.my_bots) * groups} are "
+                    "needed (env.groups for each bot, so each plays in every group); raise my_bots_share or "
+                    "env.num_arenas",
+                )
+            )
+        if outside < 1 and self.env.opponents:
+            found.append(
+                (
+                    path,
+                    "leaves no games for the bot against itself: the past versions, your bots and the RLBot "
+                    "bot take every game; lower their shares or opponents.games, or raise env.num_arenas",
+                )
+            )
+        return found
+
     def _exploiter_problems(self) -> list[tuple[str, str]]:
         """What [exploiters] needs."""
         x = self.exploiters
@@ -2151,6 +2289,10 @@ class NitroConfig:
             found.append(("rewards", "every reward is switched off (enabled = false): switch one on"))
         if not self.env.opponents and any(s.name == "fifty_fifty" for s in self.state_setters):
             found.append(("state_setters", "the fifty_fifty start needs an opponent (env.opponents = true)"))
+        if not self.env.opponents and any(s.name == "opponent_carry" for s in self.state_setters):
+            found.append(
+                ("state_setters", "the opponent_carry start needs an opponent (env.opponents = true)")
+            )
         if self.pretrain.enabled and self.start_from.source:
             found.append(
                 (
@@ -2244,6 +2386,7 @@ class NitroConfig:
         found += self._mixed_size_problems()
         found += self._exploiter_problems()
         found += self._selector_problems()
+        found += self._opponent_problems()
         if self.selfplay.enabled:
             past = round(self.env.num_arenas * self.selfplay.past_share)
             needed = self.env.groups * self.selfplay.active_opponents

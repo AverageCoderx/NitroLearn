@@ -1,7 +1,7 @@
 // The Help page: the handbook (docs/guide, read here), the report to paste into Discord, and where to get
-// help, report a bug or suggest an idea. NitroLearn is supported in the Vanta Discord server; its button
+// help, report a bug or suggest an idea. NitroLearn is supported in the NitroLearn Discord server; its button
 // opens the invite in the web browser.
-const SUPPORT_DISCORD = "https://discord.gg/bYP3kYtryg";
+const SUPPORT_DISCORD = "https://discord.gg/MNGn6vKPMC";
 
 // ---------- a small Markdown reader for the handbook's pages ----------
 // Headings, paragraphs, lists, tables, code blocks, `code`, **bold**, *italics* and links. Every text is
@@ -82,13 +82,13 @@ function renderHelp() {
   const bots = (S.home && S.home.bots) || [];
   const chosen = h.reportBot != null ? h.reportBot : (bots[0] ? bots[0].name : "");
   const reader = h.error ? `<div class="banner warn">${esc(h.error)}</div>` : h.text ? mdHTML(h.text) : `<div class="muted">Opening…</div>`;
-  $("#main").innerHTML = `<div class="heading"><h1 class="display">Help</h1><div class="row"><button type="button" class="btn small primary" data-act="help-discord">Join the Vanta Discord server</button></div></div>
+  $("#main").innerHTML = `<div class="heading"><h1 class="display">Help</h1><div class="row"><button type="button" class="btn small primary" data-act="help-discord">Join the NitroLearn Discord server</button></div></div>
     <div class="help-split">
       <nav class="guide-list" aria-label="The handbook"><button type="button" class="guide-nav${h.page === "README.md" ? " on" : ""}" data-act="guide-open" data-page="README.md">The handbook</button>${list}</nav>
       <article class="card md" id="guide-reader">${reader}</article>
     </div>
     <div class="heading"><h2 class="display">Ask for help</h2></div>
-    <div class="muted" style="font-size:13px;max-width:90ch;">NitroLearn is supported in the <b>Vanta Discord server</b>. Join it for any of these, and say which one in your message:</div>
+    <div class="muted" style="font-size:13px;max-width:90ch;">NitroLearn is supported in the <b>NitroLearn Discord server</b>. Join it for any of these, and say which one in your message:</div>
     <div class="set-rows">
       ${reason("Get help", "Something will not install, a bot will not train, or you are not sure what a setting does. Say what you were doing and what you saw, and paste the report below.")}
       ${reason("Report a bug", "Something went wrong or looks broken. Say what you did, what you expected and what happened instead. A screenshot and the report below help most; for an install problem, add install-log.txt from NitroLearn's folder (look at it before you share: it can show your folder names).")}

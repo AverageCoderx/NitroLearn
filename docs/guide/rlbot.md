@@ -33,6 +33,15 @@ card; it builds the exact observation it saw in training and takes its most like
 training). Export again after more training to refresh the folder; an edited `loadout.toml` (the car's
 look) is kept.
 
+**The car's look.** In the dashboard, **Make RLBot bot** has a **Car design** part: pick the car body,
+decal, wheels, boost, antenna, topper, paint finishes, engine sound, supersonic trail and goal explosion by
+name (type in a box to search), each item's paint colour, and the car's main and accent colours, for the
+blue car and the orange car (**Copy to the orange car** gives both the same design). **Start from a
+ready-made look** offers a few. The look changes nothing about how the bot plays. **Make it** writes it into
+the bot folder's `loadout.toml`; leave the design untouched and the folder's own file is kept. From a
+terminal, `.\nitro export my-first-bot --loadout my-car.toml` uses a loadout file of your own (RLBot's
+format: `[blue_loadout]`, `[orange_loadout]` and their `.paint` tables).
+
 In the dashboard this is **Make RLBot bot** on the bot's page; **Open folder** then shows the folder. To
 reach it from RLBot's folder picker, copy the address from the folder window's address bar and paste it
 into the picker's (NitroLearn-Setup's folder is inside AppData, which Windows hides). Rocket League (Epic

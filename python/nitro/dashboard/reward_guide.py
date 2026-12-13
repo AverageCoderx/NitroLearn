@@ -230,6 +230,19 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "air_touch": (
+        "What it does: pays on a touch of the ball: the smaller of two shares, the car's time in the air (full at 1.75 seconds) and the ball's height (full at the ceiling, 2,044 units). 0 to 1, once per step with a touch. Only a touch that is both high and after a long time in the air pays well.\n"
+        "\n"
+        "When to use it: aerial bots that can already hit the ball, to reward real aerials over jump touches.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Weight: an event that pays at most 1. Start between a tenth and a half of your goal reward's weight.\n"
+        "\n"
+        "Watch out for: every touch pays, so an air dribble with many small touches collects it again and again, and a bot may prefer tapping a high ball to shooting it. Nothing checks where the ball goes; pair it with a shot or goal reward. Changed: nothing.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "air_touch_long_flight": (
         "What it does: on a touch, pays the smaller of two shares: the car's time in the air as the game counts it, over 1.75 seconds (at most 1), and the ball's height over the ceiling's (2,044 units). 0 to 1, on every touch. It pays 0 without a touch.\n"
         "\n"
@@ -240,6 +253,48 @@ MORE: dict[str, str] = {
         "- Event reward, 0 to 1: a weight of about 10 to 50 next to a goal at 150.\n"
         "\n"
         "Watch out for: full pay needs 1.75 seconds in the air and the ball at the ceiling, so most touches pay well under 1. Every touch pays, with no wait, so an air dribble collects on each step it touches the ball. Being on its wheels, on the floor or a wall, restarts the game's air time.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "airdribble_v1": (
+        "What it does: pays every step of an air dribble at the opponents' net. The car must be in the air under a ball above 250 units, more than 1,000 units into the opponents' half and in a cone in front of their net. Within 400 units and facing the ball, it pays for closeness, facing, being behind it and air roll, plus 0.4 on a touch from behind. Under 30 boost (15 when not climbing) it pays half; when the car or the ball is not rising, half again. It is scaled by how well the ball lines up with the net. Near a ball in the air it adds the ball's height (up to 0.4). Up to about 0.65 a step, about 1 on a touch step; it can dip below 0.\n"
+        "\n"
+        "When to use it: an air dribble bot that can already reach the ball in the air; it teaches carrying it up toward the net.\n"
+        "\n"
+        "How to use it:\n"
+        "- air_roll_weight: how much spinning around the field's long axis pays one way, or costs the other (default 5; some sources used 75).\n"
+        "- touch_weight: what a touch adds before everything is divided by 100 (default 40; those two used 25).\n"
+        "- Weight: about 1 to 10 with a goal at 150; it adds up about 15 times a second at tick skip 8.\n"
+        "\n"
+        "Watch out for: the height extra pays anywhere on the field, so a bot can be paid for floating near a high ball. A touch pays far more than holding, so it may learn to tap. A big air_roll_weight can make spinning worth more than dribbling. Changed: each car remembers its own heights, the boost limits are 30 and 15 of 100, Orange is paid like Blue.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "airdribble_v1_airroll": (
+        "What it does: airdribble_v1 as one source had it, built around air roll. Same zone: car in the air under a ball above 250 units, more than 1,000 units into the opponents' half, in the cone in front of their net, within 400 units and facing it. The differences: a touch pays only while the car spins one way faster than 2 radians a second (top spin is 5.5), more the faster; climbing (car and ball both rising) needs boost; the spin part pays only on steps that are not climbing, which are halved; with no boost the zone pays nothing. Scaled by how well the ball lines up with the net, divided by 100, plus the ball-height extra near a high ball (up to 0.4). Roughly -0.6 to 1.1 a step.\n"
+        "\n"
+        "When to use it: an air dribble bot that should air roll while carrying the ball.\n"
+        "\n"
+        "How to use it:\n"
+        "- air_roll_weight: how much the spin pays, or costs the other way (default 50; the source notes 5 was the old default). At 50 a full spin is worth about 0.6 a step.\n"
+        "- touch_weight: a spinning touch pays this times the spin speed over 5.5, before the /100 (default 10, so at most 0.1).\n"
+        "- Weight: about 1 to 10 with a goal at 150; it adds up about 15 times a second at tick skip 8.\n"
+        "\n"
+        "Watch out for: a full spin while not climbing pays more than climbing, so a bot may learn to spin rather than carry the ball up. Spinning the wrong way costs as much. The height extra pays anywhere near a high ball. Changed: per-car heights, boost limits 30 and 15 of 100, both teams paid alike.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "airdribble_v3": (
+        "What it does: airdribble_v1_airroll plus a bonus on a touch while the car spins one way faster than 2 radians a second: the more the touch turns the ball's direction, the more it pays (nothing straight on, most for reversing it), times the spin speed. Only when the ball moves faster than 300 units/s before and after. The bonus is up to 0.2 a touch at the defaults, scaled by how well the ball lines up with the net. Otherwise the same every-step air dribble pay in the zone in front of the opponents' net, with the spin paying on steps that are not climbing and the ball-height extra near a high ball. Roughly -0.6 to 1.3 a step.\n"
+        "\n"
+        "When to use it: the air-roll style air dribble (as airdribble_v1_airroll), when touches that redirect the ball while rolling should pay too.\n"
+        "\n"
+        "How to use it:\n"
+        "- air_roll_weight: how much the spin pays, or costs the other way (default 50).\n"
+        "- touch_weight: the weight of a spinning touch and of the turn bonus (default 10).\n"
+        "- Weight: about 1 to 10 with a goal at 150; it adds up about 15 times a second at tick skip 8.\n"
+        "\n"
+        "Watch out for: the turn bonus is not limited to the air dribble zone: any spinning touch that turns a fast ball pays, even a sideways bat, as long as the ball is roughly between the car and the net. It does not check that the new direction is toward the net. The quirks of airdribble_v1_airroll apply: spinning can pay more than climbing, and the height extra pays anywhere. Changed: as airdribble_v1; the ball's speed before the touch is from the step before, for each car.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -464,6 +519,20 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "continuous_flip_reset": (
+        "What it does: pays every step the car is in the air upside down, with no flip left, at least min_height up, within max_dist of the ball's centre and closing on it. The pay is the smallest of three scores, each 0 to 1: its closing speed as a share of 2,300 units/s, how squarely the wheels face the ball, and how near it is (full only at the ball's centre). 0 to 1 a step, in practice well below 1, since the car can never reach the centre.\n"
+        "\n"
+        "When to use it: the approach for flip resets, in a bot that already flies well. It comes with flip_reset_event and reset_shot.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_height: the car's lowest height, in units (default 150).\n"
+        "- max_dist: how close to the ball's centre it must be, in units (default 300). Larger pays from farther away and raises the nearness score at contact.\n"
+        "- Every step, about 15 times a second at tick skip 8: a weight of about 1 to 5, with the reset event about ten times that. The similar threatening package uses 2, 20 and 100.\n"
+        "\n"
+        "Watch out for: it pays the approach even if no reset follows, so a bot can drift slowly at the ball upside down to collect it. Because it takes the smallest score, a slow or crooked approach pays little. It needs the flip already used, so a bot may learn to waste its flip early.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "demo": (
         "What it does: pays 1 on a step where this car demolishes an opponent. It is paid on the event, once per demolition. A demolition also counts as a bump, so the bump reward pays for it too if you use both.\n"
         "\n"
@@ -500,6 +569,64 @@ MORE: dict[str, str] = {
         "- Weight: about 0.1 to 1 next to a goal of 150. At weight 1, a second of boosting while supersonic costs about 15 at tick skip 8.\n"
         "\n"
         "Watch out for: it also charges boost used while supersonic in the air, for example to keep an aerial going, and when holding top speed for a demo. Because it is not scaled to the tick skip, the same weight costs twice as much per second at tick skip 4 as at 8. A negative weight would reward wasting boost.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "double_commit": (
+        "What it does: -1 every step a car and a teammate nearer the ball are both going for it: each within distance of the ball (default 800 units) and driving at it at speed or more (default 500 units/s). The nearer car pays nothing; the one farther away pays, because it is the one that should have let its teammate go. Demolished cars do not count. Always 0 in 1v1.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots that both chase the same ball.\n"
+        "\n"
+        "How to use it:\n"
+        "- distance: how near the ball a car going for it is, in units (default 800).\n"
+        "- speed: how fast it must drive at the ball, in units per second (default 500).\n"
+        "- It adds up about 15 times a second at tick skip 8, so keep it small: about 0.1 to 1 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: it only punishes, so a large weight can make the farther car hang back even when a quick follow-up would score. It says nothing about where the car should go instead; pair it with something that pays good positions.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "dribble": (
+        "What it does: pays every step the ball is held just above the car: the ball's centre 113 to 293 units up, and the car within 150 units of it both sideways and lengthways. 0.2 a step, or 1 on a step the car also touches it; 0 otherwise.\n"
+        "\n"
+        "When to use it: early ground-dribble training, to teach a bot to get the ball onto its roof and keep it there.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Weight: about 0.5 to 3 with a goal at 150; it adds up about 15 times a second at tick skip 8, so 0.2 a step is about 3 a second.\n"
+        "\n"
+        "Watch out for: a touch step pays five times a carry step, so a bot may learn to bounce the ball with small taps rather than carry it smoothly. Holding the ball forever pays without ever shooting, so pair it with ball-to-goal or goal rewards. The test only checks positions, not that the car is on the ground or the ball on its roof: a low ball bouncing right beside or in front of the car counts too. Changed from the original: it pays the step's own amount (the original paid a running total that never reset), and it compares real positions (the original also counted the mirror-image spot).\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "dribble_airdribble_bump_demo": (
+        "What it does: pays every step the ball is within 520 units of the opponents' goal line, in front of their goal and moving toward it, while the car is in front of the goal between the ball and their net: 0.001 a step, plus half the ball's speed toward the net divided by 1,000 when the car bumps an opponent that step, or the full amount for a demo. For a ball rolling in at 1,500 units/s a bump adds 0.75 and a demo 1.5.\n"
+        "\n"
+        "When to use it: attacking bots, to teach clearing the defender out of the way as the ball goes in. Despite the name, nothing checks a dribble or air dribble.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Weight: the 0.001 a step is tiny; the bump and demo pay is the point. Start around a tenth to a half of your goal reward's weight.\n"
+        "\n"
+        "Watch out for: the car must be nearer their net than the ball, which is where their keeper stands, so the bot may chase demos in their goal mouth instead of scoring. As an every-step reward it is scaled by the tick skip, so the one-off bump and demo pay halves at tick skip 4. Changed: the field checks were written for Blue only; they now work for both teams.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "dribble_bump": (
+        "What it does: on a bump of an opponent while dribbling on the ground, or on the step after a dribble, pays base_reward plus speed_bonus times the car's speed as a share of max_speed_for_bonus; times 1.5 when supersonic; times 1.2 when it was already dribbling on the step before. 1 to 2.7 with the defaults. A dribble means the car on its wheels with the ball close, above the car and low. Demolitions count as bumps.\n"
+        "\n"
+        "When to use it: ground dribble bots in 1v1 or teams, to teach bumping a challenger out of the way while keeping the ball.\n"
+        "\n"
+        "How to use it:\n"
+        "- max_dribble_distance: the farthest the ball's centre may be from the car's (default 197 units).\n"
+        "- min_height_difference: how far above the car's centre the ball must be (default 110 units).\n"
+        "- max_dribble_height: the ball's highest height off the floor (default 300 units).\n"
+        "- base_reward: the pay before bonuses (default 1).\n"
+        "- speed_bonus: added at full speed (default 0.5).\n"
+        "- max_speed_for_bonus: the speed for the full bonus (default 2,300 units/s).\n"
+        "- Event reward: a weight of about 5 to 30 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: a bot may learn to seek bumps while dribbling instead of shooting. The one-step grace means a bump just after losing the ball still pays. Too big a weight can beat a goal.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -583,6 +710,20 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "energy": (
+        'What it does: pays, every step, the car\'s "energy" as a share of a car at the ceiling at top speed: about 0 to 1.06. Speed counts most (top speed alone is about 0.67), height up to about 0.25 at the ceiling (counted at three quarters), a full tank about 0.11, and a jump or flip still available a little (up to about 0.03). It pays 0 while demolished. Paid about 15 times a second at tick skip 8.\n'
+        "\n"
+        "When to use it: to teach keeping speed, height, boost and a flip in reserve, the resources that let a car reach the ball quickly.\n"
+        "\n"
+        "How to use it:\n"
+        "- improvement_share (default 0 = the original reward): the share of the pay for raising the energy. 0.5 = half for the level, half for the rise; the level is then taken over the true maximum, so the reward stays between 0 and 1. Losing energy pays nothing from that share, and neither does a respawn.\n"
+        "- improvement_full (default 0.5): the rise per second, as a share of the full range, that pays the improvement share in full; a slower rise pays in proportion.\n"
+        "- Weight: small, about 0.1 to 1 next to a goal of 150. A car driving fast with some boost earns about 0.7 a step, so at weight 1 about 10 a second.\n"
+        "\n"
+        "Watch out for: it never looks at the ball, so a large weight teaches driving fast in circles instead of playing: it pays for being fast, not for getting faster (improvement_share pays for gaining). Boosting raises the energy above about 130 uu/s, so it does not teach hoarding boost. It charges for slowing down and landing. Being demolished drops it to 0.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "example_ball_height": (
         "What it does: pays, every step, how high the ball is: 0 with the ball on the floor, 1 with it at the ceiling (2,044 units), in a straight line between. With power above 1 the curve bends, so low balls pay almost nothing and high ones much more: at power 2, a ball halfway up pays 0.25. Every car on the field is paid the same, because the ball's height says nothing about who lifted it.\n"
         "\n"
@@ -602,6 +743,48 @@ MORE: dict[str, str] = {
         "- Weight: small, about 0.1 to 0.5 next to a goal of 150. At 0.25, facing the ball for a whole second earns about 3.75.\n"
         "\n"
         "Watch out for: it pays while standing still, so on its own it teaches watching the ball, not playing it. It charges the car for turning away, for example to rotate back, grab boost or wait in goal, so a large weight makes a bot reluctant to do those. The pointing is in 3D: a ball high above the car scores near 0.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "fast_dribble_towards_goal": (
+        "What it does: pays every step of a dribble (the same test as dribble: ball 113 to 293 units up, car within 150 units of it both ways) while the ball is within 3,800 units of the middle sideways. 0.2 a step, 0.75 on a touch step, plus a share of the ball's speed toward the back of the opponents' net (out of 6,000 units/s). Kept within 0 to 1.\n"
+        "\n"
+        "When to use it: a dribbling bot that should carry the ball upfield toward the net, not just balance it.\n"
+        "\n"
+        "How to use it:\n"
+        "- own_goal: true counts the ball's speed toward the car's own net instead (default false).\n"
+        "- max_ball_x: no dribble counts with the ball further than this from the middle sideways (default 3,800 units; 4,096 or more turns the limit off).\n"
+        "- toward_scale: how much the ball's speed toward the net adds (default 0.25). At 0.25 a ball at 1,500 units/s adds only about 0.06; 0.5 to 1 makes the direction matter more.\n"
+        "- Weight: about 0.5 to 3 with a goal at 150; it adds up about 15 times a second at tick skip 8.\n"
+        "\n"
+        "Watch out for: at the default it is mostly a dribble reward; carrying the ball away from the net only loses the small extra and never goes below 0 (fast_dribble_towards_goal_punish can). A touch step pays almost four times a carry step, so a bot may farm taps. The cap at 1 cuts off a big toward_scale on touch steps. Changed: the source's broken side check is read as meant, the toward-net part is written fresh, and the dribble test compares real positions.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "fast_dribble_towards_goal_punish": (
+        "What it does: the same as fast_dribble_towards_goal, but kept within -1 to 1 instead of 0 to 1, so a dribble with the ball going away from the opponents' net can pay a little less than nothing. Every step of a dribble (ball 113 to 293 units up, car within 150 units of it both ways, ball within 3,800 units of the middle sideways): 0.2, or 0.75 on a touch step, plus toward_scale times the ball's speed toward the net out of 6,000 units/s. At the default, -0.05 to 1 a step.\n"
+        "\n"
+        "When to use it: a dribbling bot that should not carry the ball backward, once it can already dribble.\n"
+        "\n"
+        "How to use it:\n"
+        "- own_goal: true counts the ball's speed toward the car's own net instead (default false).\n"
+        "- toward_scale: how much the ball's speed toward the net adds or takes away (default 0.25). The lowest pay is 0.2 minus this, so 0.5 lets a backward dribble cost up to 0.3.\n"
+        "- Weight: about 0.5 to 3 with a goal at 150; it adds up about 15 times a second at tick skip 8.\n"
+        "\n"
+        "Watch out for: the side limit is fixed at 3,800 here (no max_ball_x setting). At the default the punishment is tiny: -0.05 at most, with the ball at top speed away. A big toward_scale with a big weight can teach the bot to drop the ball whenever it heads the wrong way. Touch steps pay almost four times carry steps, so taps can be farmed. Changed: the toward-net part is written fresh and the dribble test compares real positions.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "flick": (
+        "What it does: pays every step the car is in the air with the ball on its roof (the ball's centre 100 to 160 units above the car's and within 100 units sideways): 1 while the car still has its flip, 5 once it has used it and is spinning faster than 3 radians a second about the field's side-to-side axis (the flick). 0 otherwise.\n"
+        "\n"
+        "When to use it: dribbling bots learning to flick: first to jump with the ball on the roof, then to flip it away.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Weight: every step, and the 1 for carrying the ball in the air adds up. With a goal reward around 10, start around 0.1 to 0.5.\n"
+        "\n"
+        "Watch out for: a bot can collect 1 a step just by jumping with the ball on its roof and never flicking. The spin is measured about the field's side-to-side axis, not the car's, so a front or back flip counts only when the car points along the field; a flick facing a side wall gets nothing extra, while an air roll there can count. Nothing checks where the ball goes. Changed: the ball-on-roof test is written fresh.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -634,6 +817,21 @@ MORE: dict[str, str] = {
         "- Weight: the flip_reset_simple set uses 1. It pays every step, so it adds up over long flights.\n"
         "\n"
         "Watch out for: a ball near the middle of the field (left to right) pays little or nothing. Two negative parts multiply into a positive, so a car the right way up under a high ball, nose to the net, also earns a little. It pays for holding the pose, not for getting the reset.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "flip_reset_event": (
+        "What it does: pays 1 on the step the car gets its flip back while in the air: it had no flip on the step before, it is higher than min_height, upside down (within about 45 degrees of straight upside down with the default) and within max_dist of the ball's centre. 0 otherwise. Once per reset.\n"
+        "\n"
+        "When to use it: the flip reset itself, in a bot that already flies and gets under high balls. It comes with continuous_flip_reset and reset_shot.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_height: the car's lowest height, in units (default 150).\n"
+        "- max_dist: the farthest the car's centre may be from the ball's centre, in units (default 150; the ball's radius is about 93).\n"
+        "- min_up_z: how far the car's roof must point down (default -0.7; -1 is exactly upside down, nearer 0 allows more sideways).\n"
+        "- Event reward of 1: a weight of about 10 to 50 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: there is no limit per episode, so a bot can reset, waste the flip and reset again for more. It checks only the car's state near the ball, not that the wheels touched it. The distance is checked at the end of the step, so at a big tick skip a car that bounces off fast may be missed; raise max_dist a little if real resets go unpaid.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -677,6 +875,24 @@ MORE: dict[str, str] = {
         "- Weight: 1 makes a reset worth about 10, under a tenth of a goal at 150. Raise it if resets stay rare.\n"
         "\n"
         "Watch out for: with prevent_chain_reset off, a bot can farm it by bouncing its wheels off the ball again and again without shooting. Nothing here pays for what happens after the reset. Each car counts its own resets.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "geometry_gated_continuous_reset": (
+        "What it does: pays every step the car flies upside down (roof pointing at least a little down) with its flip used and 20 or more boost, close under a high ball not deep in its own half, and closes in on it. The pay is the smallest of three scores from 0 to 1: closing speed (full at 2,300 units/s), how squarely the wheels face the ball, and nearness. That is raised up to 1.2 times for being about 100 units under the ball and up to 1.5 times for a higher ball: 0 to 1.8 a step.\n"
+        "\n"
+        "When to use it: early flip-reset training, to get the bot under high balls wheels first. The first part of the threatening flip reset package.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_ball_height: the ball's lowest height (default 500 units).\n"
+        "- min_car_height: the car's lowest height (default 250).\n"
+        "- max_car_above_ball: the car at most this far above the ball's centre (default 50).\n"
+        "- max_car_below_ball: and at most this far below it (default 400).\n"
+        "- max_dist: the ball within this distance; nearer pays more (default 350).\n"
+        "- min_threat_progress: where the ball must be, -1 at your goal line to 1 at theirs (default -0.2: up to about 1,000 units into your own half).\n"
+        "- Weight: every step, so it adds up. The package uses 2, beside 20 for the reset and 100 for the shot; keep it well below your reset and goal rewards.\n"
+        "\n"
+        "Watch out for: it pays for the approach whether or not a reset follows, so a bot can learn to drift under the ball upside down without resetting. Pair it with threatening_reset_event and a shot or goal reward. A car that still has its flip gets nothing. Changed: nothing.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -771,6 +987,32 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "human_air_dribble": (
+        "What it does: pays human-style air dribbles: separate touches on a ball kept in the air by a car kept in the air. It counts only while the ball is above about 123 units and the car is in the air (or its wheels are on the ball, as at a flip reset); when either comes down it pays 0 and starts over. Each new touch pays up to 1: half for hitting the ball hard, 0.3 for its height (full at the ceiling), 0.2 for sending it at the opponents' net; each is worth 1.1 times the one before, for the first 6. Later touches also pay up to 0.4 for how far the ball went since the last one (full at 2,000 units). Between touches: up to 0.05 a step for flying at the ball, up to 0.08 a step for air rolling while flying toward the net.\n"
+        "\n"
+        "When to use it: an air dribble bot that can already reach the ball in the air, to teach hit, chase and hit again toward the net.\n"
+        "\n"
+        "How to use it:\n"
+        "- Its settings are the source's numbers for the touch part, the distance part and the between-touch parts.\n"
+        "- Weight: a touch pays about 0.3 to 1.4; with a goal at 150, about 10 to 50.\n"
+        "\n"
+        "Watch out for: the two between-touch parts pay anywhere, even far from the ball, whenever the ball is above about 123 units and the car is in the air. The air roll alone can earn about 1.2 a second, more than the touches, so the bot may learn to jump and spin toward the net instead; human_air_dribble_fixed pays those parts only near the ball after a touch. Hard hits are half of each touch's pay, which suits hit-and-chase dribbles more than soft ones. Changed: nothing.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "human_air_dribble_fixed": (
+        "What it does: human_air_dribble with one change: the parts paid between touches (up to 0.05 a step for flying at the ball, up to 0.08 a step for air rolling while flying toward the opponents' net) pay only once the play has had its first touch and while the car is within 400 units of the ball. Everything else is the same: while the ball is above about 123 units and the car is in the air, each new touch pays up to 1 for hit strength, ball height and aim at the net, 1.1 times more for each earlier touch (the first 6), plus up to 0.4 for how far the ball went since the last touch; it starts over when either comes down.\n"
+        "\n"
+        "When to use it: instead of human_air_dribble, so that the between-touch pay cannot be earned away from the ball.\n"
+        "\n"
+        "How to use it:\n"
+        "- The settings of human_air_dribble, plus near_distance (400): how close the car must be to the ball, centre to centre, for the between-touch parts.\n"
+        "- Weight: a touch pays about 0.3 to 1.4; with a goal at 150, about 10 to 50.\n"
+        "\n"
+        "Watch out for: before the first touch of a play it pays nothing for getting to the ball, so pair it with a reward for reaching the ball in the air if the bot does not touch it yet. Hard hits pay half of each touch. The distance part keeps paying after max_touches. Changed: the between-touch parts need a touch first and the car near the ball.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "jump_touch": (
         "What it does: on a touch with the car in the air and the ball at least min_height up, pays by the ball's height: from 0 with the ball resting on the floor up to 1 with the ball at 1,022 units (half the ceiling) or higher. Pays only above 0.05. After a paid touch, that car's touches pay nothing for the next 149 steps (about 5 seconds at the default tick skip of 4, 10 at tick skip 8).\n"
         "\n"
@@ -838,6 +1080,46 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "kickoff_proximity2v2_enhanced": (
+        "What it does: every step of a 2v2 kickoff (ball nearly still, low, on the centre spot), each car gets a role. The goer (scored on being nearer the ball than its teammate, faster toward it, 10 more boost, a different spawn angle) gets about -1 to 1.5: goer_reward when nearer the ball than every opponent, minus half of it when not, plus small parts for speed toward the ball, boost and heading. The other car, the cheater, gets -0.8 to 0.8 for waiting between its net and the centre, being near a big pad, being ready to support the goer, seeing ball and opponents together, and not camping in its net. 0 without a teammate.\n"
+        "\n"
+        "When to use it: 2v2 bots learning kickoff roles: one goes, one hangs back ready.\n"
+        "\n"
+        "How to use it:\n"
+        "- goer_reward: default 1.2. The goer's pay for winning the race; losing it costs half (-0.6).\n"
+        "- rotation_prep_weight: default 0.2. How much the cheater's readiness to support counts; the cheater's total stays within -0.8 to 0.8 anyway.\n"
+        "- Weight: paid every step for the second or two before the first touch, about 15 times a second. Try 0.5 to 3 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: roles are worked out for each car separately on every step, so they can swap during a kickoff, and for a while both cars can hold the same role. Only kickoffs on the centre spot count. In 3v3 it looks at only one teammate. It pays nothing in 1v1.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "kickoff_proximity_combined": (
+        "What it does: every step, it picks a version by the number of cars. With 2 cars it is kickoff_proximity: +1 when nearer the still ball than the opponent, -1 otherwise. With 4 cars, on a centre-spot kickoff, the goer is paid as in kickoff_proximity2v2_enhanced (about -1 to 1.5), but the cheater gets only minus its distance to the back of its own net divided by 5,000 (0 down to -0.8), which pulls it back toward its goal. With any other number of cars it pays 0.\n"
+        "\n"
+        "When to use it: one kickoff reward for bots that play both 1v1 and 2v2.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is. The goer's pay is fixed at kickoff_proximity2v2_enhanced's default (1.2), and the 1v1 part has no 200-unit option.\n"
+        "- Weight: paid every step for the second or two before the first touch, about 15 times a second. Try 0.5 to 3 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: 3v3 pays nothing. The 1v1 part pays on any still ball and keeps paying the leader until someone touches it; the 2v2 part only on the centre spot. The cheater's part is never positive and pays nothing for boost or support, only for being near its own net. Roles are picked fresh each step and can swap or match, as in the 2v2 version.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "kickoff_roles": (
+        "What it does: -1, once per kickoff at its first touch, to each car that went for the ball while a teammate nearer the ball went too. A car went if, at that touch, it is within 500 units of the ball or driving at it at 1,200 units/s or more. The nearest goer pays nothing, nor does a car that held back. Always 0 in 1v1.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots whose cars all rush the kickoff together.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- An event reward, once per kickoff: a weight of about 5 to 20 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: it only says who should not go, not where the others should be; a large weight can teach the second car to hang back so far that it is no help after the kickoff. Watch that some car still goes for each kickoff.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "kickoff_speed_no_boost": (
         "What it does: every step while the ball stands still (a kickoff) and the car has less than 2 boost out of 100, it pays the car's speed toward the ball out of 2,300 units/s: 0 to 1, and 0 when moving away. Nothing once the ball moves, or while the car still has boost.\n"
         "\n"
@@ -878,6 +1160,19 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "last_man": (
+        "What it does: -1 every step a car is its team's deepest car (nearest its own goal line) and yet nobody on its team is between the ball and their goal: everyone, the deepest car included, is upfield of the ball. Demolished cars do not count. Always 0 in 1v1.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots that leave their net empty, all pushing up at once.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- It adds up about 15 times a second at tick skip 8, so keep it small: about 0.1 to 1 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: it charges the car nearest its own goal, so a large weight can make the last car hang far back and never join an attack. It only looks at where cars are along the field, not at speed or boost.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "mawkzy_flick": (
         "What it does: pays the Mawkzy flick in parts, as events: 0.1 once for jumping off a controlled hood dribble; up to 0.3 for turning into the Mawkzy pose after the pop (kept only by a Mawkzy dodge); up to 0.15 for the dodge's shape; then, once per possession, the launch, from -0.5 (backward) to 1.5 (full power at the net).\n"
         "\n"
@@ -894,6 +1189,22 @@ MORE: dict[str, str] = {
         "- Weight: 60 to 100 (the reward sets).\n"
         "\n"
         "Watch out for: by default the dribble pays nothing; other rewards must teach it. A miss, another car's touch or a launch near a wall pays nothing. A Raze or floor crash takes back the pose and shape pay.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "multi_reset_musty_goal": (
+        "What it does: pays only on a goal off a double or triple reset musty in one aerial play. The play runs from the step the car leaves the floor, wall or ceiling until its team scores: the car gets two (or three) flip resets off the ball, then musties it off the latest one (a back flip with the ball over its roof, touched within 0.4 s), and the goal follows within goal_window. The play is void if the car touches the arena before the musty, the ball touches the floor at any point, or another car touches the ball after the musty. Resets and mustys are counted as the play stats count them, so the two agree.\n"
+        "\n"
+        "When to use it: the success reward of a multi-reset musty bot, beside flip_reset and reset_musty.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_resets: the fewest resets before the musty (default 2; 3 pays triples only).\n"
+        "- double_pay, triple_pay: the pay after exactly two resets, and after three or more (defaults 1 and 2).\n"
+        "- goal_window: seconds from the musty's touch to the goal (default 3).\n"
+        "- car_air_until_goal: the car must also stay off the arena until the goal (default false: it may land while the ball flies in).\n"
+        "- goal_speed_bonus, goal_speed_zero, goal_speed_full: the pay times 1 + bonus x the goal's speed share, 0 at goal_speed_zero to 1 at goal_speed_full uu/s (defaults 0 (off), 2778, 4167).\n"
+        "\n"
+        "Watch out for: it is very rare early on, so it teaches little alone; the ball touching the floor even once voids the play.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -953,6 +1264,15 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "opponent_carry": (
+        "What it does: pays while the nearest opponent rests on this car's roof, off the floor: carry_per_second a second, more the faster this car drives (speed_bonus, in full at top speed) and the longer the carry has lasted (streak_bonus, in full after streak_full_seconds). A carry of at least min_carry_seconds that ends costs drop_penalty once. With under_weight above 0 it also pays getting under an opponent that is in the air, as a change of closeness, so going there and back again adds up to nothing. Paid every step.\n"
+        "\n"
+        "When to use it: a bot that learns to carry (dribble) an opponent's car on its roof, with the opponent_carry starts, some of them with the opponent already on the roof, since keeping it up is learned before getting it up.\n"
+        "\n"
+        "How to use it: carry_per_second 1, speed_bonus 1, streak_bonus 1, streak_full_seconds 5, drop_penalty 1, min_carry_seconds 0.5, under_weight 0 (off), under_reach 800 uu and under_max_height 700 uu for how near and how high getting under is paid.\n"
+        "\n"
+        "Watch out for: in the simulator a car on another's roof is held up by its own tires, so the carrier must keep its roof under it; a bot can farm short carries if drop_penalty is 0."
+    ),
     "out_of_position": (
         "What it does: every step an opponent is within near_radii ball radii of the ball, and this car is further toward the opponents' net than the ball and every such opponent: -1. 0 otherwise, with no opponent near the ball, or while this car is demolished. Only the position along the length of the field counts. Teammates and demolished opponents do not count.\n"
         "\n"
@@ -964,6 +1284,21 @@ MORE: dict[str, str] = {
         "- Weight: positive, since the reward is already -1. It costs about 15 a second at weight 1. Try 0.1 to 1 next to a goal at 150.\n"
         "\n"
         "Watch out for: a negative weight would reward being out of position. It is never positive, so a heavy weight can make a bot hang back in its own half; pair it with rewards for attacking. In team games it also punishes a teammate who is upfield on purpose, waiting for a pass.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "pass_completed": (
+        "What it does: +1 to a car on the step its teammate touches the ball next after it: within max_seconds (default 3) of its touch, with the ball at least min_travel (default 500 units) from where its touch left it. An opponent's touch in between breaks the pass, and touching it again yourself is no pass. The teammate who takes it gets receiver_share (default 0). Always 0 in 1v1.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots, to pay setting up a teammate.\n"
+        "\n"
+        "How to use it:\n"
+        "- max_seconds: the longest time from the pass to the teammate's touch (default 3).\n"
+        "- min_travel: how far the ball must go between the two touches, in units (default 500).\n"
+        "- receiver_share: what the receiver gets, as a share of the passer's 1 (default 0).\n"
+        "- An event reward: a weight of about 5 to 30 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: it pays any pass, also a backward one or one the teammate can do nothing with, so bots can learn to bounce the ball between them. Keep it well under the goal's weight.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -1083,6 +1418,19 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "reset_shot": (
+        "What it does: after the car gets its flip back in the air, it pays when the car uses that flip on the same step it touches the ball. The pay is how much the touch changed the ball's velocity plus the ball's speed afterwards, over 8,300 units/s, times a bonus for holding the flip: 1 plus the log of 1 plus the seconds held (about 1.7 after 1 second, 2.1 after 2). A hard shot pays roughly 0.5 to 2. Landing first forfeits it. Once per regained flip.\n"
+        "\n"
+        "When to use it: the last step of flip reset training, to turn a reset into a shot. It comes with continuous_flip_reset and flip_reset_event.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Event reward: a weight of about 20 to 100 next to a goal at 150. The similar threatening package pays its shot 100.\n"
+        "\n"
+        "Watch out for: the dodge and the touch must fall in the same step, so a dodge that reaches the ball a step later pays nothing; this gets harder at a small tick skip. It pays a fast ball in any direction, not only towards goal. The holding bonus may teach a bot to hold its reset longer than it should.\n"
+        "\n"
+        "Measured: not measured."
+    ),
     "save_boost": (
         "What it does: pays, every step, the car's boost as a share of a full tank raised to the power exponent: 0 when empty, 1 when full. With the default square root, 25 boost already pays 0.5, so the first bits of boost matter most. Paid about 15 times a second at tick skip 8.\n"
         "\n"
@@ -1093,6 +1441,24 @@ MORE: dict[str, str] = {
         "- Weight: small, about 0.1 to 0.5 next to a goal of 150. At 0.2 a full tank earns about 3 a second.\n"
         "\n"
         "Watch out for: it charges every use of boost in lost pay, so a large weight teaches hoarding and never boosting, even when a boost would win the ball. With an exponent below 1, keeping a little boost is what pays most; topping up is worth little. It pairs with pickup_boost.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "simple_flick": (
+        "What it does: a simple flick reward in three parts, each with its own setting. (1) Every step the car is in the air with its flip still there and the ball on its roof, it pays position_reward. (2) When a flip that started from that position touches the ball, it pays flick_touch_reward once. (3) A flick can touch the ball several times: each touch pays flick_speed_reward per 100 km/h the ball's speed rose above its best so far (starting from just before the flip), so the flick is paid once for its fastest ball.\n"
+        "\n"
+        "When to use it: to teach flicks. Made from dribble_flick, but it needs no opponent and pays only a real flip into the ball.\n"
+        "\n"
+        "How to use it:\n"
+        "- position_reward: paid each step in the flick position (default 0.5; at tick skip 8, scaled for others). 0 turns it off.\n"
+        "- flick_touch_reward: paid once for the flip's touch (default 5). 0 turns it off.\n"
+        "- flick_speed_reward: paid for each 100 km/h the flick added to the ball (default 2). 0 turns it off.\n"
+        "- max_height: how high above the car's centre the ball may be, along the car's own up direction, in units (default 200; a ball resting on the roof is about 130).\n"
+        "- max_off_center: how far off the roof's middle the ball may be, in units (default 110).\n"
+        "- flick_window: seconds allowed from the position to the flip, and from the flip to its touches (default 0.4).\n"
+        "- Weight: about 1 with a goal at 150 to start; raise flick_touch_reward or flick_speed_reward to push harder flicks.\n"
+        "\n"
+        "Watch out for: a big position_reward can teach the bot to hold the ball in the air and never flick. Nothing checks the flick's direction, so it pays a flick away from the net too.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -1143,6 +1509,19 @@ MORE: dict[str, str] = {
         "- Weight: every step, so it adds up quickly. Keep it small next to ball and goal rewards, around 0.05 to 0.3 with a goal reward around 10, and lower or remove it later.\n"
         "\n"
         "Watch out for: it pays for speed in any direction, ball or no ball, so at a large weight a bot drives fast circles. The speed includes up and down, so falling or flying fast pays as well.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "speed_gain_no_boost": (
+        "What it does: on each step the car spends no boost, it pays the change in the car's speed divided by 2,300 (top speed). Gains are paid in full; losses are charged x loss_share (default 1). Steps that spend boost pay 0, and so does a demolished car. Driving from 0 to top speed without boost pays 1 in all; a dodge that adds 500 uu/s pays about 0.22.\n"
+        "\n"
+        "When to use it: to teach a bot to make speed on its own: dodges, chain dashes, wavedashes, throttle and slopes, instead of always boosting.\n"
+        "\n"
+        "How to use it:\n"
+        "- loss_share: how much a loss of speed counts against the gains (default 1). At 1 only speed truly gained and kept is paid, so braking and driving off again, or jumping and falling, earns nothing. At 0 it pays gains alone.\n"
+        "- Weight: about 5 to 30 next to a goal of 150; at 20 one dodge's 500 uu/s gain pays about 4.\n"
+        "\n"
+        "Watch out for: with loss_share 1, speed gained by boost is not paid but a later slowdown without boost is charged, so a high weight can make boosting look costly. With loss_share 0 a bot can farm it by slowing down and speeding up again. Picking up a boost pad on a boosting step still counts as not boosting.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -1235,6 +1614,86 @@ MORE: dict[str, str] = {
         "- Weight: every step, up to about 15 a second at weight 1 (tick skip 8). Keep it small, around 0.05 to 0.3 with a goal reward around 10.\n"
         "\n"
         "Watch out for: it does not care about the ball or the direction, so a bot can farm it with fast circles or boosting around the field, wasting boost.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "team_spacing": (
+        "What it does: a penalty, every step, for each teammate nearer than min_spacing (neither car demolished): minus (1 minus the distance over min_spacing). -1 right on top of a teammate, -0.5 at half the spacing, 0 at the spacing and beyond. It adds up over teammates, so in 3v3 it can reach -2. Always 0 in 1v1.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots, to stop teammates bunching up and both chasing the ball. It comes from a community 2v2 tournament bot.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_spacing: the distance below which a teammate is too near, in units (default 1,000; a car is about 120 long).\n"
+        "- It adds up about 15 times a second at tick skip 8, so keep it small: about 0.1 to 1 next to a goal at 150.\n"
+        "\n"
+        "Watch out for: it only punishes, never rewards good positions, so it does not teach rotation by itself. Too big a weight makes teammates avoid each other even when one should follow up a shot or a pass, or avoid the ball when a teammate is on it. A demolished teammate does not count.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "teammate_bump_penalty": (
+        "What it does: -1 on the step a car bumps a teammate. Only the car doing the bumping pays; the bumped car pays nothing. 0 otherwise, once per bump.\n"
+        "\n"
+        "When to use it: 2v2 and 3v3 bots, to stop teammates crashing into each other.\n"
+        "\n"
+        "How to use it:\n"
+        "- No settings of its own; the weight is all there is.\n"
+        "- Weight: positive, since the value is already -1; about 5 to 30 with a goal at 150. A negative weight would reward bumping teammates.\n"
+        "\n"
+        "Watch out for: too big a weight can make cars leave each other too much room and hesitate near the ball. It does nothing in 1v1 or with one car per team.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "threatening_flip_reset_package": (
+        "What it does: three flip-reset rewards paid as one: 2 times getting under a high ball (geometry_gated_continuous_reset, up to 3.6 a step), 20 times the reset (threatening_reset_event, about 23 to 60) and 100 times the shot (threatening_reset_shot, up to about 900). A shot sent well away from their goal costs 30; landing without using the reset costs 10.\n"
+        "\n"
+        'When to use it: flip-reset bots, using the mix of a 2v2 tournament bot. The reward set "threatening flip reset" has the three separately.\n'
+        "\n"
+        "How to use it:\n"
+        "- continuous_weight: weight of getting under the ball (default 2).\n"
+        "- event_weight: weight of the reset (default 20).\n"
+        "- shot_weight: weight of the shot (default 100).\n"
+        "- min_ball_height: the ball's lowest height for both (default 500 units).\n"
+        "- min_car_height: the car's lowest height to get under it (default 250); the reset needs 100 more.\n"
+        "- cont_max_dist: the ball within this while getting under it (default 350).\n"
+        "- event_max_dist: the ball within this at the reset (default 180).\n"
+        "- min_threat_progress: how far into their half a reset must be, 0 at halfway to 1 at their goal line (default 0.15); the shot needs half that.\n"
+        "- max_ticks_to_use: the shot pays within this many game ticks of the reset, 120 a second (default 300).\n"
+        "- Weight: 1 keeps the package's mix, where a good reset shot pays hundreds; if a goal pays 10, try 0.02 to 0.05.\n"
+        "\n"
+        "Watch out for: it is an event reward, so its every-step part ignores the tick skip: equal to the separate rewards at tick skip 8, double per second at tick skip 4. Landing on a wall or the ceiling with its flip gone and the ball high in their half counts as a reset for the shot and costs 10, as in the source.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "threatening_reset_event": (
+        "What it does: pays once, on the step the car gets its flip back in the air (a flip reset), when it is upside down, at least 350 units up, within 180 units of a ball at least 500 units high, and the ball is into the opponents' half. Pay: (1 plus how far into their half, 0 at halfway to 1 at their goal line) times 1 to 1.5 for the ball's height (full at 1,300 units): about 1.15 to 3.\n"
+        "\n"
+        "When to use it: to reward resets only where they threaten the net. It is the middle part of the threatening flip reset package.\n"
+        "\n"
+        "How to use it:\n"
+        "- min_ball_height: the ball at least this high (default 500 units).\n"
+        "- min_car_height: the car at least this high (default 350).\n"
+        "- max_dist: the ball within this, centre to centre (default 180; the ball's radius is about 93).\n"
+        "- min_up_z: how upside down the car must be: -1 is wheels straight up, 0 on its side (default -0.65, wheels within about 50 degrees of straight up).\n"
+        "- min_threat_progress: how far into their half the ball must be, 0 at halfway to 1 at their goal line (default 0.15, about 770 units past halfway).\n"
+        "- Weight: an event, once per reset. The package uses 20, ten times the approach and a fifth of the shot; keep a reset worth less than a goal.\n"
+        "\n"
+        "Watch out for: a reset in your own half or just past halfway pays nothing. It ignores what happens next, so pair it with threatening_reset_shot or a goal reward. Any regained flip counts, so landing wheels first on the ceiling right beside a high ball would pass too (rare). Changed: nothing.\n"
+        "\n"
+        "Measured: not measured."
+    ),
+    "threatening_reset_shot": (
+        "What it does: remembers a flip reset in the air with the ball above 450 units and into the opponents' half. If the car uses that flip on the step it touches the ball, in time, it pays: up to 3 times for sending the ball straight at their goal, 0.5 to 1.5 times for a fast, hard hit, up to 2 times for being deep in their half, and 0.7 to 1 times for using it sooner. A good shot pays a few points, at most about 9.\n"
+        "\n"
+        "When to use it: flip-reset bots, to turn resets into shots. The last part of the threatening flip reset package.\n"
+        "\n"
+        "How to use it:\n"
+        "- max_ticks_to_use: use the reset within this many game ticks, 120 a second (default 300, 2.5 seconds); after 1.5 times this it is forgotten, with no penalty.\n"
+        "- min_threat_progress: how far into their half a reset must be, 0 at halfway to 1 at their goal line (default 0.1; the package uses 0.075).\n"
+        "- wrong_way_penalty: paid when the shot heads well away from their goal (default -0.3).\n"
+        "- wasted_penalty: paid when the car lands before using the reset (default -0.1).\n"
+        "- Weight: an event. The package uses 100, five times the reset; with a goal reward around 10, start near 1 to 3.\n"
+        "\n"
+        "Watch out for: the touch must come on the step the flip is used: a dodge reaching the ball a step later is not paid, and counts as wasted on landing (likelier at high tick skips). The remembered reset is not checked for upside down or distance, so landing on a wall or the ceiling with its flip gone and the ball high in their half pays wasted_penalty at once, as in the source. A sideways shot pays 0.\n"
         "\n"
         "Measured: not measured."
     ),
@@ -1617,6 +2076,98 @@ NERD: dict[str, str] = {
         "\n"
         "Kept small, it only nudges the bot to try jumping; larger, the bot learns to stay airborne for its own sake."
     ),
+    "air_touch": (
+        "On a touch: the smaller of the car's time in the air (as a share of 1.75 s) and the ball's height (as a share of the ceiling's), 0 to 1. 0 without a touch.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "air_touch"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "airdribble_v1": (
+        "Every step of an air dribble toward the net (car under the ball, ball high in the attacking half, within the cone in front of the net): up to about 0.1 for being close, facing it and behind it with boost, plus touch_weight/100 on a touch, times how well the ball lines up with the net; plus ball height/5000 when close in the air. Can go below 0 (ball away from the net, or a negative air roll).\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "airdribble_v1"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "airdribble_v1_airroll": (
+        "AirdribbleV1 as one source had it: a touch pays only while the car air rolls one way faster than 2 rad/s (touch_weight x the roll speed / 5.5), climbing needs boost, and the air roll term counts only when not climbing. Same range as AirdribbleV1.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "airdribble_v1_airroll"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "airdribble_v3": (
+        "AirdribbleV1Airroll plus, on a touch while air rolling, the ball's change of direction (0 straight on to 2 reversed) x the roll speed / 5.5 x touch_weight / 100, when the ball was and is faster than 300 uu/s.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "airdribble_v3"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "continuous_flip_reset": (
+        "Every step the car flies upside down without a flip, at least min_height up, within max_dist of the ball and closing on it: the smallest of its closing speed (share of 2300 uu/s), how squarely its wheels face the ball and how near it is, 0 to 1. 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "continuous_flip_reset"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "double_commit": (
+        "Every step: v = -1 if this car c and a teammate t (both not demolished) satisfy |ball - pos| <= distance and vel . (ball - pos) / |ball - pos| >= speed, and t is nearer the ball than c. Else 0 (always 0 in 1v1).\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "double_commit"\n'
+        "weight = 0.5\n"
+        "distance = 800\n"
+        "speed = 500\n"
+        "```"
+    ),
+    "dribble": (
+        "The ball resting on the roof, as the headers judge it.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "dribble"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "dribble_airdribble_bump_demo": (
+        "Every step the ball is within 520 uu of the opponents' goal line, in front of the goal and moving toward it, with the car between it and the net: 0.001, plus 0.5 (bump) or 1 (demo) x the ball's speed toward the net / 1000 for a bump or demo of an opponent then. 0 otherwise. (Despite the name nothing checks a dribble.)\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "dribble_airdribble_bump_demo"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "dribble_bump": (
+        "On a bump of an opponent while dribbling on the ground, or on the step after a dribble: 1 plus up to 0.5 for the car's speed, x1.5 when supersonic, x1.2 when it was already dribbling on the step before (1 to 2.7). 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "dribble_bump"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "energy": (
+        "Every step: the car's energy over that of a car at the ceiling at top speed, about 0 to 1.06 (height counted at three quarters, boost at 797,000 a unit, a jump while it has one, a flip while it has one in the air). 0 while demolished. With improvement_share s above 0: (1 - s) x the energy over its true maximum (0 to 1) plus s x how fast it rose this step (0 to 1, full at improvement_full), so 0 to 1.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "energy"\n'
+        "weight = 1\n"
+        "```"
+    ),
     "face_ball": (
         "Every step: v = cos(angle between the car's nose and the line from the car to the ball) = forward . (ball - car) / |ball - car|. 1 facing the ball, 0 side-on, -1 facing away.\n"
         "\n"
@@ -1627,6 +2178,218 @@ NERD: dict[str, str] = {
         "```\n"
         "\n"
         "Cheap to earn while doing nothing else, so keep its weight small next to rewards for progress."
+    ),
+    "fast_dribble_towards_goal": (
+        "Every step of a dribble: 0.2 (0.75 on a touch) plus toward_scale (0.25) times the ball's speed toward the opponents' net (as a share of 6000 uu/s; less when it goes the other way), kept within 0 to 1. 0 when not dribbling.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "fast_dribble_towards_goal"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "fast_dribble_towards_goal_punish": (
+        "FastDribbleTowardsGoal kept within -1 to 1 instead of 0 to 1, so a dribble with the ball going away from the net can pay a little less than nothing (-0.05 at most). 0 when not dribbling.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "fast_dribble_towards_goal_punish"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "flick": (
+        "Every step the car is in the air with the ball on its roof: 1 while it still has a flip, 5 once it has used it and spins faster than 3 rad/s about the field's x axis (the flick). 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "flick"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "flip_reset_event": (
+        "1 on the step the car regains its flip in the air above min_height, upside down (its up axis lower than min_up_z) and within max_dist of the ball: a flip reset. 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "flip_reset_event"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "geometry_gated_continuous_reset": (
+        "Every step the car flies upside down without a flip (20+ boost) close under a high ball that is not deep in its own half, and closes on it: the smallest of its closing speed, how squarely its wheels face the ball and how near it is (0 to 1), x1 to 1.2 for being about 100 uu under it, x1 to 1.5 for a higher ball. 0 to 1.8.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "geometry_gated_continuous_reset"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "human_air_dribble": (
+        "While the ball is above 123 uu and the car is in the air (or its wheels are on the ball): each fresh touch pays up to 0.4 for how far the ball went since the last one, and (for the first max_touches) up to 1 for hit strength, ball height and aim at the net, times 1.1 per earlier touch. On other steps, up to 0.05 for flying at the ball, and up to 0.08 for air rolling while flying toward the net: both anywhere, even far from the ball. 0 and a fresh start when either comes down.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "human_air_dribble"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "human_air_dribble_fixed": (
+        "HumanAirDribble with the flying-at-the-ball and air-roll pay only after the play's first touch and while the car is within near_distance of the ball, so neither can be earned away from it. Everything else as HumanAirDribble.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "human_air_dribble_fixed"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "kickoff_proximity2v2_enhanced": (
+        "Every step of a 2v2 kickoff (ball still on the centre spot): the car that should go (nearer, faster toward the ball, more boost, the better spawn) gets -0.6 to 1.5 for beating the opponents to it; the other gets -0.8 to 0.8 for waiting in a good spot, near boost and ready to support. 0 without a teammate.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "kickoff_proximity2v2_enhanced"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "kickoff_proximity_combined": (
+        "KickoffProximity with 2 cars; with 4, KickoffProximity2v2Enhanced's goer, but a cheater gets only -1 per 5000 uu from the back of its own net (-0.8 at most); 0 with any other number of cars.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "kickoff_proximity_combined"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "kickoff_roles": (
+        "On the step of a kickoff's first touch (the ball still on the centre spot, untouched since the episode began): goers = this team's cars within 500 uu of the ball or with velocity toward it >= 1200 uu/s, sorted by distance to the ball. v = -1 for every goer but the nearest when there are two or more; else 0 (always 0 in 1v1).\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "kickoff_roles"\n'
+        "weight = 10\n"
+        "```"
+    ),
+    "last_man": (
+        'Every step: with s = +1 for Blue, -1 for Orange, the team is "nobody back" when every live car of the team has s x (car.y - ball.y) > 0 (all upfield of the ball). Then v = -1 for the team\'s deepest live car (smallest s x car.y); else 0 (always 0 in 1v1).\n'
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "last_man"\n'
+        "weight = 0.5\n"
+        "```"
+    ),
+    "multi_reset_musty_goal": (
+        "One aerial play per car, from leaving the arena. Resets counted as mechanics.rs counts flip resets; the musty: a back flip started off the latest reset with the ball over the roof, touched within 0.4 s. Void on: the car touching the arena before the musty (before the goal with car_air_until_goal), the ball on the field's floor, another car touching the ball after the musty, or no goal within goal_window s. On the goal: v = (resets >= 3 ? triple_pay : double_pay) x (1 + goal_speed_bonus x clamp((ball speed - goal_speed_zero) / (goal_speed_full - goal_speed_zero), 0, 1)), when resets >= min_resets.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "multi_reset_musty_goal"\n'
+        "weight = 100\n"
+        "min_resets = 2\n"
+        "```"
+    ),
+    "opponent_carry": (
+        "On the roof: the nearest live opponent sits over this car's roof, in its frame, and off the floor. Each step on the roof: v = carry_per_second x step seconds x (1 + speed_bonus x flat speed / 2300 + streak_bonus x min(1, carry seconds / streak_full_seconds)). A carry of at least min_carry_seconds ending: v = -drop_penalty once. With under_weight > 0: v += under_weight x (closeness now - closeness before), closeness = 1 on the roof, else up to 0.8 under an opponent off the floor below under_max_height, falling to 0 at under_reach uu flat distance.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "opponent_carry"\n'
+        "weight = 10\n"
+        "under_weight = 0.5\n"
+        "\n"
+        "[[state_setters]]\n"
+        'name = "opponent_carry"\n'
+        "weight = 1\n"
+        "roof_share = 0.7\n"
+        "```"
+    ),
+    "pass_completed": (
+        "Keeps the episode's last touch (car, seconds since, ball position after it). When the next touch is by a teammate of that car within max_seconds, with |ball - ball after the first touch| >= min_travel: v = 1 for the passer and receiver_share for the receiver on that step. An opponent's touch or the same car touching again replaces the last touch; a touch after the step's goal counts as none. 0 in 1v1.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "pass_completed"\n'
+        "weight = 10\n"
+        "max_seconds = 3\n"
+        "min_travel = 500\n"
+        "receiver_share = 0.25\n"
+        "```"
+    ),
+    "reset_shot": (
+        "On a touch made with a flip the car regained in the air (any regained flip, landing excepted): the ball's change of speed plus its speed, over 8300 uu/s, times 1 + ln(1 + seconds the flip was held). Landing first forfeits it. 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "reset_shot"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "simple_flick": (
+        "In position: car in the air, flip available, the ball's centre between about 90 and max_height uu above the car's centre along the car's up axis and within max_off_center of the roof's centre line. (1) In position: v += position_reward (scaled to the tick skip, as at 8). (2) A flip started within flick_window s of being in position, whose touch comes within flick_window s: v += flick_touch_reward once. (3) Each touch of that flick: v += flick_speed_reward x max(0, |ball vel| - best so far) / 2778 (100 km/h), best starting from the ball's speed just before the flip.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "simple_flick"\n'
+        "weight = 1\n"
+        "flick_touch_reward = 5\n"
+        "flick_speed_reward = 2\n"
+        "```"
+    ),
+    "speed_gain_no_boost": (
+        "v = (|vel| - |vel_prev|) / 2300 on a step where boost did not go down and the car is not demolished; a negative v is multiplied by loss_share. Boost steps give v = 0. With loss_share 1 the sum over any boost-free stretch is the net speed change over 2300, so no slow-down/speed-up cycle can be farmed.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "speed_gain_no_boost"\n'
+        "weight = 20\n"
+        "loss_share = 1.0\n"
+        "```"
+    ),
+    "team_spacing": (
+        "Every step: v = - sum over live teammates t with d = |pos_c - pos_t| < min_spacing of (1 - d / min_spacing). 0 when this car is demolished or alone on its team.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "team_spacing"\n'
+        "weight = 0.3\n"
+        "min_spacing = 1000\n"
+        "```"
+    ),
+    "teammate_bump_penalty": (
+        "v = -1 on a step where this car bumped a teammate (its bump cooldown restarted against a car of its own team); the bumped car gets 0. Else 0.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "teammate_bump_penalty"\n'
+        "weight = 10\n"
+        "```"
+    ),
+    "threatening_flip_reset_package": (
+        "The package of the three: continuous_weight x GeometryGatedContinuousReset + event_weight x ThreateningResetEvent + shot_weight x ThreateningResetShot, each made from the settings below as the source's package makes them. Paid as one reward, with no tick-skip scaling of its every-step part.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "threatening_flip_reset_package"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "threatening_reset_event": (
+        "On the step the car regains its flip in the air, upside down and close to a high ball in the opponents' half: (1 + how far into their half) x (1 to 1.5 for the ball's height), 1.15 to about 3. 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "threatening_reset_event"\n'
+        "weight = 1\n"
+        "```"
+    ),
+    "threatening_reset_shot": (
+        "After a reset in the air with the ball high in the opponents' half: on a touch with that flip within max_ticks_to_use ticks, (1 + 2 x how straight the ball heads at their goal) x its speed and the hit's strength x how far into their half x (0.7 to 1 for using it sooner), about 0.5 to 7.2; wrong_way_penalty when the ball heads well away. Landing first pays wasted_penalty. 0 otherwise.\n"
+        "\n"
+        "```toml\n"
+        "[[rewards]]\n"
+        'name = "threatening_reset_shot"\n'
+        "weight = 1\n"
+        "```"
     ),
     "velocity_player_to_ball": (
         "Every step: v = (car velocity) . (direction to the ball) / 2300, the speed toward the ball as a share of the car's top speed: 1 at full speed straight at the ball, negative when driving away.\n"

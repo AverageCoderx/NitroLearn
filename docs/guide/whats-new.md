@@ -2,6 +2,23 @@
 
 The newest version's changes are at the top of NitroLearn's README.
 
+## What's new in 1.0.8
+- **Lessons (new, off by default):** teach your bot a move from a specialist, a small bot trained for that one
+  move. A share of your bot's games start where the specialist practised; one of your cars plays them and is
+  pulled a little toward what the specialist would do, and the starts move back from the move stage by stage
+  as your bot gets it. The pull is capped so it cannot overwrite your bot's other skills. How much a lesson
+  helps is not measured and results vary from bot to bot: compare your bot with and without it. Your bot
+  must already have the move's reward (such as `mawkzy_flick`) among its own rewards, and should already
+  dribble; the settings check warns when the reward is missing. In the dashboard: a bot's **Lessons** tab.
+  See [Lessons from a specialist](lessons.md).
+- **The Mawkzy flick specialist (new preset):** trains a small bot, one car alone, that practises only the
+  Mawkzy flick (a reverse diagonal flick off a hood dribble), starting from moments recorded part-way into the
+  move. Package it and use it in a lesson, or as a model of a multi-model bot. In the dashboard: + New bot,
+  then Mawkzy flick specialist; or `nitro train configs/presets/mawkzy_specialist.toml`. How many steps it
+  needs to land the flick reliably is not measured yet.
+- **A new practice start, `mawkzy`** (under `[[state_setters]]`): starts games part-way into the flick or from
+  a hood dribble, for any bot of your own.
+
 ## What's new in 1.0.7
 - **Multi-model bots (new, off by default):** make one bot out of several of your bots. A selector learns
   which of them should drive, moment by moment. How well it plays is not measured yet: compare it with your

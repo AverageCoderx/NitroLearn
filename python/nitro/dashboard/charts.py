@@ -40,6 +40,7 @@ FOLDERS = (
     ("speed", "Speed and hardware", 5, "How fast it trains, and where each round's time goes."),
     ("selfplay", "Self-play", 6, "Games against saved past versions of the bot, and its skill rating."),
     ("exploiters", "Exploiters", 6, "Games against copies trained to beat the bot (Exploiters)."),
+    ("opponents", "Other bots", 6, "Games against an RLBot bot and your own bots (Other bots)."),
     ("replays", "Learning from replays", 7, "Copying replays while it trains (Replays in training)."),
     ("other", "Other", 0, "Numbers this list has no folder for, under their names in metrics.csv."),
 )
@@ -674,6 +675,47 @@ _FIXED: dict[str, tuple[str, str, str, str, float, str]] = {
         100,
         "",
     ),
+    "rlbot_games": (
+        "opponents",
+        "Games against the RLBot bot",
+        "Games against the RLBot bot (opponents.bot) that ended in a goal, each round.",
+        "",
+        1,
+        "",
+    ),
+    "rlbot_goal_share": (
+        "opponents",
+        "Goals against the RLBot bot",
+        "Its share of the goals in those games. Over 50% means it beats the RLBot bot.",
+        "%",
+        100,
+        "",
+    ),
+    "rlbot_late_share": (
+        "opponents",
+        "RLBot bot's late answers",
+        "The share of physics ticks the RLBot bot did not answer within opponents.answer_ms: each one held "
+        "its games and their group. Near 0 is good; a high share is what slows the run.",
+        "%",
+        100,
+        "",
+    ),
+    "my_bots_games": (
+        "opponents",
+        "Games against your bots",
+        "Games against your bots (opponents.my_bots) that ended in a goal, each round.",
+        "",
+        1,
+        "",
+    ),
+    "my_bots_goal_share": (
+        "opponents",
+        "Goals against your bots",
+        "Its share of the goals in those games. Over 50% means it beats them.",
+        "%",
+        100,
+        "",
+    ),
     "exploiter_games": (
         "exploiters",
         "Games against its exploiters",
@@ -825,6 +867,7 @@ _SIZES = {
 _SIZE = re.compile(r"^(\d+)v\1_(.+)$")
 # The bot's games against each exploiter it plays (`exploiter_<n>_<part>`, with exploiters.retire_share).
 _EXPLOITER = re.compile(r"^exploiter_(\d+)_(games|share|low)$")
+_MY_BOT = re.compile(r"^my_bots_(\w+?)_(games|goal_share)$")
 _EXPLOITER_PARTS = {
     "games": ("games", "Its latest games against this exploiter (exploiters.window_games at most).", "", 1.0),
     "share": ("goal share", "Its share of the goals in those games.", "%", 100.0),
@@ -945,6 +988,13 @@ def _chart(column: str, labels: set[str], per_minute: float) -> Chart:
         if column.startswith(prefix) and net:
             name = _NETWORK_NAMES.get(net, describe.label(net).lower())
             return Chart(column, "network", f"{words}: {name}", about.format(net=name), "", 1.0, column)
+    bot = _MY_BOT.match(column)
+    if bot is not None:
+        if bot.group(2) == "games":
+            return Chart(column, "opponents", f"Games against {bot.group(1)}", "Games against your bot "
+                         f"{bot.group(1)} that ended in a goal, each round.", "", 1.0, column)  # fmt: skip
+        return Chart(column, "opponents", f"Goals against {bot.group(1)}", "Its share of the goals in "
+                     f"those games. Over 50% means it beats {bot.group(1)}.", "%", 100.0, column)  # fmt: skip
     mine = _EXPLOITER.match(column)
     if mine is not None:
         words, about, unit, scale = _EXPLOITER_PARTS[mine.group(2)]

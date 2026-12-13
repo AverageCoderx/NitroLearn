@@ -607,6 +607,36 @@ impl PyEnvPool {
             .map_err(PyValueError::new_err)
     }
 
+    /// Hands arena `arena`'s Orange cars to the outside bot programs `slots` of `bots` (one for all of
+    /// them, or one per car); the actions chosen for them are then ignored. Call between steps, again
+    /// after every rebuild of the pool.
+    #[allow(clippy::too_many_arguments)]
+    fn attach_outside(
+        &self,
+        arena: usize,
+        bots: &crate::outside::OutsideBots,
+        slots: Vec<usize>,
+        bot_name: String,
+        answer_ms: u64,
+        start_s: u64,
+        ticks_per_packet: u32,
+    ) -> PyResult<()> {
+        let links = slots
+            .into_iter()
+            .map(|slot| bots.link(slot))
+            .collect::<PyResult<Vec<_>>>()?;
+        self.pool
+            .attach_outside(
+                arena,
+                links,
+                bot_name,
+                std::time::Duration::from_millis(answer_ms),
+                std::time::Duration::from_secs(start_s),
+                ticks_per_packet,
+            )
+            .map_err(PyValueError::new_err)
+    }
+
     /// Hands arena `arena`'s cars of team `team` (0 Blue, 1 Orange) to the scripted benchmark opponent
     /// `script` (`nitro_core::scripted`), or back to the policy with None. Call between steps.
     #[pyo3(signature = (arena, team, script=None))]

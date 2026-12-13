@@ -31,7 +31,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from nitro import _core, prebuilt, selector, toolchain
+from nitro import _core, loadout, prebuilt, selector, toolchain
 from nitro.config import NitroConfig
 from nitro.doctor import ADD_RUST
 from nitro.fused_norm import AppliedReLU
@@ -331,62 +331,6 @@ tags = {tags}
 """
 
 
-_LOADOUT = """# The car's look in RLBot matches (item ids as RLBot uses them; 0 = none). Written once by
-# `nitro export` and then left alone; edit freely, it changes nothing about how the bot plays.
-# RLBot reads the [blue_loadout] and [orange_loadout] tables and their [..paint] sub-tables.
-
-[blue_loadout]
-team_color_id = 27
-custom_color_id = 75
-car_id = 23            # Octane
-decal_id = 0
-wheels_id = 1565
-boost_id = 35
-antenna_id = 0
-hat_id = 0
-paint_finish_id = 1681
-custom_finish_id = 1681
-engine_audio_id = 0
-trails_id = 3220
-goal_explosion_id = 3018
-
-[blue_loadout.paint]
-car_paint_id = 12
-decal_paint_id = 0
-wheels_paint_id = 7
-boost_paint_id = 7
-antenna_paint_id = 0
-hat_paint_id = 0
-trails_paint_id = 2
-goal_explosion_paint_id = 0
-
-[orange_loadout]
-team_color_id = 9
-custom_color_id = 75
-car_id = 23            # Octane
-decal_id = 0
-wheels_id = 1565
-boost_id = 35
-antenna_id = 0
-hat_id = 0
-paint_finish_id = 1681
-custom_finish_id = 1681
-engine_audio_id = 0
-trails_id = 3220
-goal_explosion_id = 3018
-
-[orange_loadout.paint]
-car_paint_id = 12
-decal_paint_id = 0
-wheels_paint_id = 14
-boost_paint_id = 14
-antenna_paint_id = 0
-hat_paint_id = 0
-trails_paint_id = 14
-goal_explosion_paint_id = 0
-"""
-
-
 def _readme(
     name: str,
     run: str,
@@ -460,12 +404,18 @@ in online matches against real players: that is cheating, and it breaks Rocket L
 |---|---|
 | `bot.toml` | How RLBot starts the bot; rewritten by every export (`--bot-name` sets the name shown). |
 | `policy.nwt` | The trained policy: the network's weights and the game settings it was trained with. |
-| `loadout.toml` | The car's look (item ids). Cosmetic only. |
+| `loadout.toml` | The car's look (item ids, with their names). Cosmetic only: see Car design below. |
 | `{PROGRAM}` | The bot program. It needs no Python and no graphics card. |
 | `{NOTICES_FILE}` | The licence notices of the bot program and this folder: keep it with them. |
 
 The bot program reads the game, builds the observation exactly as in training, runs the network and sends
 the controls.
+
+## Car design
+`loadout.toml` is the car's look for blue and for orange: body, decal, wheels, boost, antenna, topper, paint
+finishes, engine sound, trail, goal explosion, their paint colours and the car's two colours. In NitroLearn's
+dashboard, **Make RLBot bot** has a **Car design** part to pick them by name; `nitro export --loadout FILE`
+uses a loadout.toml of your own. Exporting again without either keeps this file as it is, hand edits too.
 
 ## Options
 Add `--sample` to `run_command` in `bot.toml` to make the bot pick actions randomly in proportion to its
@@ -677,10 +627,16 @@ def model_from_state(state: dict[str, Any], config: NitroConfig) -> tuple[ActorC
 
 
 def export_run(
-    folder: RunFolder, out: Path, name: str | None, project: Path | None = None, build: bool = True
+    folder: RunFolder,
+    out: Path,
+    name: str | None,
+    project: Path | None = None,
+    build: bool = True,
+    car: dict[str, dict[str, Any]] | None = None,
 ) -> Exported:
     """Exports `folder`'s newest save into `out` (created or refreshed in place), building the bot program
-    too unless `build` is false."""
+    too unless `build` is false. `car` is the car's design (`nitro.loadout`) for loadout.toml; without it an
+    existing loadout.toml is kept, and a new folder gets NitroLearn's own look."""
     state = folder.load_latest()
     if state is None:
         raise ExportError(
@@ -733,9 +689,9 @@ def export_run(
     description = f"Trained with NitroLearn: run {run}, {steps:,} agent steps"
     for file, text in (
         (out / "bot.toml", _bot_toml(name, agent_id, description, config.env.team_size)),
-        (out / "loadout.toml", _LOADOUT),
+        (out / "loadout.toml", loadout.to_toml(loadout.checked(car) if car is not None else loadout.DEFAULT)),
     ):
-        if file.name == "loadout.toml" and file.exists():
+        if file.name == "loadout.toml" and file.exists() and car is None:
             continue  # the car's look may have been changed by hand; keep that version
         file.write_text(text, encoding="utf-8")
         files.append(file)

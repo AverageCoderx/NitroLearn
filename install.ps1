@@ -169,7 +169,7 @@ function Get-FailureHint {
 }
 
 # Said when uv fails for a reason other than the network or the disk (tools\install_steps.py says the same).
-$HelpHint = 'Run the installer again; what was already downloaded is kept. If it stops the same way, ask in NitroLearn''s Discord (https://discord.gg/bYP3kYtryg) with install-log.txt from NitroLearn''s folder (the setup wizard''s log) or the text of this window.'
+$HelpHint = 'Run the installer again; what was already downloaded is kept. If it stops the same way, ask in NitroLearn''s Discord (https://discord.gg/MNGn6vKPMC) with install-log.txt from NitroLearn''s folder (the setup wizard''s log) or the text of this window.'
 
 function ConvertTo-Plain([string]$Line) {
     # uv draws its error trees with letters the classic console shows as '?': plain ones instead.

@@ -45,3 +45,12 @@ table.skills th { padding: 6px 10px 5px 0; border-bottom: 3px solid var(--text);
 table.skills td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
 table.skills td.num { font-size: 15px; white-space: nowrap; }
 table.skills td.num.muted { font-weight: 400; font-size: 13.5px; }
+
+/* The car design editor of Make RLBot bot: an item's search box beside its paint, and the colour swatches. */
+.car-pick { display: flex; gap: 8px; min-width: 0; }
+.car-pick input { flex: 1 1 auto; min-width: 0; }
+.car-pick .car-paint { flex: 0 0 150px; }
+.car-swatches { display: grid; gap: 3px; max-width: 100%; overflow-x: auto; }
+.car-swatch { width: 22px; height: 22px; padding: 0; border: 0; }
+.car-swatch:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+.car-swatch[aria-pressed="true"] { outline: 3px solid var(--strong); outline-offset: 1px; }

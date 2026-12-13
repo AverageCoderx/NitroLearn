@@ -135,7 +135,7 @@ def test_the_setup_is_per_user_named_for_the_website_and_versioned_from_cargo_to
     assert setup["AppVersion"] == "{#AppVersion}" and "#ifndef AppVersion\n  #error" in _iss()
     assert setup["WizardStyle"] == "modern" and setup["DisableWelcomePage"] == "no"
     assert setup["CreateUninstallRegKey"] == "yes", "the Apps-list entry; one line to switch it off"
-    assert setup["AppPublisher"] == "Raze" and setup["AppSupportURL"] == "https://discord.gg/bYP3kYtryg"
+    assert setup["AppPublisher"] == "Raze" and setup["AppSupportURL"] == "https://discord.gg/MNGn6vKPMC"
     assert ";SignTool=" in _iss() and "SignTool=" not in "".join(_section("Setup")), "signing: ready, off"
     workflow = (PROJECT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "choco install innosetup" in workflow and ".VersionInfo.ProductVersion" in workflow

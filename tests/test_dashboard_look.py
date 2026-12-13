@@ -224,13 +224,13 @@ def test_the_band_the_plates_and_the_theme_switch_in_the_page(tmp_path: Path) ->
                 *("Garage", "Resources", "Check this PC", "App settings", "Help"),
             ]
             assert tab.get_attribute("#band .nav [data-go=home]", "aria-current") == "page"
-            # Help and ideas: support, bug reports and ideas on the Vanta Discord server, said plainly.
+            # Help and ideas: support, bug reports and ideas on the NitroLearn Discord server, said plainly.
             tab.click("#band .nav [data-go=help]")
-            tab.wait_for_selector("text=Join the Vanta Discord server")
+            tab.wait_for_selector("text=Join the NitroLearn Discord server")
             helps = tab.text_content("#main")
-            reasons = ("Vanta Discord server", "Get help", "Report a bug", "Suggest an idea")
+            reasons = ("NitroLearn Discord server", "Get help", "Report a bug", "Suggest an idea")
             assert all(w in helps for w in reasons)
-            assert "https://discord.gg/bYP3kYtryg" in helps
+            assert "https://discord.gg/MNGn6vKPMC" in helps
             tab.click("#band .nav [data-go=home]")
             tab.wait_for_selector(".botcard[data-bot=shown]")
             assert "Never use a bot online against real players" in tab.text_content("#foot")

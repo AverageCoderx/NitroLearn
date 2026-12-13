@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nitro import pack
+from nitro import loadout, pack
 from nitro.config.loader import ConfigError, load_toml
 from nitro.config.schema import NitroConfig
 from nitro.dashboard import bots, charts, edits, livery, resources
@@ -173,6 +173,26 @@ class Tools:
             "tasks": _tasks(),
             "comparisons": self._comparisons(),
         }
+
+    @_safe
+    def loadout_choices(self, name: str) -> dict[str, Any]:
+        """What the car design editor of Make RLBot bot offers (`loadout.choices`: each item slot's items by
+        name, the paint colours, the colour swatches, the presets) and the bot's design now: the one last
+        chosen here, else its RLBot bot folder's loadout.toml, else NitroLearn's own look (`source` says
+        which)."""
+        folder = self._folder(name)
+        design, source = loadout.DEFAULT, "default"
+        for path, where in (
+            (folder.root / loadout.FILE, "chosen"),
+            (self._project / "bots" / name / loadout.FILE, "bot folder"),
+        ):
+            if path.is_file():
+                try:
+                    design, source = loadout.read(path), where
+                    break
+                except loadout.LoadoutError:
+                    continue  # a broken file: the next one, or the default
+        return {**loadout.choices(), "design": design, "source": source, "notes": loadout.notes(design)}
 
     # ---------- starting a tool, and how it goes ----------
     @_safe
@@ -423,9 +443,19 @@ class Tools:
         args = ["export", name, "--runs", str(self._runs)]
         if shown and shown != name:
             args += ["--bot-name", shown]
+        files: dict[Path, str] = {}
+        car = options.get("car")
+        if car is not None:  # a design picked in the editor: kept in the bot's folder, given to the export
+            try:
+                design = loadout.checked(car)
+            except loadout.LoadoutError as err:
+                raise ValueError(f"the car design: {err}") from None
+            path = folder.root / loadout.FILE
+            files[path] = loadout.to_toml(design)
+            args += ["--loadout", str(path)]
         making = self._jobs.get(name, "export")
         blocked = "Its RLBot bot is being made now" if making is not None and not making.done else ""
-        return _Plan(args, blocked, extra={"folder": str(self._project / "bots" / name)})
+        return _Plan(args, blocked, files, extra={"folder": str(self._project / "bots" / name)})
 
     def _plan_pack(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro pack`: the bot in one file in the packs folder, for another computer."""

@@ -13,6 +13,7 @@ press **Help** in its top band.
 - [Rewards](rewards.md): what a reward is, how to see what each one pays, and how to spot farming.
 - [Learning from replays](replays.md): copy how players play before training, or while training.
 - [Exploiters](exploiters.md): bots trained only to beat yours, so yours fixes its weak spots.
+- [Training against other bots](other-bots.md): an RLBot bot, or your own other bots, in some games.
 - [Ball prediction](ball-prediction.md): letting a bot see where the ball will be.
 - [Multi-model bots](multi-model.md): several of your bots in one, a selector picking which drives.
 - [Lessons from a specialist](lessons.md): a small bot trained for one move teaches it to your bot.
@@ -34,7 +35,7 @@ press **Help** in its top band.
 - [All commands](commands.md): for people who like typing.
 - [What was new in earlier versions](whats-new.md).
 
-Getting help: NitroLearn is supported in the Vanta Discord server, <https://discord.gg/bYP3kYtryg>. The
+Getting help: NitroLearn is supported in the NitroLearn Discord server, <https://discord.gg/MNGn6vKPMC>. The
 dashboard's **Help** page has a **Copy a report for Discord** button that puts NitroLearn's version, what
 **Check this PC** found, the bot's settings and the end of its console on the clipboard, with your user name
 and folder names taken out, ready to paste into your message.

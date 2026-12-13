@@ -149,15 +149,21 @@ def test_the_policy_term_is_todays_filtered_step_on_the_same_rows() -> None:
 def test_through_an_update_the_policy_moves_as_with_todays_filter() -> None:
     """`learn` with minibatches 1: the policy network (its own, no entropy bonus) ends where today's filter
     takes it, though the value network learned on fewer samples (at a policy rate of 1.5e-4, where the two
-    agree to 1e-9)."""
+    agree to float32 rounding)."""
     plain = learner_with(SEPARATE, entropy=0.0, policy_lr=1.5e-4)
     new = learner_with(SEPARATE, entropy=0.0, advantage_keep_rest=0.2, policy_lr=1.5e-4)
+    start = [p.detach().clone() for p in plain.groups["policy"]]
     rollout = rollout_of(plain.model, 4)
     plain.learn(rollout)
     stats = new.learn(rollout)
     assert stats.signals["advantage_rows"] == 0.6
-    for p, q in zip(plain.groups["policy"], new.groups["policy"], strict=True):
-        torch.testing.assert_close(p, q, rtol=0, atol=1e-9)
+    # The same update, summed in another order: the two agree to a few float32 roundings of the weights'
+    # size, or to a thousandth of how far the update moved them (a bias that starts at 0). A fixed 1e-9
+    # failed on another PyTorch by 3.7e-9 on weights near 0.1.
+    eps = torch.finfo(torch.float32).eps
+    for p, q, s in zip(plain.groups["policy"], new.groups["policy"], start, strict=True):
+        moved, apart = float((p - s).abs().max()), float((p - q).abs().max())
+        assert moved > 0 and apart <= max(8 * eps * float(p.abs().max()), 1e-3 * moved), (moved, apart)
     assert not all(torch.equal(p, q) for p, q in zip(plain.groups["value"], new.groups["value"], strict=True))
 
 

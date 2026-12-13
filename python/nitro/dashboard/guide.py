@@ -1270,6 +1270,62 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: not measured."
     ),
+    "opponents.games": (
+        "What it does: lets an RLBot v5 bot drive the Orange cars in this many games. Any bot RLBot v5 can run works: Nexto, Element, a friend's bot, or a bot you exported from NitroLearn. NitroLearn starts the bot's own program as RLBot would and sends it the game. Your bot learns only from its own cars in those games; the other bot's cars are left out of learning and of the statistics, and each goal there is counted as a game won or lost against it (the rlbot_games and rlbot_goal_share columns).\n\n"
+        "When to change it: to practise against a bot that plays differently from your own bot and its past versions.\n\n"
+        "How to use it: keep it to a few games out of hundreds (4 to 10 of 1,024). Each game runs its own copy of the bot's program, or one per car when the bot is not a hivemind (as RLBot starts it). It works together with self-play: its games sit beside the past versions' games. It needs env.opponents = true.\n\n"
+        "Watch out for: the games against it run at the bot's pace, and its group waits for them, so many of them slow the whole run (the rlbot_late_share column and the report say how the bot keeps up). A port that only this PC can reach is open while the bot trains, and closes with it; the bot's programs are ended with the run. Starting a bot runs its program on this PC: use bots you trust, as you would in RLBot. Some bots, like Nexto, are for private use only: training against them is fine, sharing them is not.\n\n"
+        "Measured on one desktop PC: 10 of 1,024 games against Element trained at 85% of the speed without it (95% with ticks_per_packet = 8), with no late answers. A short test run against an exported NitroLearn bot played every decision on time."
+    ),
+    "opponents.bot": (
+        "What it does: names the RLBot bot: its RLBot v5 bot.toml file, or the folder holding it. NitroLearn reads the bot's name, the command that starts it and its folder from that file, and starts the program the way RLBot would.\n\n"
+        "When to change it: whenever you want to train against a different RLBot bot.\n\n"
+        "How to use it: point it at the bot's folder (for example your RLBot bot pack's Element folder, or a bot you exported with nitro export). Relative paths are read from where the settings file is. The bot's run_command is used on Windows (run_command_linux elsewhere). RLBot v4 bots (bot.cfg) are not supported.\n\n"
+        "Watch out for: check the bot's command before using it: a NitroLearn bot whose command records matches (--record, --log) is refused, so copies do not write simulated games next to real match recordings. A bot that loads a big network takes longer to start; see opponents.start_seconds.\n\n"
+        "Measured: not measured."
+    ),
+    "opponents.answer_ms": (
+        "What it does: every physics tick, the RLBot bot is sent the game and NitroLearn waits up to this many milliseconds for its controls. If none arrive in time, its cars keep their last controls, as a slow bot's car does in the real game, and the tick counts as late.\n\n"
+        "When to change it: raise it if the report shows many late answers from a slow bot (a big Python network). Lower it if you would rather the games keep moving.\n\n"
+        "How to use it: the default is 50 ms. A bot that has not answered gets no new packet until it does, so one slow answer cannot leave every later tick waiting.\n\n"
+        "Watch out for: the games against it run at its pace, and a longer wait makes them slower. A bot that disconnects is marked gone, its cars stand still, the run log says so, and training carries on.\n\n"
+        "Measured: none of a NitroLearn bot's answers were late at 50 ms in the tests."
+    ),
+    "opponents.ticks_per_packet": (
+        "What it does: shows the RLBot bot the game every this many physics ticks instead of every tick. In between, its cars hold their last controls. RLBot itself shows a bot every tick, 120 times a second.\n\n"
+        "When to change it: when the games against the bot are too slow. Each packet means waiting for the bot to answer, so 8 (once per decision at tick skip 8) makes those games several times faster.\n\n"
+        "How to use it: the default is 1, as in RLBot. Use the bot's own tick skip: 8 for most learning bots made with RLGym or GigaLearn, such as Element or Nexto, which decide every 8 ticks anyway.\n\n"
+        "Watch out for: the bot must count time from the packet's frame number or game time, as RLGym bots do. A bot that steers tick by tick plays worse when it sees the game less often. A learning bot shown the game once per decision may also react a few ticks sooner than in a real match.\n\n"
+        "Measured on one desktop PC: 10 of 1,024 games against Element: 85% of the speed without it with a packet every tick, 95% with one every 8 ticks."
+    ),
+    "opponents.one_thread": (
+        "What it does: starts each copy of the RLBot bot with its maths libraries (the ones PyTorch and NumPy use) told to use one thread each: OMP_NUM_THREADS, MKL_NUM_THREADS and OPENBLAS_NUM_THREADS are 1, unless your PC already sets them.\n\n"
+        "When to change it: for Python bots that run a network, when several copies play at once. Without it every copy starts a thread for each processor core, and many copies fight NitroLearn for the processor.\n\n"
+        "How to use it: true or false. It changes nothing for a compiled bot, such as an exported NitroLearn bot.\n\n"
+        "Watch out for: a single copy of a very big network may think a little slower on one thread.\n\n"
+        "Measured: no difference with Element (a compiled program) on one desktop PC; on a 4-core machine with 8 copies of a PyTorch bot it was 10 times faster."
+    ),
+    "opponents.start_seconds": (
+        "What it does: how long NitroLearn waits for the RLBot bot's programs to start and connect before training begins. If they have not all connected in time, the start stops with a message asking whether opponents.bot is a working RLBot v5 bot, and every copy is ended.\n\n"
+        "When to change it: raise it for a bot that is slow to start, such as a Python bot that loads a big network, or when many copies start at once on a busy PC.\n\n"
+        "How to use it: the default is 120 seconds. The connections are kept through every save, so the games rebuilt at each save keep the same bot programs.\n\n"
+        "Watch out for: if the message says the programs had already exited, the problem is the bot's command, not the time.\n\n"
+        "Measured: not measured."
+    ),
+    "opponents.my_bots": (
+        "What it does: plays your bot against your own other NitroLearn bots: each one named here drives the Orange cars in an equal part of my_bots_share of the games, from its newest save when this bot starts ('name') or from one save ('name@steps'). They never learn. Each goal there is counted as a game against that bot (the my_bots_<name>_games and _goal_share columns), never rated. Nothing runs outside NitroLearn: they play inside the same games, on the same card.\n\n"
+        "When to change it: to practise against bots that play differently: an older bot, a bot trained with other rewards, a mechanic-focused bot.\n\n"
+        'How to use it: names of bots in your runs folder, such as ["racer", "flicker@500000000"]. Their networks may be of another size, but each must read the same observation as this bot: the same game size, observation, ball prediction and tick skip; the start says which setting differs otherwise. It works together with self-play and an RLBot bot; not with exploiters yet.\n\n'
+        "Watch out for: with 'name' the newest save is taken at every start, so a bot that keeps training gets stronger between your bot's starts; use name@steps to keep one save. Deleting or renaming that bot stops this bot's next start until you change this list.\n\n"
+        "Measured: not measured: whether practising against your own bots makes a stronger bot depends on the bots."
+    ),
+    "opponents.my_bots_share": (
+        "What it does: the share of the games against your bots in my_bots, split evenly between them.\n\n"
+        "When to change it: raise it to play them more often, lower it to keep most games against itself and its past versions.\n\n"
+        "How to use it: the default is 0.1 (one game in ten). Each bot needs at least env.groups games, so every bot plays in every group of games; the settings check says when the share is too small for the number of games.\n\n"
+        "Watch out for: together with self-play's past_share and the RLBot bot's games, some games must be left for the bot against itself.\n\n"
+        "Measured: not measured."
+    ),
     "exploiters.enabled": (
         'What it does: now and then the bot pauses, and a copy of it (an exploiter) trains to beat it: every game against the bot as it was at the pause, frozen, and only the copy learns. The copy keeps the bot\'s rewards (with reward = "same"), learning rates (unless policy_lr or value_lr are set) and every other setting; only its opponent and random seed differ. Its phase ends once it clearly beats the bot (target_share) or at max_steps, where one short of min_share is discarded. Then the bot carries on from its save with a share of its games against its newest exploiters, to stop what beat it. The idea is the "main exploiters" of DeepMind\'s AlphaStar.\n'
         "\n"
@@ -3718,6 +3774,82 @@ NERD: dict[str, str] = {
         "```toml\n"
         "[selfplay]\n"
         "flat_rating_steps = 1_000_000_000\n"
+        "```"
+    ),
+    "opponents.games": (
+        "NitroLearn stands in for RLBot's server for the bot's programs: a listener on 127.0.0.1 with a port the system picks, each program started from the bot's folder with RLBOT_SERVER_IP, RLBOT_SERVER_PORT and its own RLBOT_AGENT_ID, then sent the field, the match and, before every physics tick of its game, RLBot's game packet built from the arena (and, when it asks, a 6-second ball prediction from a ball-only arena). Its games are a block of arenas just before self-play's past versions (and your bots' games); arena i sits in group i % env.groups, so the block spreads over the worker threads. Its cars' rows are left out of the learning step and its cars out of take_stats.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 4\n"
+        'bot = "bots/element"\n'
+        "```"
+    ),
+    "opponents.bot": (
+        "The bot.toml's [settings] name, run_command (run_command_linux off Windows), root_dir and hivemind are read; a program sitting in the bot's folder is started by its full path, in its own process group, and ended with its whole process tree at the end of the run.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 4\n"
+        'bot = "D:/RLBotPack/Element"\n'
+        "```"
+    ),
+    "opponents.answer_ms": (
+        "Each tick waits up to answer_ms for every program's answer to its newest packet; a program still owing an answer gets no new packet. Late ticks are counted per program (the report's status line) and as rlbot_late_share per iteration.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 4\n"
+        'bot = "bots/element"\n'
+        "answer_ms = 100\n"
+        "```"
+    ),
+    "opponents.ticks_per_packet": (
+        "A packet (and ball prediction) is sent when the link's tick count is a multiple of ticks_per_packet; between packets the bot's cars keep their controls. The tick count is the connection's, so the games rebuilt at a save carry on from the same frame number.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 4\n"
+        'bot = "bots/element"\n'
+        "ticks_per_packet = 8\n"
+        "```"
+    ),
+    "opponents.one_thread": (
+        "OMP_NUM_THREADS, MKL_NUM_THREADS and OPENBLAS_NUM_THREADS are set to 1 in each program's environment unless they are set already.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 8\n"
+        'bot = "bots/my-python-bot"\n'
+        "one_thread = true\n"
+        "```"
+    ),
+    "opponents.start_seconds": (
+        "All copies are started at once, then the listener waits until every agent id has connected and said who it is; a missing one names itself in the error, with how many programs had exited.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        "games = 4\n"
+        'bot = "bots/big-python-bot"\n'
+        "start_seconds = 300\n"
+        "```"
+    ),
+    "opponents.my_bots": (
+        "Each bot's save is found as start_from finds one (newest, or the save at name@steps), its policy (and shared trunk) built from its own settings with this bot's observation size and loaded once; it drives the Orange cars of its arenas inside the same inference pass as the past versions, and those rows are never learned from. Refused: another game size, observation, obs_team_size, ball prediction or tick skip, another action table, or a multi-model bot.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        'my_bots = ["racer", "flicker@500_000_000"]\n'
+        "my_bots_share = 0.2\n"
+        "```"
+    ),
+    "opponents.my_bots_share": (
+        "round(env.num_arenas x my_bots_share) arenas, just before self-play's past versions, split into one contiguous block per bot; each block must hold at least env.groups arenas so every bot plays in every group.\n"
+        "\n"
+        "```toml\n"
+        "[opponents]\n"
+        'my_bots = ["racer"]\n'
+        "my_bots_share = 0.15\n"
         "```"
     ),
     "exploiters.enabled": (

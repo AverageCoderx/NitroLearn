@@ -18,6 +18,7 @@ use crate::config::PoolConfig;
 use crate::env::{AgentRows, Env, EnvRules, EnvStats, PlayStats};
 use crate::meshes;
 use crate::obs::ObsLayout;
+use crate::outside::SharedLink;
 use crate::snapshot::GameSnapshot;
 
 /// A view of memory owned elsewhere (a Python tensor or [`OwnedBuffers`]).
@@ -675,6 +676,33 @@ impl EnvPool {
         env.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_counted(counted)
+    }
+
+    /// Hands arena `arena`'s Orange cars to an outside bot over `links` (one program, or one per car).
+    /// Call between steps; the connections outlive the pool, so the arena of a rebuilt pool is attached to
+    /// the same links again.
+    pub fn attach_outside(
+        &self,
+        arena: usize,
+        links: Vec<SharedLink>,
+        bot_name: String,
+        answer_timeout: Duration,
+        start_timeout: Duration,
+        ticks_per_packet: u32,
+    ) -> Result<(), String> {
+        let groups = &self.shared.groups;
+        let env = groups[arena % groups.len()]
+            .get(arena / groups.len())
+            .ok_or_else(|| format!("there is no arena {arena}"))?;
+        env.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attach_outside(
+                links,
+                bot_name,
+                answer_timeout,
+                start_timeout,
+                ticks_per_packet,
+            )
     }
 
     /// Hands arena `arena`'s cars of `team` to a scripted benchmark opponent, or back to the policy

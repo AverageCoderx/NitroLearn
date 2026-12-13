@@ -236,7 +236,8 @@ const TOOL_FORMS = {
       return `<p>Turns <b>${esc(b.name)}</b>'s newest save${b.newest_save != null ? ` (${whole(b.newest_save)} steps)` : ""} into a folder RLBot can play in a real match: the trained policy, the bot program that plays it and a short README. It takes a few seconds.</p>
         ${made ? `<p>Its RLBot bot is already made${made.steps != null ? `, from the save at ${whole(made.steps)} steps` : ""}. Making it again puts the newest save in; the car's look (<span class="mono">loadout.toml</span>) is kept.</p><div class="row"><span class="mono path">${esc(made.folder)}</span><button type="button" class="btn small" data-act="tool-folder">Open folder</button><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(made.folder)}">Copy folder path</button></div>` : ""}`;
     },
-    fields: b => optRow("Name RLBot shows", optText("bot_name", b.name, "Name RLBot shows"), "Up to 40 characters. Left as the bot's own name unless you change it."),
+    load: b => call("loadout_choices", b.name),
+    fields: b => optRow("Name RLBot shows", optText("bot_name", b.name, "Name RLBot shows"), "Up to 40 characters. Left as the bot's own name unless you change it.") + carHTML(),
     result: (r, st) => {
       if (!r || !r.written) return noResultHTML();
       return `<h3 class="verdict">${r.program ? "The RLBot bot is ready." : "The folder is written, but the bot program is missing."}</h3>
@@ -269,12 +270,14 @@ function toolModal(id) {
   const b = S.data, form = TOOL_FORMS[id], key = toolKey(b.name, id);
   S.tool = { id, bot: b.name, options: form.defaults(b), view: "form", command: "", blocked: "", error: "", seq: 0 };
   S.toolChoices = null;
+  S.toolLoaded = null;
   modal(`<h2 class="display">${esc(form.title(b))}</h2><div id="tool-body"></div><div class="foot" id="tool-foot"></div>`);
   $(".modal").classList.add("wide");
   drawTool();
   (async () => {
-    const [state, choices] = await Promise.all([call("tool_state", b.name, id), form.needs ? call("tool_choices", b.name) : null]);
+    const [state, choices, loaded] = await Promise.all([call("tool_state", b.name, id), form.needs ? call("tool_choices", b.name) : null, form.load ? form.load(b) : null]);
     if (!toolOpen(b.name, id)) return;
+    if (loaded) S.toolLoaded = loaded;
     if (choices && !choices.error) {
       S.toolChoices = choices;
       if (id === "ab" && !S.tool.options.b) S.tool.options.b = (choices.files.find(f => !f.broken && f.id !== S.tool.options.a) || {}).id || "";
@@ -410,3 +413,89 @@ ACTIONS["tool-folder"] = async () => {
   const out = await call("open_folder", S.tool.bot, S.tool.id === "pack" ? "packs" : "export");
   if (out.error) toast(out.error, true);
 };
+
+// ---------- the car design editor (Make RLBot bot) ----------
+// S.toolLoaded: what Python offers (`loadout_choices`): each item slot's items as [id, name], the paint colours,
+// the colour swatches as RGB, the presets and the bot's design now. A change makes S.tool.options.car, which the
+// export then writes; untouched, the bot folder's own loadout.toml is kept.
+function carDesign() { return S.tool.options.car || (S.toolLoaded && S.toolLoaded.design); }
+function carSlot(key) { return ((S.toolLoaded || {}).slots || []).find(s => s.key === key); }
+function carName(slot, id) {
+  const hit = slot.items.find(([i]) => i === id);
+  return hit ? hit[1] : `item ${id}`;
+}
+// The decals made for the body (named "Body: Decal") and those for any body (no body in their name).
+function carItems(slot, design) {
+  if (slot.key !== "decal_id") return slot.items;
+  const body = carName(carSlot("car_id"), design.car_id);
+  return slot.items.filter(([id, name]) => id === 0 || !name.includes(": ") || name.startsWith(body + ": "));
+}
+function carRGB(rgb) { return rgb ? `rgb(${rgb.join(",")})` : "transparent"; }
+// In the game's own layout: rows of 10 main colours, rows of 15 accent colours.
+function carSwatches(key, palette, now) {
+  const columns = key === "team_color_id" ? 10 : 15;
+  return `<div class="car-swatches" style="grid-template-columns: repeat(${columns}, 22px);" role="group" aria-label="${key === "team_color_id" ? "Main colour" : "Accent colour"}">${palette.map((rgb, i) => `<button type="button" class="car-swatch" data-car-colour="${key}" data-v="${i}" aria-pressed="${i === now}" title="Colour ${i}" aria-label="Colour ${i}" style="background:${carRGB(rgb)};"></button>`).join("")}</div>`;
+}
+function carHTML() {
+  const L = S.toolLoaded;
+  if (!L) return optRow("Car design", '<p class="muted">Loading the car items…</p>');
+  if (L.error) return optRow("Car design", `<p class="muted">${esc(L.error)}</p>`);
+  const t = S.tool, team = t.carTeam || "blue", all = carDesign(), d = all[team];
+  const source = t.options.car ? "changed here, not made yet" : { chosen: "the design last picked here", "bot folder": "its RLBot bot folder's loadout.toml", default: "NitroLearn's own look" }[L.source];
+  const presets = [["", "Start from a ready-made look…"], ...L.presets.map((p, i) => [String(i), p.name])];
+  const seg = `<div class="seg" data-seg="car-team">${[["blue", "Blue car"], ["orange", "Orange car"]].map(([v, n]) => `<button type="button" data-v="${v}" aria-pressed="${v === team}">${n}</button>`).join("")}</div>`;
+  let html = optRow("Car design", `<div class="row">${seg}<button type="button" class="btn small" data-act="car-copy">Copy to the ${team === "blue" ? "orange" : "blue"} car</button></div>
+    <select class="field" data-car-preset="1" aria-label="Ready-made looks">${presets.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join("")}</select>
+    ${t.carError ? `<div class="banner warn" role="status">${esc(t.carError)}</div>` : ""}`,
+    `How the car looks in RLBot matches, as blue and as orange. It changes nothing about how the bot plays. Now: ${esc(source)}. Type in a box to search an item by name; leave a box empty for none.`);
+  html += optRow("Main colour", carSwatches("team_color_id", L.colours[team], d.team_color_id));
+  html += optRow("Accent colour", carSwatches("custom_color_id", L.colours.secondary, d.custom_color_id));
+  for (const slot of L.slots) {
+    const id = d[slot.key], name = id ? carName(slot, id) : "";
+    const list = carItems(slot, all[team]);
+    const paint = slot.paint ? `<select class="field car-paint" data-car-paint="${slot.paint}" aria-label="${esc(slot.label)} paint">${L.paints.map(([i, n]) => `<option value="${i}" ${i === d.paint[slot.paint] ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>` : "";
+    html += optRow(slot.label, `<div class="car-pick"><input class="field" type="text" autocomplete="off" list="car-dl-${slot.key}" data-car-item="${slot.key}" value="${esc(name)}" placeholder="None" aria-label="${esc(slot.label)}">${paint}</div>
+      <datalist id="car-dl-${slot.key}">${list.filter(([i]) => i).map(([, n]) => `<option value="${esc(n)}"></option>`).join("")}</datalist>`);
+  }
+  return html;
+}
+function setCar(change) {
+  const car = JSON.parse(JSON.stringify(carDesign()));
+  change(car);
+  S.tool.options.car = car;
+  S.tool.carError = "";
+  drawTool();
+  askCommand();
+}
+SEGS["car-team"] = value => { S.tool.carTeam = value; drawTool(); };
+ACTIONS["car-copy"] = async () => {
+  const from = S.tool.carTeam || "blue", to = from === "blue" ? "orange" : "blue";
+  // Everything but the main colour, which comes from each team's own swatches.
+  setCar(car => { car[to] = { ...JSON.parse(JSON.stringify(car[from])), team_color_id: car[to].team_color_id }; });
+};
+on("click", t => {
+  if (!t.dataset.carColour || !S.tool) return SKIP;
+  const team = S.tool.carTeam || "blue";
+  setCar(car => { car[team][t.dataset.carColour] = Number(t.dataset.v); });
+});
+on("change", el => {
+  if (!S.tool || !(el.dataset.carItem || el.dataset.carPaint || el.dataset.carPreset)) return SKIP;
+  const team = S.tool.carTeam || "blue";
+  if (el.dataset.carPreset) {
+    const preset = S.toolLoaded.presets[Number(el.value)];
+    if (preset) setCar(car => { Object.assign(car, JSON.parse(JSON.stringify(preset.loadout))); });
+    return;
+  }
+  if (el.dataset.carPaint) return setCar(car => { car[team].paint[el.dataset.carPaint] = Number(el.value); });
+  const slot = carSlot(el.dataset.carItem), name = el.value.trim();
+  const hit = name ? carItems(slot, carDesign()[team]).find(([i, n]) => i && n.toLowerCase() === name.toLowerCase()) : [0];
+  if (!hit) {
+    S.tool.carError = `There is no ${slot.label.toLowerCase()} called "${name}"${slot.key === "decal_id" ? " for this car body" : ""}: pick one from the list as you type.`;
+    return drawTool();
+  }
+  setCar(car => {
+    car[team][slot.key] = hit[0];
+    // A decal made for another body would not show: a new body drops it.
+    if (slot.key === "car_id" && car[team].decal_id && !carItems(carSlot("decal_id"), car[team]).some(([i]) => i === car[team].decal_id)) car[team].decal_id = 0;
+  });
+});

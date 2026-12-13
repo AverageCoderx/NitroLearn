@@ -242,10 +242,10 @@ def test_every_library_reward_loads_alone_and_every_reward_set_loads() -> None:
     assert sum(p["default"] is None for p in settings) <= 1, "the dashboard shows nearly every default"
     moves = sorted(name for name in library if catalog[name]["trick_move"])
     assert moves == [
-        *("air_dribble", "ball_to_roof_shaping", "breezi_flick", "flip_reset", "goal_in_mouth"),
-        *("mawkzy_flick", "musty_flick", "musty_pose_shaping", "raze_flick", "raze_flick_setup"),
-        *("reset_musty", "reset_musty_pose_shaping", "speed_flip", "tornado_shaping", "wall_dash"),
-        *("wavedash", "wizard_flick"),
+        *("air_dribble", "ball_to_roof_shaping", "breezi_flick", "flip_reset"),
+        *("goal_in_mouth", "mawkzy_flick", "multi_reset_musty_goal", "musty_flick", "musty_pose_shaping"),
+        *("opponent_carry", "raze_flick", "raze_flick_setup", "reset_musty", "reset_musty_pose_shaping"),
+        *("simple_flick", "speed_flip", "tornado_shaping", "wall_dash", "wavedash", "wizard_flick"),
     ], "the trick-move rewards are their own group (a `group: moves` line in their file's header)"
     sets = sorted((ROOT / "configs" / "reward-sets").glob("*.toml"))
     assert len(sets) >= 8

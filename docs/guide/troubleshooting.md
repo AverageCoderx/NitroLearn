@@ -1,8 +1,8 @@
 # Troubleshooting
 
 Find what you see, then follow what it says. If nothing here fits, press **Check this PC** in the dashboard's
-top band first (it checks everything and names the fix), then ask in the Vanta Discord server
-(<https://discord.gg/bYP3kYtryg>) and paste a report: the **Help** page's **Copy a report for Discord**
+top band first (it checks everything and names the fix), then ask in the NitroLearn Discord server
+(<https://discord.gg/MNGn6vKPMC>) and paste a report: the **Help** page's **Copy a report for Discord**
 button puts NitroLearn's version, what Check this PC found, the bot's settings and the end of its console on
 the clipboard, with your user name and folder names taken out.
 

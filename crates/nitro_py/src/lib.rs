@@ -1,6 +1,7 @@
 //! `nitro._core`: the Python face of the Rust core. Keep this layer thin — logic lives in `nitro_core`.
 
 mod env_pool;
+mod outside;
 mod policy;
 
 use std::path::PathBuf;
@@ -654,5 +655,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(observation_layout_of, m)?)?;
     m.add_function(wrap_pyfunction!(ball_prediction_decisions, m)?)?;
     policy::register(m)?;
+    outside::register(m)?;
     env_pool::register(m)
 }

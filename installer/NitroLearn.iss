@@ -19,7 +19,7 @@ AppVersion={#AppVersion}
 AppVerName=NitroLearn {#AppVersion}
 AppPublisher=Raze
 AppPublisherURL=https://nitrolearn.net
-AppSupportURL=https://discord.gg/bYP3kYtryg
+AppSupportURL=https://discord.gg/MNGn6vKPMC
 AppUpdatesURL=https://github.com/AverageCoderx/NitroLearn/releases
 ; One folder per user, no administrator rights; nothing outside it but the chosen shortcuts.
 DefaultDirName={localappdata}\Programs\NitroLearn

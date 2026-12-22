@@ -8,12 +8,13 @@
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const narrow = matchMedia($('#art source').media);
   const scene = { position: 0, x: 0, y: 0 };
-  let index, queued, height, features, install;
+  let index, queued, height, features, install, requirements, navInset;
   const art = $('#art'),
     profile = $('#profile');
   let profileTop, profileHeight;
 
   // The feature shortcut should land on the actual list.
+  if (location.hash === '#catalog') $('.feats').open = true;
   $('#training .actions a').addEventListener('click', () => {
     $('.feats').open = true;
   });
@@ -43,15 +44,100 @@
   }
   $('.control button').onclick = () => go(-1);
   $('.control button:last-child').onclick = () => go(1);
-  const choices = document.querySelectorAll('.choices button');
-  choices.forEach(
-    (option) =>
-      (option.onclick = () =>
-        choices.forEach((button) => {
-          button.setAttribute('aria-expanded', option === button);
-          document.getElementById(button.getAttribute('aria-controls')).hidden = option !== button;
-        }))
-  );
+  const choices = document.querySelectorAll('.choices button[aria-controls]');
+  const panel = (button) => document.getElementById(button.getAttribute('aria-controls'));
+  for (const option of choices) {
+    option.onclick = () => {
+      for (const button of choices) {
+        button.setAttribute('aria-expanded', option === button);
+        panel(button).hidden = option !== button;
+      }
+    };
+  }
+
+  // Keep the whole dashboard available even where the inline view uses two crops.
+  const preview = $('dialog');
+  const zoom = $('#zoom');
+  const viewport = $('.preview-body');
+  const screenshot = viewport.querySelector('img');
+  function setZoom(on) {
+    zoom.textContent = on ? 'Fit image' : 'Zoom in';
+    viewport.classList.toggle('zoomed', on);
+    viewport.scrollTo(0, 0);
+  }
+  $('.enlarge').hidden = !preview.showModal;
+  $('.enlarge').onclick = () => {
+    const selected = $('.choices [aria-expanded="true"]');
+    const original = panel(selected).querySelector('img');
+    $('#preview-title').textContent = selected.textContent;
+    screenshot.src = original.src;
+    screenshot.alt = original.alt;
+    // Open the super-wide dashboard at readable scale on a narrow screen.
+    preview.showModal();
+    setZoom(Number(original.getAttribute('width')) > innerWidth * 1.35);
+  };
+  screenshot.onclick = zoom.onclick = () => setZoom(!viewport.classList.contains('zoomed'));
+  $('#dismiss').onclick = () => preview.close();
+  preview.onclick = (event) => {
+    if (event.target === preview) preview.close();
+  };
+
+  const filter = $('#filter');
+  const reset = $('#reset');
+  const items = [...document.querySelectorAll('#matches li')].map((row) => ({
+    row,
+    text: [...row.children]
+      .map((child) => child.textContent)
+      .join(' ')
+      .toLowerCase(),
+  }));
+  function filterList() {
+    const terms = filter.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const finder = $('.finder');
+    // A sticky search field can be several screens down the list when it shrinks.
+    const offset = finder.getBoundingClientRect().top - $('#matches').getBoundingClientRect().top;
+    let count = 0;
+    for (const { row, text } of items) {
+      row.hidden = !terms.every((word) => text.includes(word));
+      if (!row.hidden) count++;
+    }
+    $('.result').textContent = count + ' of ' + items.length;
+    $('#no-results').hidden = count > 0;
+    $('.soon').hidden = terms.length > 0;
+    reset.hidden = !terms.length;
+    if (offset > 0) $('#catalog').scrollIntoView({ behavior: 'instant' });
+  }
+  filter.oninput = filterList;
+  reset.onclick = () => {
+    filter.value = '';
+    filterList();
+    filter.focus({ preventScroll: true });
+  };
+  $('.finder').hidden = false;
+  filterList();
+
+  const copy = $('#copy-command');
+  const status = copy.querySelector('span');
+  let feedback;
+  copy.hidden = !navigator.clipboard?.writeText;
+  copy.onclick = async () => {
+    const command = $('#cmd');
+    clearTimeout(feedback);
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      status.textContent = 'Copied!';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      status.textContent = 'Selected. Copy manually';
+    }
+    feedback = setTimeout(() => {
+      status.textContent = 'Copy command';
+    }, 3000);
+  };
 
   function update() {
     queued = false;
@@ -59,6 +145,8 @@
     const next = Math.round(pos);
     if (next !== index) {
       index = next;
+      $('#chapter').textContent =
+        `Scene ${index + 1} of ${beats.length}. ${beats[index].querySelector('.kicker').textContent}`;
       $('#current').textContent = '0' + (index + 1);
       $('.scroll').href = ['#training', '#viewer', '#features'][index];
     }
@@ -70,7 +158,9 @@
     });
     $('.meter').style.setProperty('--progress', (1 + pos) / 3);
     header.classList.toggle('solid', scrollY > 36);
-    const active = scrollY + 120 >= install ? 2 : scrollY + 120 >= features ? 1 : 0;
+    const at = scrollY + navInset;
+    const active = at >= requirements ? 2 : at >= install ? -1 : at >= features ? 1 : 0;
+    $('header .btn').classList.toggle('selected', active === -1);
     links.forEach((link, i) => {
       if (i === active) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
@@ -92,6 +182,9 @@
     height = story.offsetHeight / 3;
     features = $('#features').offsetTop;
     install = $('#install').offsetTop;
+    const heading = $('#requirements');
+    navInset = parseFloat(getComputedStyle(heading).scrollMarginTop) + 2;
+    requirements = Math.min(heading.offsetTop, document.body.scrollHeight - innerHeight + navInset - 1);
     profileTop = profile.getBoundingClientRect().top + scrollY;
     profileHeight = profile.offsetHeight;
     scene.mobile = narrow.matches;
@@ -110,7 +203,7 @@
     { passive: true }
   );
   addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse' || !scene.visible) return;
+    if (e.pointerType !== 'mouse' || !scene.visible || scene.paused || scene.profile) return;
     scene.x = e.clientX / innerWidth - 0.5;
     scene.y = e.clientY / innerHeight - 0.5;
     scene.draw?.();

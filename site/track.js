@@ -52,13 +52,25 @@ function createTrack(T, state, art, profile, canvas, gl) {
           C*=vec3(1.28,.86,.62);
           C+=vec3(.25,.052,.004)*max(N.z,0.);
         }
-        float spec=k>1.5 && k<2.5?.17:.108;
+        // Break the overhead light into individual lamps reflected in the glazing.
+        bool glass=k>1.5 && k<2.5;
+        if (glass) {
+          float lamps=band(fract((R.x+.22*R.z)*17.),.5,.47);
+          float canopy=band(h-.12*R.z,.61,.047)+.6*band(h-.12*R.z,.69,.024);
+          env+=vec3(.76,.88,1.)*lamps*canopy*.97;
+          C+=vec3(.008,.026,.045)*smoothstep(-.15,.75,R.y);
+        }
+        float spec=glass?.21:.108;
         C+=env*gloss*(spec+.92*F);
         C+=vec3(.22,.33,.46)*pow(max(0.,dot(R,normalize(vec3(.35,.68,-.61)))),34.)*gloss*(k>1.5 && k<2.5?.25:1.);
         C+=vec3(.75,.86,1.)*F*(.08+up*.39);
         C+=vec3(1.,.35,.06)*F*smoothstep(-.5,.5,N.x)*.73;
         C+=vec3(.42,.67,1.)*pow(F,.75)*smoothstep(.0,.7,N.y)*.23;
         C+=vec3(1.,.23,.04)*max(0.,N.x)*max(0.,-N.y+.18)*.5;
+        if (k>3.5) {
+          C=mix(C,paint.rgb*vec3(.82,.92,1.)*(.7+.5*up),.54);
+          C+=env*.29;
+        }
         C*=smoothstep(-.23,.45,p.y)*.68+.32;
         if(k>2.5 && k<3.5) C=paint.rgb;
         gl_FragColor=vec4(C,1.);
@@ -279,7 +291,13 @@ function createTrack(T, state, art, profile, canvas, gl) {
       );
     }
     // Hood inlets
-    face(black, pt(-2.09, 0.699, 0.32), pt(-1.24, 0.832, 0.383), pt(-1.16, 0.866, 0.67), pt(-1.96, 0.749, 0.59));
+    face(
+      black,
+      pt(-2.09, 0.699, 0.32),
+      pt(-1.24, 0.832, 0.383),
+      pt(-1.16, 0.866, 0.67),
+      pt(-1.96, 0.749, 0.59)
+    );
     for (let j = 0; j < 3; j++) {
       const x = -1.64 + j * 0.125;
       face(
@@ -290,11 +308,25 @@ function createTrack(T, state, art, profile, canvas, gl) {
         pt(x + 0.102, 0.849 + j * 0.008, 0.63)
       );
     }
-    // Mirror stalk and pod
-    box(black, -0.48, 0.937, s * 0.934, 0.062, 0.04, 0.32);
-    box(orange, -0.51, 0.996, s * 1.085, 0.174, 0.095, 0.219);
-    box(carbon, -0.5, 0.955, s * 1.085, 0.183, 0.04, 0.22);
+    // Swept stalk anchored to the shoulder below the removable glass.
+    face(carbon, pt(-0.56, 0.8, 0.87), pt(-0.46, 0.8, 0.86), pt(-0.43, 0.97, 1.08), pt(-0.5, 0.96, 1.07));
+    face(black, pt(-0.46, 0.8, 0.86), pt(-0.44, 0.81, 0.9), pt(-0.41, 0.965, 1.1), pt(-0.43, 0.97, 1.08));
+    face(
+      smoked,
+      pt(-0.403, 0.96, 1.005),
+      pt(-0.403, 1.032, 1.029),
+      pt(-0.403, 1.026, 1.179),
+      pt(-0.403, 0.968, 1.2)
+    );
   }
+  loft(
+    [
+      [-0.61, [0.992, 1.076], [1.006, 1.088], [1.004, 1.1], [0.99, 1.105], [0.989, 1.087], [0.992, 1.076]],
+      [-0.54, [0.964, 1.013], [1.043, 1.044], [1.036, 1.155], [0.983, 1.187], [0.944, 1.144], [0.964, 1.013]],
+      [-0.405, [0.96, 0.998], [1.04, 1.024], [1.036, 1.18], [0.976, 1.21], [0.943, 1.198], [0.96, 0.998]],
+    ],
+    [red, orange, orange, carbon, black]
+  );
   loft(
     [
       [-2.469, [0.434, 0], [0.435, 0.717], [0.382, 0.75], [0.256, 0.75], [0.155, 0.69], [0.13, 0]],
@@ -392,6 +424,38 @@ function createTrack(T, state, art, profile, canvas, gl) {
   for (let i = 0; i < 4; i++) {
     box(carbon, 1.7 + i * 0.114, 0.946 - i * 0.01, 0, 0.065, 0.024, 1.08);
   }
+  // The canopy lifts to reveal the computer and its two banks of cooling fins.
+  loft(
+    [
+      [-0.79, [0.864, 0], [0.864, 0.42], [0.831, 0.5], [0.811, 0.5]],
+      [-0.52, [0.92, 0], [0.92, 0.56], [0.866, 0.635], [0.812, 0.635]],
+      [0.62, [0.965, 0], [0.965, 0.57], [0.909, 0.666], [0.836, 0.666]],
+      [1.07, [0.996, 0], [0.996, 0.44], [0.966, 0.57], [0.904, 0.57]],
+    ],
+    [black, carbon, black]
+  );
+  box(carbon, 0.061, 0.956, 0, 0.76, 0.096, 0.63);
+  box(amber, 0.061, 1.008, 0, 0.616, 0.015, 0.53);
+  box(black, 0.061, 1.023, 0, 0.58, 0.018, 0.495);
+  for (let i = 0; i < 3; i++) {
+    const x = -0.121 + 0.126 * i;
+    face(
+      amber,
+      [x, 1.034, 0.137],
+      [x + 0.078, 1.034, 0.137],
+      [x + 0.171, 1.034, -0.137],
+      [x + 0.093, 1.034, -0.137]
+    );
+  }
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 12; i++) {
+      box(carbon, -0.443 + i * 0.093, 0.932 + 0.004 * i, s * 0.438, 0.047, 0.068, 0.19);
+    }
+    box(alloy, 0.122, 0.981, s * 0.344, 0.842, 0.029, 0.022);
+    for (let i = 0; i < 3; i++) {
+      box(carbon, 0.669 + i * 0.127, 0.969 + i * 0.009, s * 0.21, 0.062, 0.057, 0.372);
+    }
+  }
   soften();
   const shell = flush();
   loft(
@@ -417,19 +481,43 @@ function createTrack(T, state, art, profile, canvas, gl) {
   );
   for (const s of [-1, 1]) {
     const p = (x, y, z) => [x, y, s * z];
-    face(orange, p(-0.18, 1.23, 0.623), p(-0.115, 1.235, 0.64), p(-0.733, 0.823, 0.841), p(-0.876, 0.821, 0.808));
+    face(
+      orange,
+      p(-0.18, 1.23, 0.623),
+      p(-0.115, 1.235, 0.64),
+      p(-0.733, 0.823, 0.841),
+      p(-0.876, 0.821, 0.808)
+    );
     face(orange, p(0.59, 1.26, 0.642), p(0.78, 1.226, 0.657), p(1.66, 0.972, 0.858), p(0.887, 0.914, 0.85));
     face(red, p(0.574, 1.245, 0.64), p(0.616, 1.256, 0.655), p(0.899, 0.904, 0.87), p(0.771, 0.889, 0.855));
   }
   soften();
   const cabin = flush();
   for (const s of [-1, 1]) {
-    box(carbon, 2.009, 1.086, 0.58 * s, 0.13, 0.38, 0.04);
-    box(black, 2.1, 1.31, 1.125 * s, 0.45, 0.18, 0.04);
-    box(orange, 2.1, 1.395, 1.126 * s, 0.459, 0.032, 0.049);
+    const pt = (x, y, z) => [x, y, s * z];
+    face(carbon, pt(1.79, 0.89, 0.57), pt(1.99, 0.89, 0.57), pt(2.14, 1.27, 0.57), pt(2.03, 1.27, 0.57));
+    face(black, pt(1.79, 0.89, 0.57), pt(1.79, 0.89, 0.61), pt(2.03, 1.27, 0.61), pt(2.03, 1.27, 0.57));
+    const endplate = (z) => [pt(1.86, 1.253, z), pt(1.92, 1.342, z), pt(2.38, 1.438, z), pt(2.309, 1.207, z)];
+    face(carbon, ...endplate(1.12));
+    face(black, ...endplate(1.15));
+    strip(endplate(1.12), endplate(1.15), [red, orange, red]);
+    face(
+      orange,
+      pt(1.92, 1.343, 1.151),
+      pt(2.38, 1.439, 1.151),
+      pt(2.364, 1.399, 1.151),
+      pt(1.9, 1.316, 1.151)
+    );
   }
-  box(carbon, 2.09, 1.27, 0, 0.372, 0.066, 2.25);
-  box(orange, 2.262, 1.313, 0, 0.04, 0.035, 2.25);
+  loft(
+    [
+      [1.891, [1.25, 0], [1.25, 1.128], [1.228, 1.128], [1.228, 0]],
+      [2.02, [1.293, 0], [1.293, 1.128], [1.237, 1.128], [1.237, 0]],
+      [2.309, [1.348, 0], [1.348, 1.128], [1.322, 1.128], [1.322, 0]],
+    ],
+    [carbon, black, black]
+  );
+  box(orange, 2.299, 1.347, 0, 0.035, 0.019, 2.25);
   const wing = flush();
 
   const wheels = [];
@@ -450,6 +538,11 @@ function createTrack(T, state, art, profile, canvas, gl) {
           [0.39, -0.17],
           [0.454, -0.148],
           [radius, -0.117],
+          ...[-0.074, 0, 0.074].flatMap((z) => [
+            [radius, z - 0.01],
+            [0.45, z],
+            [radius, z + 0.01],
+          ]),
           [radius, 0.117],
           [0.454, 0.15],
           [0.408, 0.178],
@@ -467,6 +560,7 @@ function createTrack(T, state, art, profile, canvas, gl) {
           black,
           rubber,
           black,
+          ...Array(3).fill([rubber, black, black]).flat(),
           rubber,
           rubber,
           black,
@@ -517,6 +611,23 @@ function createTrack(T, state, art, profile, canvas, gl) {
           polar(-0.11, 0.328, 0.151),
           polar(-0.16, 0.328, 0.151)
         );
+        // Machined edge, recessed centre fasteners and a drilled brake disc.
+        face(
+          alloy,
+          polar(-0.12, 0.1, 0.18),
+          polar(-0.044, 0.1, 0.18),
+          polar(0.219, 0.328, 0.156),
+          polar(0.17, 0.328, 0.156)
+        );
+        if (j % 2 === 0) box(alloy, cos(angle) * 0.065, sin(angle) * 0.065, s * 0.192, 0.018, 0.018, 0.015);
+        for (const t of [0, 0.26])
+          face(
+            black,
+            polar(t, 0.209, 0.12),
+            polar(t + 0.08, 0.212, 0.12),
+            polar(t + 0.07, 0.23, 0.12),
+            polar(t, 0.228, 0.12)
+          );
         if (j % 5 === 0)
           face(
             amber,
@@ -547,7 +658,8 @@ function createTrack(T, state, art, profile, canvas, gl) {
   // Truncate an icosahedron at one third of each edge to create stitched ball panels.
   const ico = [],
     gold = (sqrt(5) + 1) / 2;
-  for (const s of [-1, 1]) for (const t of [-gold, gold]) ico.push(new V(0, s, t), new V(t, 0, s), new V(s, t, 0));
+  for (const s of [-1, 1])
+    for (const t of [-gold, gold]) ico.push(new V(0, s, t), new V(t, 0, s), new V(s, t, 0));
   const ball = new T.Group();
   scene.add(ball);
   function panel(corners, dark) {
@@ -669,6 +781,8 @@ function createTrack(T, state, art, profile, canvas, gl) {
     grain: { value: noise },
     grid: { value: 0 },
     pitch: { value: 0 },
+    wheelOut: { value: 0 },
+    yaw: { value: 0 },
     bx: { value: new V() },
     car: { value: root.position },
     studio: { value: 0 },
@@ -683,14 +797,14 @@ function createTrack(T, state, art, profile, canvas, gl) {
       void main(){p=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`,
       fragmentShader: `
       uniform sampler2D grain;
-      uniform float grid,pitch,studio;
+      uniform float grid,pitch,studio,wheelOut,yaw;
       uniform vec3 bx,car;
       varying vec3 p;
       float area(vec2 q){return exp(-dot(q,q));}
       float line(float d,float w){float a=fwidth(d)*.65;return 1.-smoothstep(w-a,w+a+.001,abs(d));}
       void main(){
         vec2 uv=p.xz;
-        vec2 q=uv-car.xz;
+        vec2 q=mat2(cos(yaw),sin(yaw),-sin(yaw),cos(yaw))*(uv-car.xz);
         vec4 grit=texture2D(grain,uv*vec2(.42,1.13));
         vec4 wet=texture2D(grain,uv*vec2(.044,.28));
         float textureAmt=.32+grit.r*grit.r+wet.b*.58;
@@ -714,12 +828,19 @@ function createTrack(T, state, art, profile, canvas, gl) {
         vec2 d=abs(fract(uv)-.5);
         vec2 a=fwidth(uv);
         float lattice=max(1.-smoothstep(.002,.002+a.x,d.x),1.-smoothstep(.002,.002+a.y,d.y));
-        col=mix(col,col*.26+ice*(.082+.45*lattice)+fire*line(radial-3.,.014),grid);
+        if(grid>0.){
+          float angle=atan(q.y,q.x+.00001);
+          float ticks=line(sin(angle*60.),.09)*line(radial-3.14,.046);
+          float notches=line(sin(angle*12.),.032)*line(radial-3.18,.093);
+          float ring=line(radial-3.,.014)+.18*area(vec2((radial-3.)*7.,0.));
+          vec3 marks=ice*(.1+.38*lattice+.65*ticks)+fire*(ring+.84*notches);
+          col=mix(col,col*.25+marks,grid);
+        }
         float field=max(line(length(uv)-3.35,.048),max(line(uv.x,.045),line(abs(uv.y)-5.,.07)));
         field=max(field,line(abs(uv.x)-8.,.07));
         col=mix(col,vec3(.039,.095,.15)+ice*(.06+.09*grit.r+light*.32+.07*lattice)+vec3(.65,.85,1.)*field*.82+fire*line(abs(uv.y)-5.23,.08),pitch);
         col*=1.-.85*area(q*vec2(.47,.84));
-        col*=1.-.89*area((abs(q)-vec2(1.47,.963+.96*grid))*vec2(1.95,3.8));
+        col*=1.-.89*area((abs(q)-vec2(1.47,.963+.96*wheelOut))*vec2(1.95,3.8));
         vec2 ballOffset=uv-bx.xz;
         col*=1.-.55*area(ballOffset*1.22);
         // A few interruption marks in the ball's projected circle keep the ball legible
@@ -906,6 +1027,7 @@ function createTrack(T, state, art, profile, canvas, gl) {
     y = 0,
     progress = state.position,
     last = 0,
+    start,
     studio;
   function size() {
     const host = state.profile ? profile : art;
@@ -939,11 +1061,17 @@ function createTrack(T, state, art, profile, canvas, gl) {
     if (state.resized || studio !== state.profile) size();
     const diff = state.position - progress,
       now = performance.now();
-    progress += diff * (1 - Math.exp(-min(64, now - last) / 64));
+    // Start at the still's exact pose, take one turn and settle back on it.
+    // Skip it on deep links. A scroll during the turn blends into the next pose.
+    if (start === undefined) start = state.position === 0 && !studio ? now : -Infinity;
+    const intro = smooth(0, 1750, now - start);
+    const drift = sin(intro * PI) * (1 - smooth(0, 0.75, progress));
+    const dt = min(64, now - last);
+    progress += diff * (1 - Math.exp(-dt / 64));
     last = now;
-    x += (state.x - x) * 0.095;
-    y += (state.y - y) * 0.095;
-    if (!studio && (abs(diff) > 0.001 || abs(state.x - x) + abs(state.y - y) > 0.001)) draw();
+    x += (state.x - x) * (1 - Math.exp(-dt / 106));
+    y += (state.y - y) * (1 - Math.exp(-dt / 106));
+    if (!studio && (intro < 1 || abs(diff) > 0.001 || abs(state.x - x) + abs(state.y - y) > 0.001)) draw();
     else {
       x = state.x;
       y = state.y;
@@ -953,20 +1081,29 @@ function createTrack(T, state, art, profile, canvas, gl) {
     const a = smooth(0.04, 0.95, step),
       b = smooth(1.03, 1.95, step);
     const spread = a - smooth(1.02, 1.59, step),
+      canopyLift = smooth(0.08, 0.76, step) - smooth(1.19, 1.68, step),
+      wingLift = smooth(0.13, 0.83, step) - smooth(1.11, 1.62, step),
+      wheelOut = smooth(0.29, 0.93, step) - smooth(1.03, 1.45, step),
       launch = smooth(1.51, 1.98, step);
     const approach = smooth(0.04, 1, state.approach);
     const pullBack = sin(b * PI);
     const aimX = mobile ? 0.535 - 0.024 * a : 0.723 - 0.015 * a,
       aimY = mobile ? 0.752 - 0.035 * a : 0.617;
     const tilt = studio ? 0.15 + 0.11 * (1 - approach) : 0.202 + 0.318 * a + 0.54 * b + y * 0.055;
-    const theta = studio ? 0.4 + 0.5 * (1 - approach) : 0.756 - 0.385 * a + 0.26 * b + x * 0.092;
+    const theta = studio
+      ? 0.4 + 0.5 * (1 - approach)
+      : 0.756 - 0.385 * a + 0.26 * b + x * 0.106 - 0.055 * drift;
     const span = studio
       ? 6.42
       : (mobile ? 5.79 : 9.48) +
         spread * (mobile ? 1.83 : 2.68) +
         b * (mobile ? 5.65 : 8.45) +
         pullBack * (mobile ? 0.72 : 1.04);
-    const width = studio ? w : mobile ? min(w, h * (h < 601 ? 0.45 : 0.48)) : min(w, h * (2.02 - 0.41 * spread));
+    const width = studio
+      ? w
+      : mobile
+        ? min(w, h * (h < 601 ? 0.45 : 0.48))
+        : min(w, h * (2.02 - 0.41 * spread));
     const distance = span * 2;
     const elevation = studio ? 0.74 : 0.61 + spread * 0.77 - b * 0.57;
     const target = new V(0, elevation, 0);
@@ -981,13 +1118,15 @@ function createTrack(T, state, art, profile, canvas, gl) {
     camera.setViewOffset(w, h, left, top, w, h);
     camera.updateProjectionMatrix();
     shell.position.y = 0.6 * spread;
-    cabin.position.y = 2.13 * spread;
-    wing.position.set(0.37 * spread, 1.05 * spread, 0);
+    cabin.position.y = 2.13 * canopyLift;
+    wing.position.set(0.37 * wingLift, 1.05 * wingLift, 0);
     for (const wheel of wheels) {
-      wheel.position.z = Math.sign(wheel.position.z) * (0.963 + spread * 0.96);
-      wheel.rotation.z = studio ? approach * 5 : launch * 4.4;
+      wheel.position.z = Math.sign(wheel.position.z) * (0.963 + wheelOut * 0.96);
+      wheel.rotation.z = studio ? approach * 5 : launch * 4.4 + drift * 0.5;
     }
     root.position.set(studio ? 2.3 * (1 - approach) : 3.75 * b - 2.02 * launch, 0, 0.72 * b);
+    root.rotation.y = -0.282 * b;
+    uniforms.yaw.value = root.rotation.y;
     for (const lamp of lights) {
       lamp.quaternion.copy(camera.quaternion);
       lamp.position.y = 0.583 + spread * 0.6;
@@ -995,11 +1134,15 @@ function createTrack(T, state, art, profile, canvas, gl) {
     }
     const ballHeight = mobile ? min(2.69, 1.23 + (0.575 * h) / width) : min(2.78, 0.59 + (2.96 * h) / width);
     ball.position.set(
-      -1.48 - 0.89 * a + 1.87 * b - 2.85 * launch,
-      ballHeight * (1 - a) + a * 3.49 - 2.78 * b + pullBack * 0.68,
+      -1.48 + 0.23 * drift - 0.89 * a - 0.32 * sin(a * PI) + 1.87 * b - 2.85 * launch,
+      ballHeight * (1 - a) + 0.115 * drift + a * 3.49 - 2.78 * b + pullBack * 0.68,
       -0.12 + 0.49 * a - 1.34 * launch
     );
-    ball.rotation.set(0.31 + progress * 1.37, 0.25 + 2.42 * progress + x * 0.4, 0.44 + launch * 4);
+    ball.rotation.set(
+      0.31 + progress * 1.37,
+      0.25 + 2.42 * progress + x * 0.4,
+      0.44 + launch * 4 + intro * PI * 2
+    );
     tail.position.copy(ball.position);
     tail.rotation.y = -0.52;
     halo.position.copy(ball.position);
@@ -1011,15 +1154,19 @@ function createTrack(T, state, art, profile, canvas, gl) {
     tail.visible = !studio && a < 1;
     halo.visible = tail.visible;
     wakes.forEach((wake, i) => {
-      wake.position.copy(root.position);
-      wake.position.x += 1.69;
-      wake.position.y = 0.26;
-      wake.position.z += i ? 0.89 : -0.89;
-      wake.material.uniforms.fade.value = b;
+      wake.position
+        .set(1.56, 0.28, i ? 0.89 : -0.89)
+        .applyQuaternion(root.quaternion)
+        .add(root.position);
+      wake.rotation.set(PI / 2, root.rotation.y, 0, 'YXZ');
+      wake.scale.y = 1.7;
+      wake.renderOrder = 1;
+      wake.material.uniforms.fade.value = b * 0.84;
       wake.visible = b > 0;
     });
     uniforms.bx.value.copy(ball.position);
     uniforms.grid.value = spread;
+    uniforms.wheelOut.value = wheelOut;
     uniforms.pitch.value = b;
     sky.style.opacity = studio ? 0 : 1 - a;
     renderer.render(scene, camera);

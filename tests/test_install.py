@@ -2371,3 +2371,21 @@ def test_the_newest_whats_new_is_this_versions_or_the_nexts() -> None:
     newest = re.search(r"^## What.s new in (.+)$", (root / "README.md").read_text(encoding="utf-8"), re.M)
     version = re.search(r'^version = "([^"]+)"', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
     assert newest and version and newest[1] in ("the next version", version[1])
+
+
+@pytest.mark.parametrize(
+    "name", ["folder_env", "nvidia_smi", "rlbot_find", "recordings", "fetch_meshes", "toolchain", "notices"]
+)
+def test_files_the_installer_and_the_release_build_use_load_without_nitrolearn(name: str) -> None:
+    """tools/install_steps.py, tools/bundles.py, tools/ci_meshes.py and release.yml load these files alone, in
+    a Python that has no `nitro`: an import of it at their top would skip a step of setup without a word."""
+    code = (
+        "import importlib.util as u, sys\n"
+        "assert u.find_spec('nitro') is None\n"
+        "s = u.spec_from_file_location('alone', sys.argv[1]); m = u.module_from_spec(s)\n"
+        "sys.modules['alone'] = m; s.loader.exec_module(m)\n"
+        "print(''.join(getattr(m, f)() for f in ('_again', '_by_hand') if hasattr(m, f)))"
+    )
+    file = PROJECT / "python" / "nitro" / f"{name}.py"
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(file)], capture_output=True, text=True)
+    assert (done.returncode, done.stdout.strip()) == (0, ""), done.stderr

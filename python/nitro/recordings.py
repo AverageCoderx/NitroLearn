@@ -25,8 +25,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from nitro.typed import COMMAND, in_window
-
 if TYPE_CHECKING:
     from nitro.config.state_setters import Replay
 
@@ -242,6 +240,10 @@ def fetch_recordings(
 
 
 def _again() -> str:
+    try:  # not above: the installer and the release build load this file alone, without NitroLearn
+        from nitro.typed import COMMAND, in_window
+    except ImportError:
+        return ""
     return "" if in_window() else f" with `{COMMAND} fetch-recordings`"
 
 

@@ -273,6 +273,15 @@ jobs:
                    END { if (NR > 0) print joined }' \
             | sed -E 's/\*\*//g; s/`//g; s/\[([^]]*)\]\([^)]*\)/\1/g' > notes.md
           test -s notes.md || { echo "README.md has no What's new section" >&2; exit 1; }
+          if grep -q "^## What.s new in the next version" notes.md; then
+            echo "README.md: write this release's version number in the newest What's new heading" >&2
+            exit 1
+          fi
+          # Forgotten in Cargo.toml, nobody would be offered this release: an update goes by that number.
+          if ! head -n 1 notes.md | grep -qxF -e "## What's new in $VERSION" -e "## What’s new in $VERSION"; then
+            echo "README.md's newest What's new heading and Cargo.toml's version ($VERSION) differ" >&2
+            exit 1
+          fi
           {
             echo
             echo "## Install"

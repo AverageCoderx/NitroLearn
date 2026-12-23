@@ -29,6 +29,12 @@ NV.rewards = (() => {
     return new Float32Array(await new Response(stream).arrayBuffer());
   }
 
+  // A reward's name as the dashboard writes it: velocity_player_to_ball -> Velocity player to ball.
+  const shown = (label) => {
+    const text = label.replace(/_/g, " ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  };
+
   // pay of reward r to car c in step s
   const at = (s, r, c) => pay[(s * rewards + r) * cars + c];
 
@@ -87,26 +93,17 @@ NV.rewards = (() => {
     el.plot.append(el.canvas, el.head, el.peek);
     el.panel.append(head, el.plot);
     bar.prepend(el.panel);
-    el.toggle.addEventListener("click", () => show(!state.on), { signal: NV.ending.signal });
+    el.toggle.addEventListener("click", choose, { signal: NV.ending.signal });
     el.plot.addEventListener("pointermove", (event) => hover(event.clientX), { signal: NV.ending.signal });
     el.plot.addEventListener("pointerleave", () => {
       state.hover = -1;
       el.peek.hidden = true;
     }, { signal: NV.ending.signal });
     el.plot.addEventListener("click", (event) => jump(event.clientX), { signal: NV.ending.signal });
-    document.addEventListener("keydown", (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
-      const active = document.activeElement;
-      if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
-      const ours = NV.host.contains(active) || (document.body.classList.contains("nv-page") &&
-        (!active || active === document.body));
-      if (!ours) return;
-      if (event.key === "r" || event.key === "R") show(!state.on);
-    }, { signal: NV.ending.signal });
     const watch = new ResizeObserver(() => { state.dirty = true; });
     watch.observe(el.plot);
     NV.atStop(() => watch.disconnect());
-    show(true);
+    show(NV.prefs.rewardsChart !== false);
     floats(data.pay).then((values) => {
       pay = values;
       rewards = data.labels.length;
@@ -115,6 +112,13 @@ NV.rewards = (() => {
       state.ready = true;
       state.dirty = true;
     });
+  }
+
+  // The button and the R key (80_ui.js): the choice is remembered for the next game.
+  function choose() {
+    if (!el.panel) return;
+    show(!state.on);
+    NV.setPref("rewardsChart", state.on);
   }
 
   function show(on) {
@@ -201,7 +205,7 @@ NV.rewards = (() => {
           bottom = to;
         }
       }
-      ctx.fillStyle = "#F3F1EC";
+      ctx.fillStyle = "#F8F9FA";
       if (top <= 2) ctx.fillRect(col - 2, 0, 4, 2);
       if (bottom >= h - 2) ctx.fillRect(col - 2, h - 2, 4, 2);
     }
@@ -214,13 +218,13 @@ NV.rewards = (() => {
       chip.dataset.reward = item.name;
       chip.setAttribute("aria-pressed", String(!state.hidden.has(item.name)));
       chip.dataset.tip = item.name === "Other"
-        ? `Every other reward: ${item.members.map((r) => data.labels[r]).join(", ")}`
-        : `Show or hide ${item.name}`;
+        ? `Every other reward: ${item.members.map((r) => shown(data.labels[r])).join(", ")}`
+        : `Show or hide this reward. Its name in the settings: ${item.name}`;
       const swatch = make("i");
       swatch.style.background = item.colour;
       let total = 0;
       for (let s = 0; s < steps; s++) total += value(s, item, state.car);
-      chip.append(swatch, make("span", "", item.name), make("b", "", signed(total)));
+      chip.append(swatch, make("span", "", shown(item.name)), make("b", "", signed(total)));
       chip.addEventListener("click", () => {
         if (state.hidden.has(item.name)) state.hidden.delete(item.name);
         else state.hidden.add(item.name);
@@ -264,7 +268,7 @@ NV.rewards = (() => {
       .filter(([, v]) => v)
       .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
       .slice(0, 4)
-      .map(([name, v]) => `${name} ${signed(v)}`);
+      .map(([name, v]) => `${shown(name)} ${signed(v)}`);
     const seconds = data.frames[s] / rec.fps;
     const clock = `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
     el.peek.textContent = `${clock} · ${parts.length ? parts.join(" · ") : "nothing paid"}`;
@@ -303,5 +307,5 @@ NV.rewards = (() => {
     return out;
   }
 
-  return { build, update, show, payAt, state, get series() { return series; } };
+  return { build, update, show, choose, payAt, state, get series() { return series; } };
 })();

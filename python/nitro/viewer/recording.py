@@ -141,16 +141,19 @@ def data(
     rewards: dict[str, Any] | None = None,
     moments: np.ndarray | None = None,
     models: list[str] | None = None,
+    short: str = "",
 ) -> dict[str, Any]:
-    """The page data of a recording of `frames` ([frames, width], real numbers); `rewards`: the reward
-    timeline (`nitro.watch.Rewards.data`); `moments`: [decisions, cars, MOMENT] each car's moment at each
-    decision; `models`: a multi-model bot's models, which each car's last decision figure numbers."""
+    """The page data of a recording of `frames` ([frames, width], real numbers); `models`: a multi-model bot's
+    models, which each car's last decision figure numbers; `rewards`: the reward timeline
+    (`nitro.watch.Rewards.data`); `moments`: [decisions, cars, MOMENT] each car's moment at each decision;
+    `short`: the subtitle in a few words, shown in its place (the whole one is then its tooltip)."""
     cars = (frames.shape[1] - HEAD) // CAR
     if frames.shape[1] != width(cars):
         raise ValueError(f"{frames.shape[1]} numbers a frame do not fit format {FORMAT}")
     return {
         "title": title,
         "subtitle": subtitle,
+        **({"short": short} if short else {}),
         "format": FORMAT,
         "fps": fps,
         "head": HEAD,

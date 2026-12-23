@@ -29,7 +29,7 @@ body.has-pending .set-nav { max-height: calc(100vh - var(--set-top, 80px) - 84px
 .set-found > .banner { margin-top: 10px; }
 .set-found .setting > .what { cursor: pointer; }
 .set-found .setting > .what:hover .name { text-decoration: underline; }
-.set-group.none { opacity: 0.5; }
+.set-group.none { color: var(--dim); font-weight: 400; }
 .set-fixed { display: flex; gap: 9px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--rule); color: var(--dim); font-size: 13px; }
 .set-fixed svg { flex: none; margin-top: 3px; }
 .set-hint { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; padding: 14px 0; color: var(--dim); font-size: 13px; }
@@ -56,6 +56,10 @@ body.has-pending .set-nav { max-height: calc(100vh - var(--set-top, 80px) - 84px
 .setting .was { font-size: 12px; color: var(--dim); }
 .setting .was .more { font-size: 12px; }
 .setting .err, .err { font-size: 12.5px; color: var(--bad-text); }
+/* A waiting value worth a second look: it warns, nothing is refused. */
+.caution { display: block; padding: 5px 9px; border-left: 4px solid var(--yellow); background: var(--raised); font-size: 12.5px; text-align: left; }
+.apply-list .caution { flex: 1 0 100%; }
+.wiz-review .caution { margin-top: 6px; }
 .set-flash { outline: 3px solid transparent; outline-offset: 4px; animation: set-flash 2.6s; }
 @keyframes set-flash { 0%, 55% { outline-color: var(--yellow); } 100% { outline-color: transparent; } }
 

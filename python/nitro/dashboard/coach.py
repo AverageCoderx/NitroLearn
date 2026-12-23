@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nitro.dashboard import bots
+from nitro.dashboard import bots, describe
 from nitro.runs import RunFolder
 
 
@@ -48,7 +48,8 @@ STAGES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 STAGE_ADVICE = {
     "basics": (
         "Driving to the ball, touching it, landing on its wheels and picking up boost. Keep training with "
-        "the starter's rewards; a bot usually touches the ball within its first hours."
+        "the starter's rewards; a bot usually touches the ball within its first hours on an NVIDIA graphics "
+        "card, much later without one."
     ),
     "shooting": (
         "Putting the ball in the net and keeping it out of its own. If it stays under these bars, rewards "
@@ -60,8 +61,8 @@ STAGE_ADVICE = {
     ),
     "duels": (
         "Winning kickoffs and 50/50s against a scripted opponent and reading a ball off the wall. Their bars "
-        "are what a simple scripted player reaches, so passing them means the bot beats that player. Training "
-        "against opponents (env.opponents) and the matching practice starts help."
+        "are what a simple scripted player reaches, so passing them means the bot beats that player. "
+        "Practice starts for kickoffs, 50/50s and wall balls (the Starts tab) help."
     ),
 }
 
@@ -153,8 +154,9 @@ def stage_view(skills_rows: list[dict[str, str]]) -> dict[str, Any]:
 def hints(
     rows: list[dict[str, float]], skills_rows: list[dict[str, str]] | None = None
 ) -> list[dict[str, str]]:
-    """Hints from the bot's metrics rows (oldest first), each a title, what it means and what to try. Empty
-    when nothing looks wrong, or too early to tell."""
+    """Hints from the bot's metrics rows (oldest first), each a title, what it means, what to try and
+    where to do it (`open`: a setting's path, "rewards" or "skills"). Empty when nothing looks wrong, or too
+    early to tell."""
     if len(rows) < MIN_ROWS:
         return []
     found: list[dict[str, str]] = []
@@ -178,7 +180,8 @@ def _entropy(rows: list[dict[str, float]], recent: list[dict[str, float]], _: An
             "it barely tries anything new. That is fine if it keeps improving; if it has stalled, it may be stuck "
             "in a habit."
         ),
-        "try": "Raise ppo.entropy a little (Settings, Learning) and Apply. Small steps: a third more at a time.",
+        "try": "Raise the Exploration bonus a little (Settings, Learning), then press Apply. Small steps: a third more at a time.",
+        "open": "ppo.entropy",
     }
 
 
@@ -199,6 +202,7 @@ def _farming(rows: list[dict[str, float]], recent: list[dict[str, float]], _: An
     if len(paying) > 1:
         name, share = max(paying.items(), key=lambda item: item[1])
         if share > DOMINANT_SHARE:
+            name = describe.label(name)
             return {
                 "kind": "farming",
                 "title": f"One reward makes up {share:.0%} of its pay",
@@ -210,6 +214,7 @@ def _farming(rows: list[dict[str, float]], recent: list[dict[str, float]], _: An
                     f"Watch it play to see what it does for {name}. If that is not good play, lower its weight on "
                     "the Rewards tab, or Try these rewards first."
                 ),
+                "open": "rewards",
             }
     fifth = max(len(rows) // 5, RECENT_ROWS)
     early, late = rows[-2 * fifth : -fifth], rows[-fifth:]
@@ -231,6 +236,7 @@ def _farming(rows: list[dict[str, float]], recent: list[dict[str, float]], _: An
                 "Watch it play. Then look at what each reward pays on the Rewards tab: the reward whose share grew "
                 "is the likely one to lower."
             ),
+            "open": "rewards",
         }
     return None
 
@@ -244,7 +250,8 @@ def _learning_rate(
             "kind": "learning_rate",
             "title": "Its learning rate is at zero",
             "text": "Its policy's learning rate is 0, so it plays but learns nothing.",
-            "try": "Set ppo.policy_lr back to a normal value (Settings, Learning; Back to default) and Apply.",
+            "try": "Set the Learning rate back to normal (Settings, Learning: press Put it back), then press Apply.",
+            "open": "ppo.policy_lr",
         }
     clip = _median(_column(recent, "clip_fraction"))
     if clip is not None and clip > CLIP_HIGH:
@@ -252,10 +259,11 @@ def _learning_rate(
             "kind": "learning_rate",
             "title": "Each update tries to change it too much",
             "text": (
-                f"PPO is cutting back {clip:.0%} of every update, a sign the learning rate is too high for where "
+                f"{clip:.0%} of every update is being cut back, a sign the learning rate is too high for where "
                 "the bot is now. Learning can become jumpy or stall."
             ),
-            "try": "Lower ppo.policy_lr a little (a third less) and Apply.",
+            "try": "Lower the Learning rate a little (a third less), then press Apply.",
+            "open": "ppo.policy_lr",
         }
     early = _median(_column(rows[: max(len(rows) // 10, RECENT_ROWS)], "policy_change"))
     now = _median(_column(recent, "policy_change"))
@@ -270,9 +278,10 @@ def _learning_rate(
                 "learning rate. It may be stuck where it is."
             ),
             "try": (
-                "If it has also stopped improving, raise ppo.entropy a little first; a slightly higher "
-                "ppo.policy_lr is the other thing to try. Change one at a time."
+                "If it has also stopped improving, raise the Exploration bonus a little first; a slightly higher "
+                "Learning rate is the other thing to try. Change one at a time."
             ),
+            "open": "ppo.entropy",
         }
     return None
 
@@ -287,6 +296,7 @@ def _plateau(
             "title": "Its skills have stopped improving",
             "text": f"Over its last three skill checks, {', '.join(flat_skills)} did not get better.",
             "try": _PLATEAU_TRY,
+            "open": "ppo.entropy",
         }
     if len(rows) < PLATEAU_ROWS:
         return None
@@ -305,12 +315,13 @@ def _plateau(
             "anything."
         ),
         "try": "Run a skill check (Tools) and compare it with the last one. " + _PLATEAU_TRY,
+        "open": "skills",
     }
 
 
 _PLATEAU_TRY = (
-    "Things to try, one at a time: train longer (plateaus often end by themselves), raise ppo.entropy a little, "
-    "turn on playing against past versions (Self-play), or add a reward for the next skill in the plan."
+    "Things to try, one at a time: train longer (plateaus often end by themselves), raise the Exploration "
+    "bonus a little, switch on Play against its past versions (Settings, Self-play), or add a reward for the next skill in the plan."
 )
 
 

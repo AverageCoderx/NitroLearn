@@ -159,8 +159,16 @@ function closeViewer() {
 async function watchRecorded(bot, id) {
   return JSON.parse(await watchText("recording", bot, id || "last"));
 }
+// A moving bar and seconds while a live game starts (hidden from screen readers, which would read each second).
+function watchWaitBar() {
+  const since = Date.now();
+  $(".watch-wait button").insertAdjacentHTML("beforebegin", '<div class="watch-run" aria-hidden="true"><div class="bar"><span></span></div><span class="mono">0 s</span></div>');
+  const took = $(".watch-wait .mono");
+  const timer = setInterval(() => { if (took.isConnected) took.textContent = Math.round((Date.now() - since) / 1000) + " s"; else clearInterval(timer); }, 1000);
+}
 // Starts the live game and waits for its first line: the page data the viewer starts with.
 async function watchLiveData(session, options) {
+  watchWaitBar();
   const out = await call("watch_live_start", session.bot, options);
   if (session.closed) { if (!out.error) call("watch_live_stop", session.bot); return null; }
   if (out.error) throw new Error(out.error);
@@ -170,15 +178,15 @@ async function watchLiveData(session, options) {
     const now = await call("watch_live_state");
     if (now.state === "playing") return now.data;
     if (now.state !== "starting") {
-      watchLiveFailed(session.bot, now.why);
-      throw new Error(`The live game of ${session.bot} did not start: ${now.why ? "the reason is on its page" : (now.error || "its Console tab may say why")}.`);
+      watchLiveFailed(session.bot, now);
+      throw new Error(`The live game of ${session.bot} did not start: ${now.why ? "the reason is on its page" : (now.error || "try again, or press Record and watch")}.`);
     }
   }
 }
-// A live game that went by itself leaves its last lines on the bot's page, as every command that fails does.
-function watchLiveFailed(bot, why) {
-  if (!why) return;
-  S.failed = { bot, what: "The live game", why };
+// A live game that went by itself leaves its reason on the bot's page, as every job that fails does.
+function watchLiveFailed(bot, now) {
+  if (!now.why) return;
+  S.failed = failure(bot, "The live game", now);
   if (S.view === "bot" && S.bot === bot) updateHead();
 }
 // What the live game has played since `cursor`, for the viewer. A game that ended by itself is said so, once.
@@ -190,7 +198,7 @@ async function watchPoll(session, cursor) {
     call("watch_live_state").then(now => {
       if (session.closed) return;
       const why = now.state === "ended" ? now.why : "";
-      watchLiveFailed(session.bot, why);
+      if (why) watchLiveFailed(session.bot, now);
       if (!session.started) closeViewer();
       toast(`The live game of ${session.bot} stopped by itself${why ? ": the reason is on its page" : ""}.`, true);
     });
@@ -244,8 +252,8 @@ function watchRecordingModal() {
   const job = WATCH.job;
   modal(`<h2 class="display">${job.open === "scored" ? "Scoring a game for" : "Recording"} ${esc(job.bot)}</h2>
     <div class="watch-run"><div class="bar"><span></span></div><div class="watch-head"><span>${esc(job.text)}</span><span class="mono" id="watch-took"></span></div></div>
-    <div class="muted watch-note">It opens here by itself when it is ready. Hiding this box does not stop the recording.</div>
-    <div class="foot"><button type="button" class="btn" data-act="watch-cancel">Stop the recording</button><button type="button" class="btn" data-close="1">Hide</button></div>`);
+    <div class="muted watch-note">It opens here by itself when it is ready. Hiding this box does not stop ${job.open === "scored" ? "it" : "the recording"}.</div>
+    <div class="foot"><button type="button" class="btn" data-act="watch-cancel">${job.open === "scored" ? "Stop scoring" : "Stop the recording"}</button><button type="button" class="btn" data-close="1">Hide</button></div>`);
   watchTook();
 }
 function watchTook() {
@@ -254,7 +262,7 @@ function watchTook() {
   return !!el;
 }
 // Follows the recording to its end: the game opens by itself when the box still shows, a hidden one says it
-// is ready; a failure goes to the bot's page with its last lines, as every command's does.
+// is ready; a failure goes to the bot's page with its reason, as every job's does.
 async function watchFollow(job) {
   for (;;) {
     await new Promise(r => setTimeout(r, 400));
@@ -266,10 +274,10 @@ async function watchFollow(job) {
     if (job.cancelled) return;
     if (showing) closeModal();
     if (out.state === "failed") {
-      S.failed = { bot: job.bot, what: "Recording a game", why: out.why || "" };
-      toast("Recording a game did not work: the reason is on " + job.bot + "'s page.", true);
+      S.failed = failure(job.bot, job.open === "scored" ? "Scoring the game" : "Recording a game", out);
+      toast(S.failed.what + " did not work: the reason is on " + job.bot + "'s page.", true);
       if (S.view === "bot" && S.bot === job.bot) updateHead();
-    } else if (out.state !== "done") toast(out.error || `The recording of ${job.bot} did not finish.`, true);
+    } else if (out.state !== "done") toast(out.error ? out : `The recording of ${job.bot} did not finish.`, true);
     else if (showing) watchShow(job.bot, { id: job.open || "last" });
     else toast(job.open === "scored" ? `The scored game for ${job.bot} is ready: Watch it play, then Score a real game.`
       : `The recorded game of ${job.bot} is ready: Watch it play, then The last recording.`);
@@ -289,7 +297,7 @@ ACTIONS["watch-recorded"] = el => { watchShow(WATCH.pick.bot, { id: el.dataset.r
 ACTIONS["watch-record"] = async () => {
   const { bot, size, seconds } = WATCH.pick, at = $("#watch-at").value;
   const out = await call("watch_record", bot, { size, seconds, at: at ? Number(at) : null });
-  if (out.error) return toast(out.error, true);
+  if (out.error) return toast(out, true);
   watchForgetFailure(bot);
   const length = WATCH_LENGTHS.find(([s]) => s === seconds);
   WATCH.job = { bot, since: Date.now(), text: `A ${size}v${size} game of ${length ? length[1] : seconds + " s"} is being played and recorded.`, cancelled: false };
@@ -301,9 +309,9 @@ ACTIONS["watch-score"] = async () => {
   const bot = WATCH.pick.bot;
   const chosen = await call("choose_game");
   if (chosen.cancelled) return;
-  if (chosen.error) return toast(chosen.error, true);
+  if (chosen.error) return toast(chosen, true);
   const out = await call("watch_score", bot, chosen.game);
-  if (out.error) return toast(out.error, true);
+  if (out.error) return toast(out, true);
   watchForgetFailure(bot);
   const name = chosen.game.split(/[\\/]/).pop();
   WATCH.job = { bot, since: Date.now(), text: `${name} is being scored with ${bot}'s rewards.`, cancelled: false, open: "scored" };
@@ -316,8 +324,8 @@ ACTIONS["watch-cancel"] = async () => {
   if (job) { job.cancelled = true; await call("stop_job", job.bot, "watch"); toast("The recording was stopped."); }
   return closeModal();
 };
-ACTIONS["watch-page"] = async () => { const out = await call("open_watch_page", WATCH.pick.bot); if (out.error) toast(out.error, true); return; };
-ACTIONS["watch-file"] = async () => { const out = await call("show_watch_file", WATCH.pick.bot); if (out.error) toast(out.error, true); return; };
+ACTIONS["watch-page"] = async () => { const out = await call("open_watch_page", WATCH.pick.bot); if (out.error) toast(out, true); return; };
+ACTIONS["watch-file"] = async () => { const out = await call("show_watch_file", WATCH.pick.bot); if (out.error) toast(out, true); return; };
 
 // ---------- the search box's commands, where the page has one ----------
 function watchCommands() {
@@ -325,7 +333,7 @@ function watchCommands() {
   const ready = () => S.view === "bot" && !!S.data && S.data.saves > 0;
   // "Watch it play" itself is the search's own entry.
   COMMANDS.push(
-    { id: "watch-live", label: "Watch live", keywords: "watch live viewer game now", about: "the bot's newest save plays on and on", command: "nitro watch {bot} --live", when: ready, run: () => watchShow(S.bot, { live: { follow: true } }) },
+    { id: "watch-live", label: "Watch live", keywords: "watch live viewer game now", about: "its newest save plays on and on", when: ready, run: () => watchShow(S.bot, { live: { follow: true } }) },
     { id: "watch-last", label: "Watch the last recording", keywords: "watch recording recorded game last replay", about: "the bot's newest recorded game", when: ready, run: () => watchShow(S.bot, { id: "last" }) },
   );
 }

@@ -20,9 +20,10 @@ next to the release's ready-made programs, and in every exported bot folder (`NO
   (`crates/nitro_bot`) uses it for the connection, the handshake and the packet types. The flatbuffers
   schema it builds on has no licence file, so it is used only through the MIT-licensed interface packages.
 - **High-Level Rocket League Replay Dataset** — Rolv Arild (`kaggle.com/datasets/rolvarild/high-level-rocket-league-replay-dataset`):
-  curated high-level ranked games and scrims from ballchasing.com. `nitro get-replays` downloads a copy of its 1v1
-  and 2v2 replays, re-hosted for download: the dataset is Rolv Arild's work, not NitroLearn's, and NitroLearn
-  ships none of the replays. (The copy is not online yet.)
+  curated high-level ranked games and scrims from ballchasing.com. `nitro get-replays` downloads 1v1 and 2v2 games
+  picked from it (every player Supersonic Legend), as the replays themselves or converted already, re-hosted for
+  download: the dataset is Rolv Arild's work, not NitroLearn's, and NitroLearn ships none of the replays.
+- **SSL duels and doubles sets** — Auro: the rest of the games `nitro get-replays` downloads, from ballchasing.com too.
 - **replicar** — Rolv Arild, MIT (Copyright (c) 2026 Rolv Arild). `github.com/Rolv-Arild/replicar`. Turns
   Rocket League replays into RocketSim states with the players' controls, for the replay copy
   (`crates/nitro_replicar` builds on its library). The release's ready-made programs include its own

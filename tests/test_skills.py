@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from nitro import _core
+from nitro import _core, skill_words
 from nitro.config import default_config
 from nitro.eval import load_side
 from nitro.learner import Learner
@@ -78,15 +78,44 @@ def test_results_are_read_against_the_bar_and_appended(tmp_path: Path) -> None:
     good = SkillResult("ball_touch", "time_to_touch", 2.0, "s", 3.0, False, 512, {"touch_rate": 0.9})
     weak = SkillResult("shot", "goal_rate", 0.2, "", 0.45, True, 512, {})
     assert good.above_bar and not weak.above_bar
-    assert "has the skill" in good.line() and "touch_rate 0.9" in good.line()
-    assert "not yet" in weak.line()
-    # A time is better lower: under the bar has it, over the bar not yet; a score keeps above and below.
+    # A time is better lower, a share higher.
     slow = SkillResult("ball_touch", "time_to_touch", 4.0, "s", 3.0, False, 512, {})
     strong = SkillResult("shot", "goal_rate", 0.6, "", 0.45, True, 512, {})
-    assert "(bar 3s; under the bar: has the skill)" in good.line()
-    assert "(bar 3s; over the bar: not yet)" in slow.line()
-    assert "(bar 0.45; above the bar: has the skill)" in strong.line()
-    assert "(bar 0.45; below the bar: not yet)" in weak.line()
+    assert good.line() == (
+        "Touch a ball at rest: over the bar - seconds until it touches 2s (bar: at most 3s); "
+        "touched it in 90%"
+    )
+    assert slow.line().endswith("not yet - seconds until it touches 4s (bar: at most 3s)")
+    assert strong.line().endswith("over the bar - share of tries scored 60% (bar: at least 45%)")
+    assert weak.line().endswith("not yet - share of tries scored 20% (bar: at least 45%)")
+    # Plain numbers only, also far from 1 and when nothing was measured.
+    others = {"time_to_first_touch": 6.0, "ball_y_after_touch": -4410.0, "time_to_goal": float("nan")}
+    duel = SkillResult("kickoff_duel", "first_touch_share", 0.0, "", 0.5, True, 512, others)
+    assert "-4,410" in duel.line() and "e+" not in duel.line() and "_" not in duel.line()
+    assert "scored after none" in duel.line()
+    # A near miss shows the decimals that make it one, and so does the table.
+    for near, said in (
+        (SkillResult("shot", "goal_rate", 0.447, "", 0.45, True, 512, {}), "44.7% (bar: at least 45%)"),
+        (
+            SkillResult("ball_touch", "time_to_touch", 3.04, "s", 3.0, False, 512, {}),
+            "3.04s (bar: at most 3s)",
+        ),
+        (
+            SkillResult("boost_pickup", "boost_collected", 39.6, "", 40.0, True, 512, {}),
+            "39.6 (bar: at least 40)",
+        ),
+    ):
+        assert ": not yet - " in near.line() and near.line().endswith(said)
+        assert skill_words.rows(near.line())[0]["value"] == said.split(" ")[0].rstrip("%s")
+    # The dashboard's table is read back from these lines.
+    read = skill_words.rows("\n".join(r.line() for r in (good, slow, strong, weak, duel)))
+    assert [(r["task"], r["value"] + r["unit"], r["bar"], r["has"], r["lower_is_better"]) for r in read] == [
+        ("ball_touch", "2s", "3", True, True),
+        ("ball_touch", "4s", "3", False, True),
+        ("shot", "60%", "45", True, False),
+        ("shot", "20%", "45", False, False),
+        ("kickoff_duel", "0%", "50", False, False),
+    ]
     path = tmp_path / "skills.csv"
     append_csv(path, 5_000_000, [good, weak], seed=1_000_001)
     append_csv(path, 10_000_000, [good], seed=1_000_001)
@@ -126,7 +155,9 @@ def test_a_saved_bot_is_scored_on_two_skills(tmp_path: Path) -> None:
     folder = RunFolder.create(tmp_path / "runs", "my-bot", settings)
     save(folder, 500)
     side = load_side(folder, None)
-    results = run_battery(side, ("ball_touch", "recovery", "fifty_fifty"), games=4, seed=3)
+    told: list[SkillResult] = []
+    results = run_battery(side, ("ball_touch", "recovery", "fifty_fifty"), games=4, seed=3, told=told.append)
+    assert told == results, "each as its drill ends"
     assert [r.task for r in results] == ["ball_touch", "recovery", "fifty_fifty"]
     for result in results:
         assert result.games == 4, "one situation per arena, the bot's car only"

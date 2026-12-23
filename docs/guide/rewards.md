@@ -55,7 +55,7 @@ these signs too.
 **Try these rewards** on the Rewards tab plays the bot as last saved, learning nothing, for a short while,
 and shows what each reward would pay it, changes not yet applied included. Nothing about the bot changes.
 It is the quick way to set weights so that no reward drowns out the others, especially for a bot copied
-from replays ([Learning from replays](replays.md)). From a terminal: `.\nitro reward-check <bot>`.
+from replays ([Learning from replays](replays.md)).
 
 ## Rewards without code
 
@@ -65,26 +65,20 @@ the ball" or "a goal", and weights), with nothing to install ([Rewards without c
 
 ## What each reward paid in a game
 
-`.\nitro watch my-first-bot --rewards --moments` adds a
-chart under the game: what each of the bot's rewards paid the followed car in every step (pay above the line,
-charges below), moving with the game. Click a spike to jump to the moment just before it; click a reward's
-name to hide it; R hides the chart. `--moments` keeps every car's exact state too: pause where the bot should
-have done better, follow its car, open Practice (top right) and press Practice this moment. The page saves a
-small file in your Downloads folder and shows the command that adds it to the bot's training starts, e.g.
-`.\nitro practice my-first-bot practice-20250101120000.csv --weight 0.2` (a bare file name is looked for in
-Downloads too; or straight from the recording:
-`.\nitro practice my-first-bot --at 12.5 --car 0`). "Place a start by hand" in the same panel lets you drag
-the car (and its nose, to turn it) and the ball on the field from above and type heights and speeds. The
-moments go into `practice_starts.csv` in the bot's folder, and its settings get one `snapshots` start with that
-weight; they are used from the bot's next start (`.\nitro resume`).
+Press **Watch it play** and record a game: under it is a chart of what each of the bot's rewards paid the
+followed car in every step (pay above the line, charges below), moving with the game. Click a spike to jump to
+the moment just before it; click a reward's name to hide it; R hides the chart.
+
+**Practise a moment it got wrong:** pause where the bot should have done better, follow its car, open
+**Practice** (top right) and press **Practice this moment**. It goes straight to the bot's training starts,
+used from its next start. **Place a start by hand** in the same panel lets you drag the car (and its nose, to
+turn it) and the ball on the field from above and type heights and speeds.
 
 ## What your rewards would pay a pro
 
-`.\nitro score-replay my-first-bot "D:\Replays\some game.replay"` (a
-replay converted with `.\nitro convert-replays`, or an `.rlpr` recording) pays every player of that real game with
-your bot's rewards, step by step, and opens it with the same reward chart, plus a table of what each reward paid
-each player. In the dashboard: Watch it play, then Score a real game. In the dashboard's own viewer, Practice this
-moment adds the moment to the bot straight away.
+Press **Watch it play**, then **Score a real game**, and pick a replay. Every player of that real game is paid
+with your bot's rewards, step by step, and it opens with the same reward chart, plus a table of what each reward
+paid each player. **Practice this moment** works here too.
 
 ## Rewards of your own
 
@@ -92,7 +86,7 @@ Rewards of your own are written in Rust and built into NitroLearn from the **Res
 button. [Your own rewards, in Rust](../your_own_rewards.md) shows how, starting from an example. Most people
 never need this.
 
-## In the settings file
+## For people who edit the settings file
 
 Each reward is a `[[rewards]]` block with its `name`, a `weight` and its own settings. `enabled = false` in a
 block leaves that reward out of the run while keeping its settings. `metrics.csv` shows what each reward paid

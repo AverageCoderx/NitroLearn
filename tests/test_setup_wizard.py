@@ -414,11 +414,13 @@ def test_uv_comes_from_its_pinned_wheel(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_the_pictures_follow_the_logo() -> None:
-    numbers = images.logo_numbers(
-        (PROJECT / "python" / "nitro" / "brand" / "logo.svg").read_text(encoding="utf-8")
-    )
-    assert numbers["back"] == "#141413" and numbers["gauge"] == "#FFD60A" and numbers["track"] == "#4D4A44"
-    assert numbers["stroke"] == 6 and len(numbers["needle"]) == 6 and numbers["hub"][:2] == (24, 27)
+    brand = PROJECT / "python" / "nitro" / "brand"
+    logo, icon = (images.shapes((brand / n).read_text(encoding="utf-8")) for n in ("logo.svg", "icon.svg"))
+    assert logo["fill"] == icon["fill"] == "#FF6329"
+    assert logo["plate"] is None and icon["plate"] == ("#080A0D", 10.5)
+    assert [len(part) for part in logo["mark"]] == [len(part) for part in icon["mark"]] == [4, 9]
+    with pytest.raises(SystemExit, match="shapes this script draws"):
+        images.shapes('<svg><path d="M0 0A15 15 0 1 1 4 4" fill="#FF6329"/></svg>')
 
 
 def test_no_nvidia_card_unticks_and_greys_the_graphics_card_part() -> None:
@@ -444,20 +446,84 @@ def test_a_running_nitrolearn_is_stopped_first_and_leftovers_are_said() -> None:
     assert "Result := NitroLearnStopped(ExpandConstant('{app}'), 'uninstalling');" in code
     stopped = code[code.index("function NitroLearnStopped") : code.index("function PrepareToInstall")]
     assert "MB_RETRYCANCEL" in stopped and "Stop and save" in stopped
+    assert "(' + Running" not in stopped, "no program names: the person knows NitroLearn"
     uninstall = code[code.index("procedure CurUninstallStepChanged") :]
-    assert "Left := LeftBehind(App);" in uninstall and "Restart the PC" in uninstall
+    assert "Left := LeftBehind(App);" in uninstall and "after a restart of the PC" in uninstall
+    assert "DeleteLeftBehind(App);" in uninstall, "Retry deletes them, not the person"
 
 
 def test_the_finish_page_and_messages_never_promise_what_was_not_made() -> None:
     """No Start menu shortcut made (not chosen, or it failed): the Finished page names the folder's own and
-    how to open the hidden folder; a stopped install says so. Messages give the folder's address to paste
-    into Run (Windows hides AppData in its file windows) and the checklist says how long it takes."""
+    how to open the hidden folder; a stopped install says so. No message sends anyone to look for a log: after
+    a stop, Yes shows it. The checklist says how long it takes."""
     code = _iss()[_iss().index("[Code]") :]
     finished = code[code.index("procedure CurPageChanged") : code.index("procedure CurStepChanged")]
     assert "(StepState('shortcuts') <> 'done')" in finished and "OpenFolderHint" in finished
     assert "not InstallSucceeded" in finished
     hint = code[code.index("function OpenFolderHint") : code.index("function StepState")]
     assert "Windows key and R" in hint and "ExpandConstant('{app}')" in hint
-    run = code[code.index("procedure RunInstallSteps") : code.index("function InstallSucceeded")]
-    assert run.count("OpenFolderHint") == 3 and "Shortcuts folder" not in run  # stopped, checked, noted
+    run = code[code.index("function RunInstallSteps") : code.index("function InstallSucceeded")]
+    assert "OpenFolderHint" not in run and "Shortcuts folder" not in run
+    assert "GetExceptionMessage + #13#10, True);\n    StopText := NoPowerShell;" in run, "raw: the log"
+    log = code[code.index("procedure OfferLog") : code.index("function RunInstallSteps")]
+    assert "'/select,\"' + LogFile" in log and "MB_YESNO, IDNO) = IDYES" in log
+    assert "if not Result then\n        OfferLog;" in run
+    assert "NoteFromSetup(NoteText)" in run
     assert "about 20 minutes" in code[code.index("procedure ShowSteps") :]
+
+
+def test_a_stopped_install_offers_retry_and_never_says_completing() -> None:
+    """A stop (the internet drops) asks Retry or Cancel and runs the steps again from a clean checklist; a
+    silent install takes Cancel, so it cannot go round for ever. The last page's heading says it too."""
+    code = _iss()[_iss().index("[Code]") :]
+    run = code[code.index("function RunInstallSteps") : code.index("function InstallSucceeded")]
+    stopped = next(line for line in run.splitlines() if "'Setup stopped: '" in line)
+    assert "ReasonWithRetry(StopText)" in stopped and "Retry carries on" in stopped
+    assert stopped.endswith("mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;")
+    for name in ("StopText", "NoteText", "DoctorText"):
+        assert run.index(f"{name} := '';") < run.index("ExecAndLogOutput"), "nothing left of the last round"
+    listed = code[code.index("procedure ListSteps") : code.index("procedure ShowSteps")]
+    for name in ("StepKeys", "StepTexts", "StepStates"):
+        assert f"SetArrayLength({name}, 0);" in listed
+    again = code[code.index("procedure CurStepChanged") :]
+    assert "Again := RunInstallSteps;\n    until not Again;" in again
+    finished = code[code.index("procedure CurPageChanged") : code.index("procedure CurStepChanged")]
+    assert "FinishedHeadingLabel.Caption := 'Setup did not finish'" in finished
+    assert "the bar stands still" in code[code.index("procedure ShowSteps") : code.index("procedure SetStep")]
+
+
+def test_the_retry_box_never_says_to_run_the_installer_again() -> None:
+    """The scripts' reasons say to run the installer again; beside a Retry button that is "press Retry"."""
+    code = _iss()[_iss().index("function ReasonWithRetry") : _iss().index("function NoteFromSetup")]
+    swaps = re.findall(r"StringChangeEx\(Result, '([^']+)', '([^']+)', True\);", code)
+    assert len(swaps) == 4
+    script = (PROJECT / "install.ps1").read_text(encoding="utf-8")
+    reasons = [line for line in script.splitlines() if re.search(r"Hint = '|return \"|Fail ['\"]", line)]
+    reasons = [line for line in reasons if "un the installer again" in line]
+    assert len(reasons) == 7, "three hints, the full disk, the space check and two damaged downloads"
+    hints = [steps.DOWNLOAD_HINT, steps.LOCKED_HINT, steps.HELP_HINT, steps.DAMAGED]
+    for reason in [*reasons, *hints, steps.disk_full(PROJECT)]:
+        said = reason
+        for old, new in swaps:
+            said = said.replace(old, new)
+        assert "installer again" not in said and re.search("[Pp]ress Retry", said)
+        if "drive with more room" in said:
+            assert "press Retry, or press Cancel and install NitroLearn on a drive with more room" in said
+
+
+def test_the_folder_page_asks_about_onedrive_and_a_long_path() -> None:
+    """The wizard asks what install.ps1 only asks when run by hand: about the same OneDrive folders and the
+    same length. A silent install goes on, and an installed NitroLearn is never asked to move."""
+    code = _iss()[_iss().index("[Code]") :]
+    script = (PROJECT / "install.ps1").read_text(encoding="utf-8")
+    synced = code[code.index("function InOneDrive") : code.index("function NextButtonClick")]
+    for name in re.findall(r"\$env:(OneDrive\w*)", script):
+        assert f"'{name}'" in synced
+    limit = re.search(r"LongestFolder = (\d+);", code)
+    assert limit is not None and f"$PSScriptRoot.Length -gt {limit[1]})" in script
+    page = code[code.index("function NextButtonClick") : code.index("function RunningFrom")]
+    installed, asked = page.split(
+        "else if not WizardSilent and not FileExists(AddBackslash(Dir) + 'Install NitroLearn.cmd') then"
+    )
+    assert "OneDrive" not in installed and "InOneDrive(Dir)" in asked and "> LongestFolder" in asked
+    assert asked.count("MB_YESNO, IDNO) <> IDYES;") == 2

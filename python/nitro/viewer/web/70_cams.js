@@ -205,11 +205,13 @@ NV.cams = (() => {
       need = Math.max(need, (across * weight + 0.07) / aspect, upright * weight + 0.07);
     };
     hold(ball, 1);
-    // Cars near the ball are kept in the picture; one far from the play does not pull the camera back.
+    // Cars near the ball are kept in the picture; one far from the play does not pull the camera back. At a
+    // kick-off (the ball at rest on the centre spot) every car counts: they all start far from it.
+    const kickoff = Math.hypot(ball.x, ball.z) < 0.5 && world.ball.vel.length() < 0.5;
     for (const car of world.cars) {
       if (car.demoed) continue;
       const far = Math.hypot(car.pos.x - ball.x, car.pos.z - ball.z);
-      const near = 1 - NV.smooth(NV.clamp((far - 18) / 22, 0, 1));
+      const near = kickoff ? 1 : 1 - NV.smooth(NV.clamp((far - 18) / 22, 0, 1));
       if (near > 0) hold(car.pos, 0.94 * near);
     }
     const tan = NV.clamp(need, 0.17, Math.max(0.5, 0.3 / aspect));

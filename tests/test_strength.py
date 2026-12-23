@@ -30,6 +30,7 @@ from nitro.strength import (
     rate,
     rate_save,
     read,
+    truncate,
     write,
 )
 
@@ -101,6 +102,26 @@ def test_an_anchors_rating_never_changes_once_pinned() -> None:
     rate(data, 20, lambda a: (90, 10, 0), pin=False)
     assert data["anchors"] == pinned and pinned[0]["rating"] == 0.0
     assert [r["agent_steps"] for r in data["ratings"]] == [10, 20]
+
+
+def test_going_back_drops_what_was_rated_after(tmp_path: Path) -> None:
+    path = tmp_path / FILE
+    truncate(path, 5)
+    assert not path.exists(), "a run without ratings gets no file"
+    rated = {
+        "anchors": [{"agent_steps": s, "rating": s * 10.0} for s in (1, 5, 9)],
+        "ratings": [{"agent_steps": s, "rating": 1.0, "low": 0.0, "high": 2.0} for s in (3, 5, 7, 9)],
+    }
+    write(path, rated)
+    truncate(path, 9)
+    assert read(path) == rated
+    truncate(path, 5)
+    left = read(path)
+    assert [a["agent_steps"] for a in left["anchors"]] == [1, 5]
+    assert [r["agent_steps"] for r in left["ratings"]] == [3, 5]
+    path.write_text("cut sho", encoding="utf-8")
+    truncate(path, 0)
+    assert path.read_text(encoding="utf-8") == "cut sho", "a file that does not read is left as it is"
 
 
 def test_the_chart_reads_the_file(tmp_path: Path) -> None:

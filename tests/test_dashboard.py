@@ -105,6 +105,24 @@ def test_every_setting_is_described_with_its_help_and_the_networks_settings_lock
     json.dumps(describe.describe(config, TINY, locked=True), allow_nan=False)  # the window can carry it
 
 
+def test_the_default_shown_is_the_settings_own_but_the_layer_sizes_show_the_starters() -> None:
+    """On a new bot's Settings tab, "Back to default" must not shrink its networks to the built-in size
+    that only old settings files and the practice tasks use."""
+    found = items(describe.describe(NitroConfig(), "", locked=False))
+    for path in ("model.policy", "model.value"):
+        assert found[path].pop("default") == [512, 512, 512], path
+        assert found[path].pop("value") == [256, 256, 256], "what a file that leaves it out gets"
+    wrong = [
+        path
+        for path, item in found.items()
+        if item.get("default") is not None
+        and "value" in item
+        and item["kind"] != "other"
+        and item["default"] != item["value"]
+    ]
+    assert wrong == [], "of the built-in settings every other default is their value"
+
+
 def test_values_from_the_window_are_checked_and_written_with_the_files_comments_kept(tmp_path: Path) -> None:
     config = parse_toml(TINY, NitroConfig, file=tmp_path / "t.toml", base_dir=ROOT)
     found = items(describe.describe(config, TINY, locked=False))
@@ -139,7 +157,7 @@ def test_changes_wait_for_apply_and_refuse_what_the_bot_cannot_take(tmp_path: Pa
     refused = api.stage("saved", "model.policy", "64, 64")
     assert "networks were made with this" in refused["error"], "fixed once the bot has saves"
     assert "whole number" in api.stage("saved", "env.tick_skip", "abc")["error"]
-    assert "smaller than tick_skip" in api.stage("saved", "env.tick_skip", "1")["error"], (
+    assert 'smaller than "Physics ticks per decision"' in api.stage("saved", "env.tick_skip", "1")["error"], (
         "the whole file is checked (the delay of 1 must be below the tick skip)"
     )
     assert api.stage("saved", "no.such", 1)["error"]
@@ -198,15 +216,109 @@ def test_notes_preferences_new_bots_and_copies(tmp_path: Path) -> None:
     assert api.new_bot("third", "no_such_preset")["error"]
 
 
+def test_a_bot_made_with_an_odd_name_opens_and_no_new_one_is_made(tmp_path: Path) -> None:
+    """`nitro train --name "my bot"` was once accepted: that bot opens; only folders in runs are bots."""
+    runs = tmp_path / "runs"
+    make_bot(runs, "my bot")
+    make_bot(runs, ".hidden")
+    make_bot(runs / "a", "b")
+    api = Api(ROOT, runs)
+    assert api.bot("my bot")["name"] == "my bot"
+    for name in ("a/b", ".hidden", "..", "", "no such", str(runs / "my bot")):
+        assert "is not a bot name" in api.bot(name)["error"], name
+    assert "letters, digits" in api.copy_bot("my bot", "my bot 2", False)["error"]
+
+
 def test_a_bot_with_broken_settings_is_listed_with_its_problem_not_a_crash(tmp_path: Path) -> None:
     runs = tmp_path / "runs"
     folder = make_bot(runs, "broken")
     folder.settings.write_text(TINY.replace("threads = 2", "threads = -5"), encoding="utf-8")
     api = Api(ROOT, runs)
     listed = api.home()["bots"][0]
-    assert listed["status"] == "problem" and "threads" in listed["problem"]
+    assert listed["status"] == "problem" and "threads" in listed["problem_details"]
+    assert "must be at least" in listed["problem"] and "env.threads" not in listed["problem"]
     shown = api.bot("broken")
-    assert shown["settings"] == [] and "threads" in shown["problem"]
+    assert shown["settings"] == [] and "threads" in shown["problem_details"]
+
+
+def test_one_bot_with_damaged_files_never_hides_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = tmp_path / "runs"
+    for name in ("cut", "gone", "list", "marker", "odd", "waiting", "well"):
+        make_bot(runs, name, saves=1)
+    api = Api(ROOT, runs)
+    api._reward_pending["waiting"] = []  # changes wait, and the file they are compared with is gone
+    (runs / "waiting" / "settings.toml").unlink()
+    (runs / "cut" / "run.json").write_text('{"settings_dir": "/ho', encoding="utf-8")
+    (runs / "gone" / "settings.toml").unlink()
+    (runs / "list" / "run.json").write_text("[]", encoding="utf-8")
+    summary = bots.summary
+
+    def fails_for_odd(folder: RunFolder) -> dict[str, Any]:
+        if folder.root.name == "odd":
+            raise TypeError("odd")
+        return summary(folder)
+
+    monkeypatch.setattr(bots, "summary", fails_for_odd)
+    for marker in ("[]", '{"pid": null}', '{"pid": "x"}', "7"):
+        (runs / "marker" / bots.RUNNING).write_text(marker, encoding="utf-8")
+        listed = {b["name"]: b for b in api.home()["bots"]}
+        assert {n: b["status"] for n, b in listed.items()} == {
+            **dict.fromkeys(("cut", "gone", "list", "odd", "waiting"), "problem"),
+            **dict.fromkeys(("marker", "well"), "stopped"),
+        }
+    for name, file in (("cut", "run.json"), ("list", "run.json"), ("gone", "settings.toml"), ("waiting", "")):
+        shown = api.bot(name)
+        assert shown["settings"] == [] and shown["damaged"] and "error" not in shown
+        assert file in shown["problem"] and "still" in shown["problem"]
+
+
+def test_a_bot_with_an_odd_file_opens_and_one_locked_for_a_moment_comes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = tmp_path / "runs"
+    folder = make_bot(runs, "one", saves=2)
+    api = Api(ROOT, runs)
+    (folder.root / "pretrained").mkdir()
+    for file in ("wandb_run.json", "pretrained/pretrain.json"):
+        for text in ("[]", "null"):
+            (folder.root / file).write_text(text, encoding="utf-8")
+            assert api.home()["bots"][0]["status"] == "stopped" and api.bot("one")["settings"], file
+    # A file nothing guards: the page still opens, and says so without Python's words.
+    with monkeypatch.context() as patch:
+        patch.setattr(bots, "newest", lambda _: [].get)  # type: ignore[attr-defined]
+        for shown in (api.home()["bots"][0], api.bot("one")):
+            assert shown["damaged"] and (shown["saves"], shown["agent_steps"]) == (2, 2000)
+            assert shown["problem"].endswith("cannot show it. Its saves are still in its folder.")
+        assert "damaged" in api.bot("one", {"settings": "x"})["error"], "an open page keeps its numbers"
+    read = Path.read_text
+    os.utime(folder.settings, (1, 1))  # changed: read again
+
+    def held(file: Path, *args: Any, **kwargs: Any) -> str:
+        if file == folder.settings:
+            raise PermissionError(13, "Permission denied", str(file))
+        return read(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", held)
+        shown = api.bot("one")
+        assert shown["damaged"] and "settings.toml right now; another program" in shown["problem"]
+        assert str(tmp_path) not in shown["problem"]
+    shown = api.bot("one")
+    assert shown["status"] == "stopped" and shown["settings"], "read again once the file is free"
+
+
+def test_a_line_of_the_settings_file_that_cannot_be_read_is_shown(tmp_path: Path) -> None:
+    folder = make_bot(tmp_path / "runs", "typo", TINY.replace("threads = 2", "threads = two  # of them"))
+    said = bots.listed_settings(folder)[1]
+    line = TINY.splitlines().index("threads = 2") + 1
+    assert said.startswith(f"Line {line} is not written the way") and "Nothing is lost" in said, said
+    details = bots.summary(folder)["problem_details"]
+    assert details.startswith(f"Line {line}:  threads = two\n    this line cannot be read"), details
+    folder.settings.write_bytes(TINY.encode() + b"# caf\xe9\n")  # saved as ANSI
+    assert "cannot read" in bots.listed_settings(folder)[1] and not bots.damaged(folder)
+    assert bots.summary(folder)["problem_actions"][0]["do"] == "repair_settings"
 
 
 def test_running_bots_are_found_by_their_marker_and_a_live_process(tmp_path: Path) -> None:
@@ -228,7 +340,7 @@ def test_charts_and_console_are_read_back(tmp_path: Path) -> None:
     shown = charts.view(folder, 0, None, points=100)
     assert set(shown["series"]) == {"steps_per_second", "reward_per_step"}
     points = shown["series"]["reward_per_step"]
-    assert len(points) == 100 and points[-1] == [100_000, 10.0], "at most 100 points, the newest as it is"
+    assert len(points) == 100 and points[-1] == [100_000, 9.905], "at most 100, the last the newest 20 rows'"
     assert points[0] == [600, pytest.approx(0.06)], "the first stretch (rows 1 to 11): the mean of its rows"
     assert bots.newest(folder)["agent_steps"] == 100_000
     # Bytes, so the offsets are the same on Windows (whose text files end lines with \r\n).
@@ -294,6 +406,7 @@ def test_a_bot_is_started_stopped_with_a_save_and_restarted_by_apply(tmp_path: P
         wait_for(lambda: bots.running(folder) is None, 180, "the save and stop")
         assert folder.complete_checkpoints(), "Stop saves first, as Ctrl+C once does"
         assert "Stop asked for from the dashboard" in read_console(folder.root, 0)[0]
+        assert bots.summary(folder)["ended"]["how"] == "stopped", "and its page says so"
         saved_steps = int(folder.complete_checkpoints()[-1].name)
 
         assert api.start("live") == {"started": True}, "the stopped trainer's process may still be ending"
@@ -361,6 +474,7 @@ def test_the_page_runs_on_the_python_side_with_no_errors(tmp_path: Path) -> None
             tab.wait_for_selector("text=is not a whole number")
             tab.click("[data-act=apply]")
             tab.click("[data-act=apply-go]")
+            tab.click("#pending [data-act=forget-refused]")  # the refused one stays named until it is cleared
             tab.wait_for_selector("#pending", state="hidden")
             assert RunFolder(runs / "shown").load_settings().ppo.policy_lr == 0.0002
         finally:
@@ -518,7 +632,7 @@ def test_values_the_window_cannot_take_are_refused_plainly(tmp_path: Path) -> No
         assert "finite" in api.stage("strict", "ppo.epochs", bad)["error"], bad
     item = {"kind": "path", "nullable": True}
     assert edits.convert(item, '"D:\\\\My replays"') == "D:\\\\My replays", "Copy as path's quotes go"
-    from nitro.dashboard.api import _finite
+    from nitro.dashboard.safe import finite as _finite
 
     assert _finite({"a": [float("inf"), 1.5], "b": float("nan")}) == {"a": [None, 1.5], "b": None}
 
@@ -536,11 +650,8 @@ def test_metrics_are_read_from_where_the_last_read_stopped(tmp_path: Path) -> No
         out.write("300,3,10,0.7,0.2,-0.2,1,z\n400,4,1")  # the last line still being written
     grown = bots.metrics(folder)
     assert grown is first and grown.count == 3 and grown.offset > read, "only the new whole line was read"
-    assert [p[1] for p in charts.view(folder, 0, ["reward_per_step"])["series"]["reward_per_step"]] == [
-        0.5,
-        0.6,
-        0.7,
-    ]
+    points = charts.view(folder, 0, ["reward_per_step"])["series"]["reward_per_step"]
+    assert points == [[100, 0.5], [200, 0.6], [300, 0.7]]
     shares = dashboard_rewards.shares(folder, 15.0)
     assert shares["rewards"][0]["label"] == "touch" and shares["agent_steps"] == 200
     folder.metrics.unlink()
@@ -586,7 +697,7 @@ def test_the_page_keeps_what_is_typed_and_says_what_is_wrong(tmp_path: Path) -> 
             open_bot(tab, "broken")
             tab.click("[data-tab=settings]")
             tab.wait_for_selector("text=The settings file has a mistake")
-            assert tab.is_visible("#tab [data-act=open-settings]")
+            assert tab.is_visible("#tab [data-do*=open_settings_file]")
         finally:
             browser.close()
     assert errors == []
@@ -696,9 +807,9 @@ def test_a_refused_value_stays_with_its_own_bot(tmp_path: Path) -> None:
     assert errors == []
 
 
-def test_waiting_start_changes_count_on_the_garage_card(tmp_path: Path) -> None:
-    """A bot with only game-start changes waiting showed none on its Garage card, whose Start button then
-    said to apply or discard the waiting changes first."""
+def test_waiting_start_changes_count_on_its_row(tmp_path: Path) -> None:
+    """A bot with only game-start changes waiting showed none in its row of the Bots page, whose Start button
+    then said to apply or discard the waiting changes first."""
     runs = tmp_path / "runs"
     make_bot(runs, "starts")
     api = Api(ROOT, runs)

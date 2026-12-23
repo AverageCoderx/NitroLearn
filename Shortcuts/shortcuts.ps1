@@ -1,5 +1,6 @@
 # The double-click shortcuts in this folder: each .cmd file runs this script with one
-# action, asks its questions in plain English, then runs the `nitro` command for you.
+# action, asks its questions in plain English, then runs the `nitro` command for you. NitroLearn's window
+# (Open the dashboard) does all of this and more; these stay for people who like them.
 # Your own settings files live in my-settings\ (never changed by updates); the presets stay as shipped.
 #
 # For tests: NITRO_SHORTCUTS_ANSWERS="1;my-run" answers the questions in order, and
@@ -40,9 +41,18 @@ function Invoke-Nitro([string[]]$Arguments) {
     $script:Code = 0
     if ($DryRun) { Write-Host "would run: nitro $shown"; return }
     Write-Host ''
-    Write-Host "Running: .\nitro $shown" -ForegroundColor DarkGray
     & (Join-Path $Root 'nitro.cmd') @Arguments
     $script:Code = $LASTEXITCODE
+    if ($script:Code -ne 0 -and $Arguments[0] -ne 'check-settings') {
+        Write-Host ''
+        Write-Host 'It did not work. Your bots and saves are safe. Open NitroLearn (Open the dashboard) and press "Check this PC" at the top: it says what to fix.' -ForegroundColor Yellow
+    }
+}
+
+function Stop-ByHand {
+    Write-Host 'To stop and save: open NitroLearn (Open the dashboard) and press Stop and save on this bot, or'
+    Write-Host 'press Ctrl+C once in this window and wait for "Saved". Closing this window instead loses the'
+    Write-Host 'training since the last save.'
 }
 
 function Open-Thing([string]$Path) {
@@ -99,12 +109,16 @@ function Pick-Settings([string]$Title) {
     return Pick-File $Root
 }
 
-function Pick-Run([string]$Title) {
-    $found = @()
+function Find-Runs {
+    # The bots' folders, the one used last first.
     if (Test-Path -LiteralPath $Runs) {
-        $found = @(Get-ChildItem -LiteralPath $Runs -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'run.json') } |
-            Sort-Object LastWriteTime -Descending)
+        Get-ChildItem -LiteralPath $Runs -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'run.json') } |
+            Sort-Object LastWriteTime -Descending
     }
+}
+
+function Pick-Run([string]$Title) {
+    $found = @(Find-Runs)
     if ($found.Count -eq 0) { Stop-With "There are no runs yet in $Runs. Start one with 'Train a new bot'." }
     $items = foreach ($run in $found) {
         $saves = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'checkpoints') -Directory -ErrorAction SilentlyContinue |
@@ -164,13 +178,21 @@ switch ($Action) {
         Edit-Settings $target
     }
     'edit-settings' {
-        if (-not (Test-Path -LiteralPath $Mine) -or @(Get-ChildItem -LiteralPath $Mine -Filter '*.toml').Count -eq 0) {
+        # Your own files, then each bot's copy: a bot that has trained only follows its copy.
+        $items = @()
+        if (Test-Path -LiteralPath $Mine) {
+            foreach ($file in Get-ChildItem -LiteralPath $Mine -Filter '*.toml' | Sort-Object LastWriteTime -Descending) {
+                $items += [pscustomobject]@{ Label = $file.Name; Path = $file.FullName }
+            }
+        }
+        foreach ($run in Find-Runs) {
+            $copy = Join-Path $run.FullName 'settings.toml'
+            if (Test-Path -LiteralPath $copy) { $items += [pscustomobject]@{ Label = "bot: $($run.Name)"; Path = $copy } }
+        }
+        if ($items.Count -eq 0) {
             Stop-With "You have no settings files of your own yet. Make one with 'New settings file' (the presets stay as shipped, so updates never clash with your changes)."
         }
-        $items = foreach ($file in Get-ChildItem -LiteralPath $Mine -Filter '*.toml' | Sort-Object LastWriteTime -Descending) {
-            [pscustomobject]@{ Label = $file.Name; Path = $file.FullName }
-        }
-        Edit-Settings (Choose 'Which settings file?' @($items) '1').Path
+        Edit-Settings (Choose 'Which settings file? (A bot that has trained already uses its own: pick "bot: ...")' $items '1').Path
     }
     'train' {
         $settings = Pick-Settings 'Which settings should the new bot train with?'
@@ -183,16 +205,14 @@ switch ($Action) {
         }
         Write-Host ''
         Write-Host "Training '$name'. The progress page opens in your browser after the first few minutes."
-        Write-Host 'To stop and save: press Ctrl+C once in this window and wait for "Saved" (if Windows then asks'
-        Write-Host '"Terminate batch job (Y/N)?", either answer is fine). Closing the window instead loses the'
-        Write-Host 'training since the last save.'
+        Stop-ByHand
         Open-Report-When-Ready (Join-Path (Join-Path $Runs $name) 'report.html')
         Invoke-Nitro @('train', $settings, '--name', $name)
         exit $script:Code
     }
     'resume' {
         $name = Pick-Run 'Which run should continue?'
-        Write-Host 'To stop and save: press Ctrl+C once and wait for "Saved".'
+        Stop-ByHand
         Open-Report-When-Ready (Join-Path (Join-Path $Runs $name) 'report.html')
         Invoke-Nitro @('resume', $name)
         exit $script:Code
@@ -224,7 +244,10 @@ switch ($Action) {
         # it (nitro.dashboard.winapp open: tools, caches and temporary files inside this folder), so this
         # window can close at once.
         $pythonw = Join-Path $Root '.venv\Scripts\pythonw.exe'
-        if (-not (Test-Path -LiteralPath $pythonw)) { Stop-With 'NitroLearn is not installed yet: double-click "Install NitroLearn.cmd" in its folder.' }
+        if (-not (Test-Path -LiteralPath $pythonw)) {
+            if (Test-Path -LiteralPath (Join-Path $Root 'unins000.exe')) { Stop-With 'NitroLearn is not fully installed. Run NitroLearn-Setup again and choose this folder. Your bots stay.' }
+            Stop-With 'NitroLearn is not fully installed. Double-click "Install NitroLearn.cmd" in its folder. Your bots stay.'
+        }
         . (Join-Path $Root 'tools\env.ps1')
         if ($DryRun) { Write-Host 'would run: pythonw -m nitro.dashboard.winapp open'; exit 0 }
         Start-Process -FilePath $pythonw -ArgumentList @('-m', 'nitro.dashboard.winapp', 'open') -WorkingDirectory $Root

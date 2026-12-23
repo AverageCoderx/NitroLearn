@@ -323,6 +323,29 @@ def test_a_refused_import_writes_nothing(tmp_path: Path) -> None:
     assert not any(tmp_path.iterdir())
 
 
+def test_a_refused_import_says_so_first() -> None:
+    """Nothing was carried over, so the reasons come first and the lists after; a parity check that failed is
+    near the top. An import that worked reads as before."""
+    plan = gi.build_plan(gi.read_save(SAVES / "advanced_shared"), None)
+    assert plan.refused
+    parity = gi.Parity(10, 0.5, 0.1, 0.5)
+    plan.exact.append("the networks")
+    lines = gi.Report(plan, parity, None, 0).lines()
+    assert lines[0] == "Nothing was made. This bot cannot be brought over because:"
+    assert lines[1] == f"  - {plan.refused[0]}" and lines[1 + len(plan.refused)] == parity.line()
+    assert lines.index("What was found in it:") < lines.index("  Carried over exactly:")
+    plan.refused.clear()
+    lines = gi.Report(plan, parity, None, 0).lines()
+    assert lines[0] == "Carried over exactly:" and lines[-1] == parity.line()
+
+
+def test_a_wrong_project_folder_is_named(tmp_path: Path) -> None:
+    with pytest.raises(
+        gi.GigaLearnImportError, match=r"no folder called .*nothere\. The project folder is the one"
+    ):
+        gi.import_bot(SAVES / "advanced_shared", tmp_path / "nothere", "ported", tmp_path / "runs")
+
+
 def test_an_existing_name_is_refused(tmp_path: Path) -> None:
     (tmp_path / "taken").mkdir()
     with pytest.raises(gi.GigaLearnImportError, match="already exists"):
@@ -335,9 +358,11 @@ def test_the_command_prints_why_it_refuses(tmp_path: Path, capsys: pytest.Captur
     code = main(["import-gigalearn", str(SAVES / "advanced_shared"), "--into", "x", "--runs", str(tmp_path)])
     assert code == 1
     out = capsys.readouterr().out
-    assert "Cannot import:" in out and "--activation" in out
+    assert (
+        out.startswith("Nothing was made. This bot cannot be brought over because:") and "--activation" in out
+    )
     assert main(["import-gigalearn", str(tmp_path), "--into", "x", "--runs", str(tmp_path)]) == 1
-    assert "holds no GigaLearn save" in capsys.readouterr().err
+    assert "There is no GigaLearn bot in" in capsys.readouterr().err
 
 
 def test_an_own_reward_with_other_code_is_not_mapped_by_its_name() -> None:
@@ -507,7 +532,7 @@ def test_a_header_the_reader_cannot_follow_does_not_stop_the_import(tmp_path: Pa
 
 
 def test_a_name_that_is_not_one_folder_is_refused_first(tmp_path: Path) -> None:
-    for name in ("../out", "a/b", ""):
+    for name in ("../out", "a/b", "", "my bot", "CON"):
         with pytest.raises(gi.GigaLearnImportError, match="name"):
             gi.import_bot(SAVES / "advanced_shared", PROJECT, name, tmp_path / "runs")
     assert not (tmp_path / "out").exists()

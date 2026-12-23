@@ -15,6 +15,12 @@ def _no_installed_rlbot(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_rtx_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new bot's precision follows this PC's card: the tests see none unless they say so."""
+    monkeypatch.setattr("nitro.dashboard.machine.rtx_card", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _github_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The dashboard's page asks for a newer release when it opens: in the tests GitHub is never reached (the
     check finds it offline and says nothing), unless a test answers for it."""

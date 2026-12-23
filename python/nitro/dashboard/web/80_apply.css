@@ -22,7 +22,13 @@
 #pending .change .k { font-size: 11.5px; color: var(--band-dim); }
 .apply-list .k { font-size: 11.5px; color: var(--dim); }
 #pending .change .v, .apply-list .v { overflow-wrap: anywhere; text-align: right; }
+#pending .change .old { color: var(--band-dim); }
+.apply-list .old { color: var(--dim); }
+#pending .refused { padding: 0 28px 10px; font-size: 13px; color: var(--band-bad); }
+#pending .row > .refused { flex: 1 1 200px; min-width: 0; padding: 0; }
+#pending .refused .more { color: inherit; }
+.modal .refused { font-size: 13.5px; color: var(--bad-text); }
 .apply-list { display: flex; flex-direction: column; max-height: 40vh; overflow: auto; border-top: 3px solid var(--text); }
-.apply-list > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+.apply-list > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 5px 16px; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
 .apply-list > div:last-child { border-bottom: 0; }
-@media (max-width: 1000px) { #pending > .row, #pending .list { padding-left: 16px; padding-right: 16px; } }
+@media (max-width: 1000px) { #pending > .row, #pending > .refused, #pending .list { padding-left: 16px; padding-right: 16px; } }

@@ -34,7 +34,7 @@ def open_chromium(playwright: Any) -> Any:
 
 
 def open_bot(tab: Any, name: str = "") -> None:
-    """In the dashboard's page: goes to the Garage and opens the bot called `name` (the first listed when
+    """In the dashboard's page: goes to the Bots page and opens the bot called `name` (the first listed when
     none is named)."""
     tab.click(".nav [data-go=home]")
     tab.click(f"#main [data-bot='{name}']" if name else "#main [data-bot] >> nth=0")

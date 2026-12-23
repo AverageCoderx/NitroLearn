@@ -178,9 +178,9 @@ def test_unusual_but_valid_settings_layouts_are_rewritten() -> None:
 
 def test_a_surgery_that_cannot_rewrite_the_settings_leaves_nothing_behind(tmp_path: Path) -> None:
     folder, _ = saved_run(tmp_path, "model.policy = [8, 8]\nmodel.value = [8]\n[run]\nseed = 4\n")
-    with pytest.raises(SurgeryError, match="could not be written into the settings file") as info:
+    with pytest.raises(SurgeryError, match="cannot widen by itself") as info:
         widen_run(tmp_path / "runs", "small", 2)
-    assert "Nothing was written" in str(info.value)
+    assert "Nothing was changed" in str(info.value)
     assert sorted(p.name for p in (tmp_path / "runs").iterdir()) == ["small"], "no new or half-made folder"
     assert folder.load_settings().model.policy == (8, 8)
 

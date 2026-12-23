@@ -13,13 +13,26 @@ function ready() {
     const timer = setInterval(() => { if (bridge()) { clearInterval(timer); resolve(); } }, 50);
   });
 }
+// While a mouse button is down no answer goes on, so that nothing is drawn anew under it: a button replaced
+// between the press and the release would lose its click. (A match on show, S.resting, is not held up.)
+let mouseHeld = false, released = [];
+function letGo() {
+  if (!mouseHeld) return;
+  mouseHeld = false;
+  setTimeout(() => { if (mouseHeld) return; const waiting = released; released = []; waiting.forEach(go => go()); });  // after the click
+}
+document.addEventListener("mousedown", () => { mouseHeld = true; }, true);
+for (const kind of ["mouseup", "dragend", "contextmenu"]) document.addEventListener(kind, letGo, true);
+document.addEventListener("mousemove", e => { if (!e.buttons) letGo(); }, true);  // let go outside the window
+window.addEventListener("blur", letGo);
 async function call(method, ...args) {
   await ready();
   try {
     const out = await bridge()[method](...args);
+    if (mouseHeld && !S.resting) await new Promise(r => released.push(r));
     return out || {};
   } catch (err) {
-    return { error: String(err && err.message || err) };
+    return { error: "NitroLearn did not answer. Try again; if it happens again, close NitroLearn and open it again", details: String(err && err.message || err) };
   }
 }
 
@@ -39,7 +52,8 @@ function put(el, html) {
   if (!el || el.__html === html) return false;
   el.__html = html; el.innerHTML = html; return true;
 }
-// Runs `draw` and gives the focused field back its focus, its cursor and any text typed but not yet sent.
+// Runs `draw` and gives the focused element (by its id) back its focus, its cursor and any text typed but not
+// yet sent. The page stays where it was scrolled to.
 function keepFocus(draw) {
   const a = document.activeElement, id = a && a.id, typing = a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA");
   const value = typing ? a.value : null, start = typing ? a.selectionStart : null, end = typing ? a.selectionEnd : null;
@@ -47,7 +61,7 @@ function keepFocus(draw) {
   const el = id && document.getElementById(id);
   if (!el || el === a) return;
   if (typing && el.value !== value) el.value = value;
-  el.focus();
+  el.focus({ preventScroll: true });
   try { if (start != null) el.setSelectionRange(start, end); } catch (err) { /* not a text field */ }
 }
 function steps(n) {
@@ -66,18 +80,27 @@ function ago(t) {
   if (s < 86400 * 2) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " days ago";
 }
+// A past moment as "2 h ago (Dec 21, 23:01)".
+function agoAt(t) {
+  const at = new Date(t * 1000);
+  return `${ago(t)} (${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`;
+}
 function duration(s) {
   s = Math.max(0, Math.round(s || 0));
   const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
   return h ? h + " h " + m + " min" : m + " min";
 }
 const STATUS = { training: "Training", stopped: "Stopped", starting: "Starting", copying: "Learning from replays", problem: "Settings problem" };
+// Whether a problem ended the bot's training and it has not been started since.
+function endedBadly(b) { return b.status === "stopped" && !b.checking && !b.applying && !!b.ended && b.ended.how === "problem"; }
 function statusWord(b) {
   if (b.stopping) return "Stopping";
   if (b.checking) return "Trying rewards";
+  if (b.status === "problem" && b.damaged) return "File problem";
+  if (endedBadly(b)) return "Stopped by a problem";
   if (b.status === "stopped" && copiedOnly(b)) return "Replays copied";
   if (b.status === "stopped" && b.copy_so_far) return "Copied part-way";
-  return b.status === "stopped" && !b.saves ? "Not started" : (STATUS[b.status] || b.status);
+  return b.status === "stopped" && !b.saves && !b.agent_steps ? "Not started" : (STATUS[b.status] || b.status);
 }
 // Whether training on this PC runs on the processor alone (no graphics card it can use); false when unknown.
 function noCard() { const m = S.home && S.home.machine; return !!m && m.graphics_card === false; }
@@ -87,7 +110,7 @@ function firstRoundWord() { return "Waiting for its first round of training" + (
 const STOPPING = "Stopping – saving after this step";
 function copiedOnly(b) { return b.copied_replays && b.saves && !b.agent_steps && !b.copy_so_far; }
 // What the start button does, in its words (bots.start_state): "Start from my-bot (save at 250.0M steps)", "Start
-// training from scratch", "Carry on training", "Copy replays".
+// training", "Carry on training", "Copy replays".
 function startWord(b) { return b.start_word || "Start training"; }
 function statusLine(b) {
   if (b.stopping) return STOPPING;
@@ -95,9 +118,9 @@ function statusLine(b) {
   if (b.status === "training") return "Training · " + b.team_size + "v" + b.team_size;
   if (b.status === "copying") return "Learning from replays";
   if (b.status === "starting") return "Starting";
-  if (b.status === "problem") return "Settings problem";
+  if (b.status === "problem") return statusWord(b);
   if (b.checking) return "Trying rewards";
-  return (copiedOnly(b) ? "Replays copied" : b.copy_so_far ? "Copied part-way" : b.saves ? "Stopped" : "Not started") + (b.team_size ? " · " + b.team_size + "v" + b.team_size : "");
+  return (copiedOnly(b) ? "Replays copied" : b.copy_so_far ? "Copied part-way" : b.saves || b.agent_steps ? "Stopped" : "Not started") + (b.team_size ? " · " + b.team_size + "v" + b.team_size : "");
 }
 
 const ICON = {
@@ -159,10 +182,10 @@ function draftOr(key, saved) { return Object.prototype.hasOwnProperty.call(S.dra
 
 // ---------- state ----------
 const S = {
-  home: BOOT, view: "home", bot: null, data: null, tab: "overview", query: "",
+  home: BOOT && BOOT.error ? null : BOOT, homeError: (BOOT && BOOT.error) || "", view: "home", bot: null, data: null, tab: "overview", query: "",
   open: { run: true, ppo: true, env: true }, errors: {}, notesOpen: {}, helpOpen: {},
   consoleNext: 0, consoleText: "", showChanges: false, theme: (BOOT && BOOT.prefs && BOOT.prefs.theme) || "dark",
-  rw: null, rwKinds: null, rwQuery: "", rwWindow: 60, rwNotesOpen: {}, rwAbout: {}, rwCatMore: {}, ls: null, lsMore: {}, wiz: null,
+  rw: null, rwKinds: null, rwQuery: "", rwWindow: 60, rwNotesOpen: {}, rwAbout: {}, rwCatMore: {}, rwMore: {}, rwKept: {}, ls: null, lsMore: {}, wiz: null,
   typed: {}, drafts: {}, discards: 0, failed: null,
   // How long Try these rewards plays: shorter where training runs on the processor alone.
   rwTrySteps: BOOT && BOOT.machine && BOOT.machine.graphics_card === false ? 250000 : 1000000,

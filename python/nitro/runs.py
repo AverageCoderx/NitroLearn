@@ -10,6 +10,7 @@ saved networks are built for.
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ import re
 import shutil
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,8 +27,9 @@ from typing import Any
 
 from nitro import _core
 from nitro.config import NitroConfig
-from nitro.config.loader import ConfigError, ConfigIssue, KeyLocator, parse_toml
-from nitro.config.schema import PROJECT
+from nitro.config.loader import NOT_UTF8, ConfigError, ConfigIssue, KeyLocator, parse_toml
+from nitro.config.schema import PROJECT, ModelConfig
+from nitro.typed import COMMAND, in_window
 
 _CHECKPOINT = re.compile(r"^\d{12}$")
 _KEPT = "kept"  # a checkpoint with this file is never pruned
@@ -104,8 +107,6 @@ def new_run_info(**info: Any) -> dict[str, Any]:
 def with_old_defaults(config: NitroConfig, info: dict[str, Any], text: str) -> NitroConfig:
     """`config` with the old value of every setting in NEW_DEFAULTS that the bot (`info`, its run.json) was
     not made with and its settings file (`text`) leaves out."""
-    import tomllib
-
     given = tomllib.loads(text)
     made_with = info.get("new_defaults", [])
     for path, old in NEW_DEFAULTS.items():
@@ -123,6 +124,27 @@ def fixed_settings(config: NitroConfig) -> dict[str, Any]:
         section, name = path.split(".")
         values[path] = getattr(getattr(config, section), name)
     return values
+
+
+def with_settings(config: NitroConfig, changes: dict[str, Any]) -> NitroConfig:
+    """`config` with `changes` (section.name -> value as a save or a settings file holds it: lists for
+    tuples)."""
+    for path, value in changes.items():
+        section, name = path.split(".")
+        held = tuple(value) if isinstance(value, list) else value
+        part = dataclasses.replace(getattr(config, section), **{name: held})
+        config = dataclasses.replace(config, **{section: part})
+    return config
+
+
+def _layers(text: str) -> list[Any] | None:
+    """The layer sizes of the settings file `text`; None when it cannot be read (loading it says why)."""
+    try:
+        model = tomllib.loads(text).get("model", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    built_in = ModelConfig()
+    return [model.get(name, list(getattr(built_in, name))) for name in ("shared", "policy", "value")]
 
 
 def reads_any_cars(saved: dict[str, Any], config: NitroConfig) -> bool:
@@ -234,7 +256,14 @@ def setting_changes(
 
 
 class UnreadableSave(Exception):
-    """A save that cannot be read, in plain words: which, where, and what to do."""
+    """A save that cannot be read, in plain words: which, where, and what to do. `in_window`: the same for the
+    dashboard, without paths and commands to type."""
+
+    def __init__(self, words: str, in_window: str, locked: bool = False) -> None:
+        super().__init__(words)
+        self.in_window = in_window
+        self.reader = ""  # what the reader of the file said, for "Show details"
+        self.locked = locked  # only held by another program or not ours to open: not damaged
 
 
 def unreadable_reason(err: BaseException) -> str:
@@ -246,6 +275,14 @@ def unreadable_reason(err: BaseException) -> str:
     return "it is damaged or cut short (as by a crash, a power cut or a full disk while it was written)"
 
 
+def _readers(bad: list[tuple[Path, BaseException]]) -> str:
+    """What PyTorch or the system said of each save it could not read, a line each."""
+    return "\n".join(
+        f"The save at {int(path.name):,} steps: {type(err).__name__}: {str(err).partition(chr(10))[0][:300]}"
+        for path, err in bad
+    )
+
+
 def _warn(line: str) -> None:
     print(f"WARNING: {line}", file=sys.stderr, flush=True)
 
@@ -254,11 +291,55 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# A new bot's name: a folder on any system, and a word a command takes without quotes.
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# Names Windows keeps for devices (and drops a trailing dot), so no folder can have them.
+_RESERVED = {"con", "prn", "aux", "nul", *(f"{port}{i}" for port in ("com", "lpt") for i in range(1, 10))}
+
+
+def name_problem(name: str) -> str:
+    """Why a new bot cannot be called `name`, or "". Names of bots already there are not held to this."""
+    if len(name) > 64:
+        return f"a bot's name is at most 64 characters ({len(name)} given)"
+    if not NAME.fullmatch(name):
+        return (
+            "a bot's name uses letters, digits, '-', '_' and '.' (no spaces) and starts with a letter "
+            "or digit"
+        )
+    if name.endswith(".") or name.split(".")[0].lower() in _RESERVED:
+        return f"'{name}' cannot name a folder on Windows: pick another name"
+    return ""
+
+
+def bot_names(runs: Path) -> list[str]:
+    """The bots in `runs`, the one changed last first."""
+    found = [p.parent for p in runs.glob("*/run.json") if not p.parent.name.startswith(".")]
+    return [p.name for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)]
+
+
+def bots_hint(name: str, runs: Path) -> str:
+    """The bot probably meant by `name`, and the bots there are (the first 10)."""
+    names = bot_names(runs)
+    if not names:
+        return "There are no bots there yet."
+    lower = {n.lower(): n for n in reversed(names)}
+    close = difflib.get_close_matches(re.split(r"[\\/]", name)[-1].lower(), list(lower), n=1, cutoff=0.6)
+    meant = f"Did you mean {lower[close[0]]}? " if close else ""
+    more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+    return f"{meant}Your bots: {', '.join(names[:10])}{more}."
+
+
+def no_run(name: str, runs: Path) -> str:
+    """What to say when there is no bot called `name` in `runs`."""
+    return f"There is no run called '{name}' in {runs.resolve()}. {bots_hint(name, runs)}"
+
+
 def resume_command(folder: RunFolder) -> str:
     """The command that carries on `folder`'s run, with --runs when its runs folder is not the default."""
-    runs = folder.root.parent
+    runs, name = folder.root.parent, folder.root.name
     elsewhere = runs.resolve() != Path("runs").resolve()
-    return f"nitro resume {folder.root.name}" + (f' --runs "{runs}"' if elsewhere else "")
+    quoted = name if NAME.fullmatch(name) else f'"{name}"'
+    return f"{COMMAND} resume {quoted}" + (f' --runs "{runs}"' if elsewhere else "")
 
 
 def _moved(saved: Any, current: Any) -> bool:
@@ -308,7 +389,7 @@ def source_paths(name: str, runs: Path) -> list[Path]:
 def _toml(value: Any) -> str:
     if isinstance(value, bool):
         return str(value).lower()
-    if isinstance(value, tuple):
+    if isinstance(value, tuple | list):
         return f"[{', '.join(map(_toml, value))}]"
     return f'"{value}"' if isinstance(value, str) else str(value)
 
@@ -382,10 +463,31 @@ class RunFolder:
         info = json.loads(self.info.read_text(encoding="utf-8"))
         return Path(info["settings_dir"]) / info["settings_file"] if info.get("settings_file") else None
 
-    def refresh_settings(self) -> str | None:
-        """For a run with no save yet: when the settings file it was made from changed since and the run's
-        own copy did not, the copy becomes that file again (the run has nothing its networks must keep). A
-        sentence saying what was done, or what to do when both changed; None when nothing changed."""
+    def copy_settings(self, text: str, theirs: dict[str, Any]) -> None:
+        """The run's copy becomes `text` (the file it was made from) with `theirs`, what the run takes over
+        from the bot it starts from, written in. run.json keeps what both said, so `refresh_settings` can
+        tell a copy the user edited from one only NitroLearn wrote."""
+        from nitro.dashboard import edits
+
+        copy = edits.written(text, theirs) if theirs else text
+        edits.save(self.settings, copy)
+        info = json.loads(self.info.read_text(encoding="utf-8"))
+        info |= {"settings_copied": _digest(text), "settings_written": _digest(copy)}
+        edits.save(self.info, json.dumps(info))
+
+    def refresh_settings(
+        self, theirs: Callable[[NitroConfig], dict[str, Any] | None] | None = None
+    ) -> str | None:
+        """For a run with no save yet: when the settings file it was made from changed since and the user did
+        not edit the run's own copy, the copy becomes that file again (the run has nothing its networks must
+        keep). `theirs` says what a run started with `nitro train --from` takes over from that bot under the
+        changed settings; None: that bot cannot be read now, and the file waits. Not when an update gave one
+        of NitroLearn's own files other layer sizes: nobody asked for another size of this run, and networks
+        it starts from fit only the old ones. A sentence saying what was done or what to do;
+        None when nothing changed. Raises ConfigError when a run started with --from finds mistakes in the
+        changed file."""
+        from nitro.dashboard import edits
+
         info = json.loads(self.info.read_text(encoding="utf-8"))
         original = self.started_with()
         if original is None or self.complete_checkpoints():
@@ -395,20 +497,108 @@ class RunFolder:
             copy = self.settings.read_text(encoding="utf-8-sig")
         except OSError:
             return None
-        if text == copy:
+        if text == copy or _digest(text) == info.get("settings_copied"):  # that file did not change
             return None
-        if _digest(copy) != info.get("settings_copied"):
+        if _digest(copy) != info.get("settings_written", info.get("settings_copied")):
             return (
                 f"{original} changed since this run was made, but the run's own copy ({self.settings}) was "
                 f"changed too, so the run uses its copy. To start it again from {original} instead, delete "
-                f"the folder {self.root} and run: nitro train {original} --name {self.root.name}"
+                f"the folder {self.root} and run: {self._train_command(original, text, copy)}"
             )
-        self.settings.write_text(text, encoding="utf-8")
-        self.info.write_text(json.dumps({**info, "settings_copied": _digest(text)}), encoding="utf-8")
+        taken: dict[str, Any] = {}
+        if theirs is not None and "start_from" in info:
+            try:
+                config = self.load_settings(text=text)
+            except ConfigError as err:
+                raise ConfigError(original, err.issues) from None  # the file to fix, not the copy
+            found = theirs(config)
+            if found is None:
+                return None
+            taken = found
+        begun = "start_from" in info or (self.root / PRETRAIN_COPY).is_dir()
+        ours = original.parent.resolve() == (PROJECT / "configs" / "presets").resolve()
+        made = edits.written(text, taken) if taken else text
+        if ours and _layers(made) not in (None, _layers(copy)):
+            why = "The networks this run starts from fit only the old sizes, so it" if begun else "This run"
+            return (
+                f"{original} has other layer sizes now than when this run was made (updates replace that "
+                f"file). {why} keeps its own settings; to change one, edit {self.settings}."
+            )
+        self.copy_settings(text, taken)
+        own = ", ".join(f"{path} = {_toml(value)}" for path, value in taken.items())
+        kept = f", but with {own}: {info['start_from']['run']}'s own, which it starts from" if taken else ""
         return (
             f"{original} changed since this run was made, and the run has no save yet: it starts with the "
-            "new settings."
+            f"new settings{kept}."
         )
+
+    def _train_command(self, original: Path, text: str, copy: str) -> str:
+        """The command that makes this run anew from the settings file `original` (`text`). A bot given with
+        `nitro train --from` (run.json) stays given; without one the file alone says where the run starts.
+        When --from or the run's own `copy` names another bot than the file does, a second line says how to
+        start from the other one."""
+
+        def table(settings: str, name: str) -> dict[str, Any]:
+            try:
+                found = tomllib.loads(settings).get(name)
+            except tomllib.TOMLDecodeError:
+                return {}
+            return found if isinstance(found, dict) else {}
+
+        def flags(start: dict[str, Any]) -> list[Any]:
+            at = ["--from-at", start["at"]] if start.get("at") else []
+            return ["--from", start["run"], *at] if start.get("run") else []
+
+        def quoted(words: list[Any]) -> str:
+            plain = re.compile(r"[\w./\\:+-]+")
+            return " ".join(str(word) if plain.fullmatch(str(word)) else f'"{word}"' for word in words)
+
+        given = json.loads(self.info.read_text(encoding="utf-8")).get("start_from", {})
+        own, file = {**table(copy, "start_from"), **given}, table(text, "start_from")
+        # `nitro train` refuses --from with a file that switches transfer learning off or [pretrain] on.
+        refused = not file.get("enabled", True) or table(text, "pretrain").get("enabled", False)
+        bot = flags(own) if own.get("enabled", True) and not refused else []
+        words = ["nitro", "train", original, "--name", self.root.name, *(bot if given else [])]
+        if self.root.parent.resolve() != Path("runs").resolve():
+            words += ["--runs", self.root.parent]
+        command = quoted(words)
+        if bot and given and flags(file) not in ([], bot):
+            command += (
+                f"\nThat command starts from the bot given with --from: leave {quoted(bot)} out to start "
+                "from the bot that file names."
+            )
+        elif bot and not given and flags(file) != bot:
+            command += (
+                "\nThat command starts from the bot that file names, or from scratch when it names none: add "
+                f"{quoted(bot)} to start from the bot the run's own copy names."
+            )
+        return command
+
+    def own_copy_note(self) -> str | None:
+        """For a run with a save: that the settings file it was made from changed since, which changes nothing
+        here; None when it did not. A shipped file (configs/) changes with updates, so it is left out."""
+        info = json.loads(self.info.read_text(encoding="utf-8"))
+        original = self.started_with()
+        if (
+            original is None
+            or not info.get("settings_copied")
+            or original.is_relative_to(PROJECT / "configs")
+        ):
+            return None
+        try:
+            # Only compared, so a letter saved in another encoding must not stop the resume.
+            text = original.read_text(encoding="utf-8-sig", errors="replace")
+            copy = self.settings.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            return None
+        if text == copy or _digest(text) == info["settings_copied"]:
+            return None
+        if in_window():
+            return (
+                "The starter this bot was made from has changed. This bot keeps its own settings: change "
+                "them in its Settings tab."
+            )
+        return f"{original} changed, but this bot uses its own copy: {self.settings}. Edit that one."
 
     def load_settings(self, state: dict[str, Any] | None = None, text: str | None = None) -> NitroConfig:
         """The run's settings (or `text` as its settings file); with `state` (a checkpoint), refuses changes
@@ -418,7 +608,11 @@ class RunFolder:
         its switch: `enabled = false` in the file means from scratch."""
         info = json.loads(self.info.read_text(encoding="utf-8"))
         base_dir = Path(info["settings_dir"])
-        text = self.settings.read_text(encoding="utf-8-sig") if text is None else text
+        if text is None:
+            try:
+                text = self.settings.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError:
+                raise ConfigError(self.settings, [ConfigIssue("", NOT_UTF8)]) from None
         config = with_old_defaults(
             parse_toml(text, NitroConfig, file=self.settings, base_dir=base_dir), info, text
         )
@@ -557,9 +751,21 @@ class RunFolder:
                     return self._load(path)
                 except UNREADABLE as err:
                     saves = self._steps(self.complete_checkpoints())
-                    raise UnreadableSave(
-                        f"{self._unreadable([(path, err)])} It was left where it is. Saves: {saves}."
-                    ) from err
+                    unreadable = UnreadableSave(
+                        f"{self._unreadable([(path, err)])} It was left where it is. Saves: {saves}.",
+                        f"Its save at {agent_steps:,} steps "
+                        + (
+                            "cannot be opened now: another program may be using it. Try again in a moment, "
+                            "or "
+                            if isinstance(err, OSError)
+                            else "is damaged or cut short, as by a crash or a full disk. "
+                        )
+                        + ("pick" if isinstance(err, OSError) else "Pick")
+                        + " another of its saves.",
+                        isinstance(err, OSError),
+                    )
+                    unreadable.reader = _readers([(path, err)])
+                    raise unreadable from err
         return None
 
     def load_latest(self, warn: Callable[[str], None] = _warn) -> dict[str, Any] | None:
@@ -567,6 +773,8 @@ class RunFolder:
         crash, a power cut or a full disk) are said through `warn` and left where they are; the newest one
         before them is used. UnreadableSave when no save reads."""
         complete = self.complete_checkpoints()
+        if complete:
+            import torch  # noqa: F401 - here: a PyTorch that does not load is no damaged save
         bad: list[tuple[Path, BaseException]] = []
         for path in reversed(complete):
             try:
@@ -574,7 +782,14 @@ class RunFolder:
             except UNREADABLE as err:
                 bad.append((path, err))
                 continue
-            if bad:
+            if bad and in_window():
+                newest = "Its newest save" if len(bad) == 1 else f"Its {len(bad)} newest saves"
+                print(_readers(bad), file=sys.stderr, flush=True)
+                warn(
+                    f"{newest} could not be read, so the one before is used: at {int(path.name):,} steps. "
+                    "Nothing was deleted."
+                )
+            elif bad:
                 warn(
                     f"{self._unreadable(bad)} {'It was' if len(bad) == 1 else 'They were'} left where "
                     f"{'it is' if len(bad) == 1 else 'they are'}; '{self.root.name}' goes on from the save "
@@ -583,12 +798,32 @@ class RunFolder:
             return state
         if not bad:
             return None
-        raise UnreadableSave(
+        locked = any(isinstance(err, OSError) for _, err in bad)
+        if locked:
+            fine = "They are not damaged. " if all(isinstance(err, OSError) for _, err in bad) else ""
+            words = (
+                f"NitroLearn cannot open its saves right now. {fine}Close programs that may use them (an "
+                "antivirus, a backup, OneDrive), then start it again."
+            )
+        else:
+            words = (
+                "Its only save cannot be read"
+                if len(bad) == 1
+                else f"None of its {len(bad)} saves can be read"
+            ) + (
+                ". That happens when a crash, a power cut or a full disk cuts a save short. Its settings and "
+                "rewards are fine. Set the damaged saves aside, then press Start training to begin again."
+            )
+        unreadable = UnreadableSave(
             f"{self._unreadable(bad)} {'It was' if len(bad) == 1 else 'They were'} left where "
             f"{'it is' if len(bad) == 1 else 'they are'}, and '{self.root.name}' has no other save. To start "
             f"it again from the beginning, move the folder {self.checkpoints} somewhere else, then run: "
-            f"{resume_command(self)}"
+            f"{resume_command(self)}",
+            words,
+            locked,
         )
+        unreadable.reader = _readers(bad)
+        raise unreadable
 
     def _load(self, path: Path) -> dict[str, Any]:
         import torch

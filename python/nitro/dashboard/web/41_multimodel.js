@@ -14,7 +14,7 @@ async function loadMultiModel() {
   const m = S.mm;
   const out = await call("multi_model_bots", m.base || "");
   if (S.mm !== m) return;
-  if (out.error) { m.error = out.error; m.loading = false; return renderMultiModel(); }
+  if (out.error) { Object.assign(m, { error: out.error, details: out.details, actions: out.actions }); m.loading = false; return renderMultiModel(); }
   Object.assign(m, { bots: out.bots || [], sizes: out.sizes || {}, fields: out.fields || [], loading: false });
   if (out.warmup != null && !m.warmupSet) { m.values.models_start_after = out.warmup; m.warmupSet = true; }
   renderMultiModel();
@@ -57,13 +57,13 @@ function renderMultiModel() {
   const box = $("#main"), m = S.mm;
   if (!box || !m) return;
   if (m.loading) { box.innerHTML = '<div class="card empty">Looking at your bots…</div>'; return; }
-  if (m.error) { box.innerHTML = `<div class="banner bad"><pre>${esc(m.error)}</pre></div>`; return; }
+  if (m.error) { box.innerHTML = troubleHTML(m); return; }
   const bots = m.bots || [], sum = mmShareSum(), problems = mmProblems();
   const sizes = Object.entries(m.sizes || {}).map(([k, layers]) => `<option value="${esc(k)}" ${m.size === k ? "selected" : ""}>${esc(k[0].toUpperCase() + k.slice(1))}: ${layers.join(" × ")}</option>`).join("");
   const bases = m.picked.map(name => `<option value="${esc(name)}" ${m.base === name ? "selected" : ""}>${esc(name)}</option>`).join("");
   keepFocus(() => { box.innerHTML = `<div class="mm-page">
     <div class="heading"><h1 class="display">New multi-model bot</h1><button type="button" class="btn small ghost" data-act="mm-guide">How multi-model bots work</button></div>
-    <div class="muted" style="font-size:13px;max-width:96ch;">A multi-model bot is several of your trained bots in one. At every moment a small network, the selector, picks which of them (its models) drives each car, so each can do what it is best at; it learns when to hand over from the games it plays. Each model keeps seeing the game the way it learned to. You can train the models on too, so they learn the moments they are handed. Nothing here changes the bots you pick: they are copied in. How well it plays is not measured: try it, and compare it with your best single bot (nitro eval).</div>
+    <div class="muted" style="font-size:13px;max-width:96ch;">A multi-model bot is several of your trained bots in one. At every moment a small network, the selector, picks which of them (its models) drives each car, so each can do what it is best at; it learns when to hand over from the games it plays. Each model keeps seeing the game the way it learned to. You can train the models on too, so they learn the moments they are handed. Nothing here changes the bots you pick: they are copied in. How well it plays is not measured: try it, and compare it with your best single bot (Tools, Test against older saves).</div>
     <section class="card pad"><h3>1. Its models</h3><div class="muted" style="font-size:13px;">Tick two to eight. A problem shown in red would stop it from training. The share box is the smallest share of the driving to aim for (0 = none).</div>
       <div class="mm-bots">${bots.map(mmBotRow).join("") || '<div class="empty">You have no bots yet. Train a few first.</div>'}</div>
       <div class="${sum >= 100 ? "err" : "muted"}" style="font-size:13px;">Minimum shares together: ${sum}%${sum >= 100 ? " — keep them below 100%." : " (below 100%: good)."}</div></section>
@@ -81,7 +81,7 @@ function renderMultiModel() {
     <section class="card pad"><h3>5. Name</h3>
       <label class="f" for="mm-name"><span class="lab">Name</span><span class="h">It names the bot's folder and its RLBot bot.</span><input id="mm-name" class="field" type="text" autocomplete="off" spellcheck="false" placeholder="my-multi-bot" value="${esc(m.name)}"></label></section>
     ${m.guide ? mmGuideHTML() : ""}
-    ${(m.errors || []).length ? `<div class="banner bad" role="alert"><pre>${esc(m.errors.join("\n"))}</pre></div>` : ""}
+    ${(m.errors || []).length ? problemListHTML(m.errors) : ""}
     ${problems.length ? `<div class="banner" role="status">${problems.map(p => `<div>${esc(p)}</div>`).join("")}</div>` : ""}
     <div class="row"><button type="button" class="btn primary" data-act="mm-make" ${problems.length ? "disabled" : ""}>Make the bot</button><button type="button" class="btn ghost" data-act="mm-cancel">Cancel</button></div>
   </div>`; });

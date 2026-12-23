@@ -18,6 +18,7 @@ import dataclasses
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,8 +32,9 @@ from nitro.config import NitroConfig
 from nitro.envs import EnvPool, probe_config
 from nitro.evaluate import SAMPLED, check_pick, evaluate, pick_rule
 from nitro.model import ActorCritic, build_networks, observation_room, play_settings
-from nitro.runs import RunFolder, actions_problem
+from nitro.runs import UNREADABLE, RunFolder, actions_problem, no_run
 from nitro.training import resolve_device
+from nitro.typed import in_window
 
 _Z95 = 1.959964  # two-sided 95% normal quantile, for the Wilson interval
 # A point's time limit when the bot's own games have none (terminals.max_episode_seconds = 0).
@@ -41,6 +43,14 @@ DEFAULT_POINT_SECONDS = 300.0
 
 class EvalError(Exception):
     """A plain-English reason the match cannot be played."""
+
+
+class DifferentGames(EvalError):
+    """The two sides read the game differently: `settings` names what differs."""
+
+    def __init__(self, reason: str, settings: list[str]) -> None:
+        super().__init__(reason)
+        self.settings = settings
 
 
 @dataclass(frozen=True)
@@ -98,14 +108,17 @@ class MatchResult:
     def reading(self) -> str:
         low, high = self.interval()
         if self.decided == 0:
-            return "Nobody scored: nothing to compare; raise --games or check that the bots can score at all."
+            return (
+                "Nobody scored: nothing to compare. Play more points (--games), or check that the bots can "
+                "score."
+            )
         if low > 0.5:
             return "Blue is clearly better: even allowing for luck, it takes more than half the goals."
         if high < 0.5:
             return "Orange is clearly better: even allowing for luck, it takes more than half the goals."
         return (
-            "No clear difference with this many points: the interval includes an even split. More --games "
-            "narrows it."
+            "No clear difference with this many points: the interval includes an even split. More points "
+            "(--games) narrow it."
         )
 
     def lines(self, blue: str, orange: str) -> list[str]:
@@ -172,7 +185,7 @@ def summarise(records: list[Any], time_limit: float, no_touch: float = 0.0) -> M
 def load_side(folder: RunFolder, at: int | None, *, oldest: bool = False) -> Side:
     """A run's save: the one made at `at` agent steps, the oldest, or the newest."""
     if not folder.info.is_file():
-        raise EvalError(f"There is no run called '{folder.root.name}' in {folder.root.parent}.")
+        raise EvalError(no_run(folder.root.name, folder.root.parent))
     saves = folder.complete_checkpoints()
     if not saves:
         raise EvalError(
@@ -186,12 +199,24 @@ def load_side(folder: RunFolder, at: int | None, *, oldest: bool = False) -> Sid
             raise EvalError(
                 f"There is no save of {folder.root.name} at {at:,} agent steps. Its saves: {listed}."
             )
+    elif oldest:
+        state = _oldest(saves)
     else:
-        state = torch.load(
-            (saves[0] if oldest else saves[-1]) / "state.pt", map_location="cpu", weights_only=True
-        )
+        state = folder.load_latest()  # past a damaged newest save, as training goes on
+    assert state is not None
     config = folder.load_settings(state)
     return Side(folder.root.name, int(state["agent_steps"]), state, config)
+
+
+def _oldest(saves: list[Path]) -> dict[str, Any]:
+    """The oldest save that reads."""
+    for path in saves:
+        try:
+            state: dict[str, Any] = torch.load(path / "state.pt", map_location="cpu", weights_only=True)
+            return state
+        except UNREADABLE:
+            continue
+    raise EvalError("None of its saves can be read.")
 
 
 def _sizes(config: NitroConfig) -> tuple[int, int]:
@@ -253,6 +278,7 @@ class _Unflagged(nn.Module):
 _SAME_GAME = {
     "observation": "what the bot sees (the observation)",
     "obs_team_size": "how many cars a side it has places for",
+    "action_masks": "which actions are allowed when (the action masks)",
     "team_size": "the game size",
     "opponents": "whether it plays against opponents",
     "tick_skip": "how often it decides (the tick skip)",
@@ -339,8 +365,13 @@ def match_sides(blue: Side, orange: Side, team_size: int | None = None) -> tuple
         theirs = orange.config.env.team_size
         raise EvalError(
             f"The two bots trained at different sizes ({blue.label}: {size}v{size}; {orange.label}: "
-            f"{theirs}v{theirs}). Both have attention networks, which play any size: choose the match's size "
-            f"with --team-size (for example --team-size {size})."
+            f"{theirs}v{theirs}). "
+            + (
+                "Pick another bot, or an older save of this one."
+                if in_window()
+                else "Both have attention networks, which play any size: choose the match's size "
+                f"with --team-size (for example --team-size {size})."
+            )
         )
     sides = []
     for side in (blue, orange):
@@ -379,6 +410,20 @@ def match_sides(blue: Side, orange: Side, team_size: int | None = None) -> tuple
     return sides[0], sides[1]
 
 
+def meet(blue: Side, orange: Side, team_size: int | None = None) -> tuple[Side, Side, int, tuple[int, int]]:
+    """The two sides' settings for a match (`match_sides`) and its rhythm (`decide_every`); EvalError says why
+    they cannot play each other. Plays nothing."""
+    blue, orange = match_sides(blue, orange, team_size)
+    if differences := same_game(blue, orange, any_tick_skip=True):
+        raise DifferentGames(
+            f"{blue.label} and {orange.label} read the game differently, so they cannot play each other: "
+            f"{'; '.join(differences)}.",
+            [d.partition(": ")[0] for d in differences],
+        )
+    tick_skip, every = decide_every(blue, orange)
+    return blue, orange, tick_skip, every
+
+
 def play(
     blue: Side,
     orange: Side,
@@ -389,6 +434,7 @@ def play(
     pick: tuple[float, float] = SAMPLED,
     entropy: list[float] | None = None,
     game: NitroConfig | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> MatchResult:
     """`games` points (rounded up to whole arena rounds) under Blue's settings, Blue against Orange, at
     `team_size` a side when given (`match_sides`); with `max_seconds`, a point that lasts longer ends
@@ -397,13 +443,7 @@ def play(
     settings after `match_sides`) the games are its instead of Blue's: its arenas, start states, game
     endings, rewards, folders and device; each side's networks still follow its own settings."""
     _check_pick(pick)
-    blue, orange = match_sides(blue, orange, team_size)
-    if differences := same_game(blue, orange, any_tick_skip=True):
-        raise EvalError(
-            f"{blue.label} and {orange.label} read the game differently, so they cannot play each other: "
-            f"{'; '.join(differences)}."
-        )
-    tick_skip, every = decide_every(blue, orange)
+    blue, orange, tick_skip, every = meet(blue, orange, team_size)
     base = blue.config if game is None else game
     config = dataclasses.replace(base, env=dataclasses.replace(base.env, tick_skip=tick_skip))
     limit_added = False
@@ -442,6 +482,7 @@ def play(
         decide_every=every,
         pick=pick,
         entropy=entropy,
+        progress=progress,
     )
     terminals = config.terminals
     result = summarise(records, terminals.max_episode_seconds, terminals.no_touch_seconds)
@@ -534,14 +575,17 @@ class BothWays:
     def reading(self) -> str:
         low, high = self.interval()
         if self.decided == 0:
-            return "Nobody scored: nothing to compare; raise --games or check that the bots can score at all."
+            return (
+                "Nobody scored: nothing to compare. Play more points (--games), or check that the bots can "
+                "score."
+            )
         if low > 0.5:
             return "The first is clearly better: even allowing for luck, it takes more than half the goals."
         if high < 0.5:
             return "The second is clearly better: even allowing for luck, it takes more than half the goals."
         return (
-            "No clear difference with this many points: the interval includes an even split. More --games "
-            "narrows it."
+            "No clear difference with this many points: the interval includes an even split. More points "
+            "(--games) narrow it."
         )
 
     def lines(self, a: str, b: str) -> list[str]:
@@ -569,12 +613,13 @@ def play_both_ways(
     seed: int,
     team_size: int | None = None,
     max_seconds: float | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> BothWays:
     """`games_each` points with A as Blue, then as many with B as Blue, both under A's games and on the same
     seed: the same start states with the colours swapped. Tick skips mix as in `play`."""
     game = match_sides(a, b, team_size)[0].config
-    as_blue = play(a, b, games_each, seed, team_size, max_seconds, game=game)
-    as_orange = play(b, a, games_each, seed, team_size, max_seconds, game=game)
+    as_blue = play(a, b, games_each, seed, team_size, max_seconds, game=game, progress=progress)
+    as_orange = play(b, a, games_each, seed, team_size, max_seconds, game=game, progress=progress)
     return BothWays(as_blue, as_orange)
 
 

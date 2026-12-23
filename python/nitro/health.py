@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Literal
 
+from nitro.farming import Farming
 from nitro.learner import LearnStats
 
 log = logging.getLogger("nitro")
@@ -117,17 +118,14 @@ class TrendWarnings:
 
     HISTORY = 50
     REPEAT = 100
-    # Farming: over FARM_WINDOW iterations, the goal's share of the pay in the newest FARM_RECENT
-    # against the oldest FARM_RECENT, and the game length the same way.
-    FARM_WINDOW = 300
-    FARM_RECENT = 50
-    FARM_GOAL_DROP = 0.6  # the goal's share fell below this fraction of what it was
-    FARM_LONGER = 1.4  # and games became at least this much longer
     # A rating rise smaller than this is noise (about 3 percentage points of win chance).
     RATING_RISE = 1.0
 
-    def __init__(self, flat_rating_steps: int = 0, entropy_floor: float = 0.1) -> None:
-        """`entropy_floor`: the entropy below which the bot is called almost certain of its choices."""
+    def __init__(
+        self, flat_rating_steps: int = 0, entropy_floor: float = 0.1, farming: Farming | None = None
+    ) -> None:
+        """`entropy_floor`: the entropy below which the bot is called almost certain of its choices;
+        `farming`: the run's farming alarm (`nitro.farming`), which counts agent steps, not iterations."""
         self.policy_change: deque[float] = deque(maxlen=self.HISTORY)
         self.value_loss: deque[float] = deque(maxlen=self.HISTORY)
         self.speed: deque[float] = deque(maxlen=self.HISTORY)
@@ -138,8 +136,7 @@ class TrendWarnings:
         self.entropy_floor = entropy_floor
         self.best_rating: float | None = None
         self.best_rating_steps = 0
-        # Each iteration's reward shares, game length and the goal's share of them (kept, not summed again).
-        self.farm: deque[tuple[dict[str, float], float, float]] = deque(maxlen=self.FARM_WINDOW)
+        self.farming = farming
 
     def check(
         self,
@@ -148,10 +145,12 @@ class TrendWarnings:
         reward_shares: dict[str, float],
         rating: tuple[float, int] | None = None,
         episode_seconds: float | None = None,
+        agent_steps: int = 0,
     ) -> list[str]:
         """Warnings for this iteration; `reward_shares` is each reward's share of all |reward| paid;
         `rating` is (the bot's rating against its past versions, agent steps so far) when self-play is on;
-        `episode_seconds` the mean length of the games that ended this iteration, if any did.
+        `episode_seconds` the mean length of the games that ended this iteration, if any did; `agent_steps`
+        the run's so far (for the farming alarm).
 
         `steps_per_second` is None for an iteration whose speed says nothing about the PC: the first after
         the games were (re)built, which runs about 2.4x slower while everything warms up.
@@ -201,8 +200,6 @@ class TrendWarnings:
                     f"The '{name}' reward makes up {share:.0%} of all reward paid; the bot may be farming "
                     "it instead of playing. Consider lowering its weight."
                 )
-        if farming := self._farming(reward_shares, episode_seconds):
-            found["farming"] = farming
         if (
             steps_per_second is not None
             and len(self.speed) >= 20
@@ -221,44 +218,7 @@ class TrendWarnings:
             if self.iteration - self.last_warned.get(kind, -self.REPEAT) >= self.REPEAT:
                 self.last_warned[kind] = self.iteration
                 warnings.append(text)
+        if self.farming is not None:
+            said = self.farming.add(reward_shares, episode_seconds, agent_steps)
+            warnings += [said] if said is not None else []
         return warnings
-
-    def _farming(self, shares: dict[str, float], episode_seconds: float | None) -> str | None:
-        """A farming pattern long runs can fall into: games grow longer and the
-        goal's share of the pay falls while other pay rises, both sides playing for it instead of scoring."""
-        goal = sum(share for label, share in shares.items() if _is_goal(label))
-        if episode_seconds is None or goal <= 0:
-            return None
-        self.farm.append((shares, episode_seconds, goal))
-        if len(self.farm) < self.FARM_WINDOW:
-            return None
-        rows = list(self.farm)
-        old, new = rows[: self.FARM_RECENT], rows[-self.FARM_RECENT :]
-
-        def goal_of(part: list[tuple[dict[str, float], float, float]]) -> float:
-            return statistics.median(goal for _, _, goal in part)
-
-        def seconds_of(part: list[tuple[dict[str, float], float, float]]) -> float:
-            return statistics.median(seconds for _, seconds, _ in part)
-
-        goal_old, goal_new = goal_of(old), goal_of(new)
-        long_old, long_new = seconds_of(old), seconds_of(new)
-        if goal_new >= self.FARM_GOAL_DROP * goal_old or long_new < self.FARM_LONGER * long_old:
-            return None
-        names = {name for s, _, _ in rows for name in s if not _is_goal(name)}
-
-        def mean(part: list[tuple[dict[str, float], float, float]], name: str) -> float:
-            return sum(s.get(name, 0.0) for s, _, _ in part) / len(part)
-
-        rising = sorted(names, key=lambda name: mean(new, name) - mean(old, name), reverse=True)[:3]
-        listed = ", ".join(f"{n} {mean(old, n):.0%} -> {mean(new, n):.0%}" for n in rising)
-        return (
-            f"The bot may be farming: games went from {long_old:.0f} s to {long_new:.0f} s and the goal's "
-            f"share of the pay from {goal_old:.0%} to {goal_new:.0%}; rising most: {listed}. Consider going "
-            "back to a save from before, lowering those weights or raising the goal's."
-        )
-
-
-def _is_goal(label: str) -> bool:
-    """A reward column of the goal reward ("goal", or "goal_2" when listed twice)."""
-    return label == "goal" or (label.startswith("goal_") and label[5:].isdigit())

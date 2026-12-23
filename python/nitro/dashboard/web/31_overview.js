@@ -11,7 +11,7 @@ function warmupHTML(d) {
   const sps = Number(d.steps_per_second || 0);
   const left = !done && sps > 0 && d.status === "training" ? ` About ${duration((w.steps - w.done) / sps)} left at the current speed.` : "";
   const doing = done ? "Done: the policy learns too now." : `Only the value network learns; the policy is held still as the copy of the replays left it, so the value network learns what situations are worth before it steers the policy.${left}`;
-  return `<section class="card pad" style="display:flex;flex-direction:column;gap:12px;margin-bottom:14px;" aria-label="Value warm-up">
+  return `<section class="card pad" style="display:flex;flex-direction:column;gap:12px;" aria-label="Value warm-up">
     <div class="row"><h3 class="grow">Value warm-up</h3><span class="pill ${done ? "" : "training"}">${done ? "Done" : "Policy held still"}</span></div>
     <div><div class="row" style="justify-content:space-between;font-size:13px;margin-bottom:6px;"><span>${n(w.done)} of ${n(w.steps)} steps</span><span class="mono">${(100 * share).toFixed(1)}%</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * share)}"><span style="width:${(100 * share).toFixed(1)}%"></span></div>
@@ -20,7 +20,7 @@ function warmupHTML(d) {
   </section>`;
 }
 
-// ---------- the gauntlet's report card ----------
+// ---------- the report card ----------
 function gauntletHTML(d) {
   const card = d.gauntlet;
   if (!card || !(card.lines || []).length) return "";
@@ -28,7 +28,8 @@ function gauntletHTML(d) {
   return `<section class="card pad" aria-label="Report card against the scripted opponents">
     <div class="heading"><h3>Report card</h3><span class="muted" style="font-size:13px;">the save at ${steps(card.agent_steps)} agent steps${card.when ? `, played ${esc(card.when)}` : ""}</span></div>
     <ul style="margin:6px 0 4px 18px;font-size:13.5px;">${rows}</ul>
-    <div class="muted" style="font-size:12.5px;">Its share of the goals against fixed scripted players, from kickoffs, with the 95% range. Made with <span class="mono">nitro gauntlet ${esc(d.name)}</span>.</div>
+    <div class="muted" style="font-size:12.5px;">Its share of the goals against fixed scripted players, from kickoffs, with the 95% range.</div>
+    <div class="row"><button type="button" class="btn small" data-tool="gauntlet">Make it again</button></div>
   </section>`;
 }
 
@@ -39,14 +40,23 @@ function drawCopyCharts() {
 // The tab's frame: the warm-up and copy blocks and the charts (31_charts.js) on the left, the tools on the
 // right (below them in a narrow window). Each part is written again only when it changed.
 function renderOverview(box) {
-  box.innerHTML = `<div class="overview"><div class="ov-main"><div id="ov-blocks"></div><section id="telemetry" aria-label="Training charts"></section></div><aside id="ov-tools" aria-label="Tools"></aside></div>`;
+  box.innerHTML = `<div class="overview"><div class="ov-main"><div id="ov-blocks"></div><div id="ov-coach"></div><section id="telemetry" aria-label="Training charts"></section></div><aside id="ov-tools" aria-label="Tools"></aside></div>`;
   fillOverview();
   loadCharts();
+  refreshCoach();
 }
+// One quiet line when the Coach (38_coach.js) has hints, nothing otherwise: no hints is no proof that all is well.
+function coachLineHTML() {
+  const hints = (S.coach && S.coach.hints) || [];
+  if (!hints.length) return "";
+  return `<div class="banner"><div class="grow">The Coach has ${hints.length === 1 ? "a hint" : hints.length + " hints"}: <b>${esc(hints[0].title)}</b></div><button type="button" class="btn small" id="ov-coach-open" data-tab="coach">Open the Coach</button></div>`;
+}
+function drawCoachLine() { keepFocus(() => put($("#ov-coach"), coachLineHTML())); }
 function fillOverview() {
   if (!$("#telemetry") || !S.data) return;
   let blocks = false;
   keepFocus(() => { blocks = put($("#ov-blocks"), warmupHTML(S.data) + copyProgressHTML(S.data) + gauntletHTML(S.data) + multiModelHTML(S.data)); });
+  drawCoachLine();
   fillTelemetry();
   put($("#ov-tools"), toolsHTML());
   if (blocks) requestAnimationFrame(drawCopyCharts);
@@ -66,7 +76,7 @@ function copyProgressHTML(d) {
   const c = d.copy;
   if (!c && !d.copy_first) return "";
   const n = x => Number(x || 0).toLocaleString("en-US");
-  if (!c) return `<section class="card pad" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"><h3>Learning from replays</h3><div class="muted" style="font-size:13px;">Not started yet. <b>Copy replays</b> (above) converts the replays and copies them into the bot, then saves and stops. Its settings are on the Settings tab (Learning from replays); the progress shows here.</div></section>`;
+  if (!c) return `<section class="card pad" style="display:flex;flex-direction:column;gap:8px;"><h3>Learning from replays</h3><div class="muted" style="font-size:13px;">Not started yet. <b>Copy replays</b> (above) converts the replays and copies them into the bot, then saves and stops. Its settings are on the Settings tab (Learn from replays); the progress shows here.</div></section>`;
   const copying = d.status === "copying", done = !!c.finished;
   const share = c.limit ? Math.min(1, (c.learned || 0) / c.limit) : 0;
   const pill = done ? "Done" : copying ? "Copying now" : "Stopped";
@@ -86,7 +96,7 @@ function copyProgressHTML(d) {
     const res = goals ? `took ${Math.round(100 * m.won / goals)}% of the ${goals} goal${goals === 1 ? "" : "s"}${m.low != null ? ` (sure range ${Math.round(100 * m.low)}–${Math.round(100 * m.high)}%)` : ""}` : "nobody scored";
     return `<li>After round ${m.round}, against ${versions.length && m.against === versions[0].round ? "where it started" : "round " + m.against}: ${res} in ${n(m.points)} points.</li>`;
   }).join("");
-  return `<section class="card pad" style="display:flex;flex-direction:column;gap:12px;margin-bottom:14px;" aria-label="Learning from replays">
+  return `<section class="card pad" style="display:flex;flex-direction:column;gap:12px;" aria-label="Learning from replays">
     <div class="row"><h3 class="grow">Learning from replays</h3><span class="pill ${copying ? "copying" : done ? "training" : ""}">${pill}</span></div>
     <div><div class="row" style="justify-content:space-between;font-size:13px;margin-bottom:6px;"><span>${n(c.learned)} of ${n(c.limit)} ${esc(c.games || "")} replays learned</span><span class="mono">${(100 * share).toFixed(1)}%</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * share)}"><span style="width:${(100 * share).toFixed(1)}%"></span></div>
@@ -151,7 +161,9 @@ function drawChart(cv, chart, index = 0, mark = null) {
 TAB_VIEWS.overview = renderOverview;
 // Each part is written again only when it changed, and never under an open popup.
 TAB_REFRESH.overview = () => {
+  if (largeOpen()) return refreshLarge();
   if ($("#modal").hidden === false) return;
   fillOverview();
   loadCharts();
+  refreshCoach();
 };

@@ -1,4 +1,4 @@
-/* The Garage page: the bot on track (plate, name, figures, its two buttons, its car), the getting-set-up
+/* The Bots page: the bot on top (name, figures, its two buttons, its emblem in the arena), the getting-set-up
    lane, and the other bots, one ruled row (a bay) each. */
 #g-news:empty, #g-hero:empty, #g-lane:empty { display: none; }
 /* A new version is out: one calm line on top, its buttons at its end. */
@@ -9,7 +9,7 @@
 .g-fig { display: flex; flex-direction: column; gap: 3px; white-space: nowrap; }
 .g-fig b { font-size: 18px; }
 
-.ontrack { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 330px); min-height: 206px; background: var(--panel); }
+.ontrack { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 46%); min-height: 236px; background: var(--panel); }
 .ontrack-main { display: flex; flex-direction: column; justify-content: space-between; gap: 16px; min-width: 0; padding: 18px 22px; }
 .ontrack-id { display: flex; align-items: center; gap: 16px; min-width: 0; }
 .ontrack-who { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
@@ -19,9 +19,13 @@
 .ontrack-stats { display: flex; flex-wrap: wrap; gap: 12px 24px; }
 .ontrack-stats .g-fig { min-width: 84px; }
 .ontrack-stats .g-fig b { font-size: 27px; }
-.ontrack-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; padding: 0 6px; }
-.ontrack-car { display: grid; place-items: center; padding: 14px; background: var(--raised); }
-.livery-car { display: block; max-width: 100%; height: auto; }
+.ontrack-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; padding: 0 3px; }
+.ontrack-view { --cut-l: 38px; position: relative; margin-left: -38px; }
+.ontrack-view .arena { position: absolute; inset: 0; }
+/* A few emblems, in the welcome and the empty list. */
+.few { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; background: var(--raised); }
+.few-grid { display: grid; grid-template-columns: repeat(3, auto); gap: 20px 30px; }
+.few p { margin: 0; font-size: 13px; color: var(--dim); text-align: center; }
 .g-also { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; font-size: 13px; }
 #gh-also { padding: 8px 4px 0; }
 #gh-also:empty { display: none; }
@@ -33,9 +37,17 @@
 .setup-tick.todo { background: none; border: 2px dashed var(--rule2); }
 .setup-tick.hazard { background: var(--hazard); }
 
+.g-find { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; padding: 10px 4px; border-bottom: 1px solid var(--rule); }
+.g-sort { display: flex; align-items: center; gap: 10px; }
+.g-sort .field { width: auto; }
 .bays { display: flex; flex-direction: column; }
 .botcard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 14px; padding-right: 8px; border-bottom: 1px solid var(--rule); }
 .botcard:hover { background: var(--panel); }
+/* First only the rows in sight are laid out, so a hundred bots open as fast as ten; a moment later (.all, 20_home.js)
+   the rest too, as a row drawn only once it scrolls in makes scrolling stutter. */
+.botcard { content-visibility: auto; contain-intrinsic-size: auto 76px; }
+.bays.all .botcard { content-visibility: visible; contain: content; }
+.bay:focus-visible { outline-offset: -3px; box-shadow: 0 0 0 0px #080A0D; }
 .botcard > .btn { min-width: 148px; justify-content: center; }
 .bay { display: grid; grid-template-columns: 54px minmax(0, 1.5fr) minmax(150px, 1fr) 86px 64px 140px; gap: 6px 18px; align-items: center; width: 100%; min-width: 0; padding: 11px 4px; border: 0; background: none; color: var(--text); text-align: left; }
 .bay .who { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -73,11 +85,13 @@
 .wtitle { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; }
 .wline { font-size: 13.5px; color: var(--dim); max-width: 80ch; }
 .wstep[data-state=done] .wline { color: var(--good-text); font-weight: 700; }
+.wstep[data-state=done] .wline.slow { padding-left: 9px; border-left: 4px solid var(--yellow); color: var(--text); }
 .wproblems { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 0; padding: 0 0 0 18px; font-size: 13px; }
 .welcome-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 36px; padding: 12px 0 18px; border-top: 1px solid var(--rule); }
 
 @media (max-width: 1100px) {
-  .bay { grid-template-columns: 54px minmax(0, 1.4fr) minmax(140px, 1fr) 80px 56px; }
+  .bay { grid-template-columns: 54px minmax(0, 2.4fr) minmax(140px, 1fr) 80px 56px; gap: 6px 12px; }
+  .bay .name { font-size: 17px; }
   .bay .trend { display: none; }
   .ontrack-name { font-size: 34px; }
 }
@@ -85,5 +99,5 @@
   .ontrack, .firstrun, .welcome-top { grid-template-columns: minmax(0, 1fr); }
   .wstep { grid-template-columns: 34px minmax(0, 1fr); }
   .wstep > .btn { grid-column: 2; justify-self: start; }
-  .ontrack-car { display: none; }
+  .ontrack-view { --cut-l: 0px; order: -1; height: 150px; margin: 0; }
 }

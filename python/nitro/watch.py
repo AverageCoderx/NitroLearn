@@ -51,7 +51,7 @@ class Recording:
     def cars(self) -> int:
         return int(self.frames.shape[1] - HEAD) // CAR
 
-    def data(self, title: str = "", subtitle: str = "") -> dict[str, Any]:
+    def data(self, title: str = "", subtitle: str = "", short: str = "") -> dict[str, Any]:
         """The recording as the viewer's page data (what a page shows and a recording file holds)."""
         return layouts.data(
             self.frames,
@@ -65,6 +65,7 @@ class Recording:
             rewards=self.rewards.data() if self.rewards is not None else None,
             moments=self.moments,
             models=self.models,
+            short=short,
         )
 
 
@@ -277,7 +278,14 @@ class Live:
     `header` is the first line (the page's data), `play` writes a line per decision."""
 
     def __init__(
-        self, config: NitroConfig, state: dict[str, Any], title: str, subtitle: str, seed: int, fps: int = 60
+        self,
+        config: NitroConfig,
+        state: dict[str, Any],
+        title: str,
+        subtitle: str,
+        seed: int,
+        fps: int = 60,
+        short: str = "",
     ) -> None:
         self.seed, self.fps = seed, fps
         self.game = game = Game(config, state, seed, fps)
@@ -285,7 +293,7 @@ class Live:
         empty = Recording(
             nothing, game.pads, game.every, game.tick_skip, [], game.attention, models=game.models
         )
-        self.header = feed.header(empty.data(title, subtitle))
+        self.header = feed.header(empty.data(title, subtitle, short))
 
     def play(
         self,
@@ -357,12 +365,13 @@ def page(
     arena: str | None = None,
     arena_src: str | None = None,
     run: str | None = None,
+    short: str = "",
 ) -> str:
     """The viewer's page for `recording`; with `follow`, the page loads itself again at the end of each
     game so it picks up the newest recording (`nitro watch --follow`). `arena` and `arena_src` are
     `nitro.viewer.page`'s: the arena's meshes inside the page, or the address of their script file.
-    `run`: the run's name, for the practice command the page offers."""
-    data = recording.data(title, subtitle)
+    `run`: the run's name, for the practice command the page offers; `short`: the subtitle in a few words."""
+    data = recording.data(title, subtitle, short)
     if follow:
         data["follow"] = True
     if run:

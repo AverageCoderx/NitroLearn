@@ -73,7 +73,8 @@
   </div>
 
   <div class="nv-hint nv-hides" data-nv="hint" role="status" hidden>
-    <div><b>New here?</b> Space plays and pauses. Click a car's card to follow it. Drag the picture to look around.</div>
+    <div><b>New here?</b> Space plays and pauses. Click a car's card to follow it, or press ] and [ to change cars. Drag the picture to look around.
+      Move the mouse to bring the buttons back. Tab moves between them.<span data-nv="hintClose" hidden> Esc closes.</span></div>
     <div class="nv-hint-buttons">
       <button type="button" data-nv="hintHelp">All keys</button>
       <button type="button" class="nv-primary" data-nv="hintOk">Got it</button>
@@ -94,6 +95,10 @@
     </div>
     <div class="nv-controls">
       <div class="nv-transport">
+        <button type="button" class="nv-round nv-goal" data-nv="goalBefore" aria-label="The goal before" data-tip="The goal before"
+          data-key="P" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5h8l-2 4 2 4h-8"/><path d="M8 9l-4 4 4 4"/></svg>
+        </button>
         <button type="button" class="nv-round" data-nv="back" aria-label="Back 5 seconds" data-tip="Back 5 seconds"
           data-key="Left arrow">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -112,6 +117,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M17.5 8.5A7 7 0 1 0 19 12.5"/><path d="M17.4 4.2v4.4H13"/><text x="11.8" y="15.6">5</text>
           </svg>
+        </button>
+        <button type="button" class="nv-round nv-goal" data-nv="goalNext" aria-label="The next goal" data-tip="The next goal"
+          data-key="N" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5h8l-2 4 2 4H4"/><path d="M16 9l4 4-4 4"/></svg>
         </button>
       </div>
       <div class="nv-seg nv-speeds" data-nv="speeds" role="group" aria-label="Playback speed"></div>
@@ -318,8 +327,10 @@
         <div>
           <div class="nv-help-group">Playing</div>
           <dl>
-            <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+            <dt><kbd>Space</kbd></dt><dd>Play or pause; on a button, press it</dd>
+            <dt><kbd>Tab</kbd></dt><dd>To the next button (with <kbd>Shift</kbd>: back)</dd>
             <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back or forward 5 seconds (in Free: turn)</dd>
+            <dt><kbd>P</kbd> <kbd>N</kbd></dt><dd>The goal before, or the next goal</dd>
             <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>One frame back or forward</dd>
             <dt><kbd>-</kbd> <kbd>+</kbd></dt><dd>Slower or faster</dd>
             <dt><kbd>L</kbd></dt><dd>Go to the live moment (live games only)</dd>
@@ -331,7 +342,7 @@
             <dt><kbd>3</kbd></dt><dd>Car cam: behind the car, facing ahead</dd>
             <dt><kbd>4</kbd></dt><dd>Top: the whole field from above</dd>
             <dt><kbd>5</kbd></dt><dd>Free: move the camera yourself</dd>
-            <dt><kbd>Tab</kbd> or <kbd>]</kbd></dt><dd>Follow the next car</dd>
+            <dt><kbd>]</kbd></dt><dd>Follow the next car</dd>
             <dt><kbd>[</kbd></dt><dd>Follow the car before</dd>
             <dt>The gear</dt><dd>Camera settings: field of view, distance, height, stiffness</dd>
           </dl>

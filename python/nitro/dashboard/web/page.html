@@ -15,13 +15,14 @@
 </head>
 <body>
 <header id="band">
-  <button type="button" class="lockup" data-go="home" title="To the Garage">
+  <button type="button" class="lockup" data-go="home" title="To your bots">
     <!--LOGO-->
     <span class="wordmark"><b>Nitro</b>Learn</span>
     <span class="by"><!--CREDIT--></span>
   </button>
   <nav class="nav" aria-label="Main">
-    <button type="button" data-go="home">Garage</button>
+    <button type="button" data-go="home">Bots</button>
+    <button type="button" data-go="ladder" title="Your bots rated by matches against each other">Ladder</button>
     <button type="button" data-go="resources">Resources</button>
     <button type="button" data-go="doctor">Check this PC</button>
     <button type="button" data-go="prefs">App settings</button>
@@ -36,11 +37,11 @@
     <div id="finder-list" role="listbox" aria-label="What was found" hidden></div>
   </div>
   <div class="band-tools">
-    <button type="button" class="band-btn" data-act="theme" id="theme-switch" aria-label="Switch between the dark and the light look"></button>
+    <button type="button" class="band-btn" data-act="theme" id="theme-switch" title="Switch between the dark and the light look" aria-label="Switch between the dark and the light look"></button>
     <button type="button" class="band-btn" data-go="rlbot">Open RLBot</button>
   </div>
 </header>
-<main id="main" aria-live="polite"></main>
+<main id="main"></main>
 <footer id="foot">
   <span>For offline training and RLBot matches only. Never use a bot online against real players.</span>
   <span><!--NAME--> <!--CREDIT--> · free for non-commercial use</span>

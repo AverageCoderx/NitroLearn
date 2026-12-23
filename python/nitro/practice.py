@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 
 from nitro.runs import RunFolder
+from nitro.typed import COMMAND, in_window
 from nitro.viewer import recording as recordings
 
 FILE = "practice_starts.csv"  # in the run's folder
@@ -79,7 +80,8 @@ def from_recording(recording: dict[str, Any], seconds: float, car: int) -> list[
     kept = recording.get("moments")
     if not kept:
         raise PracticeError(
-            "this recording keeps no moments: record the game again with  nitro watch <bot> --moments"
+            "This recording has no moments to practise. Record the game again with moments switched on"
+            + ("." if in_window() else f": {COMMAND} watch <bot> --moments")
         )
     cars = int(recording["cars"])
     if not 0 <= car < cars:

@@ -199,6 +199,13 @@ def _run(project: Path, args: list[str]) -> str | None:
     cargo = rust.find_cargo(project)
     if cargo is None:
         return None
+    if version := rust.rust_to_download(project):
+        print(
+            f"First this downloads Rust {version}, about 600 MB, once: the list of what is in the program "
+            "is made with it. It can take a while and says nothing meanwhile.",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         done = subprocess.run(
             [str(cargo), *args],

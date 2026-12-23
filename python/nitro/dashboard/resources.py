@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from nitro.config.loader import ConfigError, load_toml
+from nitro.config.loader import ConfigError, ConfigIssue, load_toml
 from nitro.config.schema import NitroConfig
 from nitro.dashboard import edits, rewards
 
@@ -82,7 +82,8 @@ def detect(path: Path) -> dict[str, Any]:
         }
     return {
         **out,
-        "problem": "NitroLearn takes .toml settings files and reward sets, and .rs Rust files.",
+        "problem": "This is not a file NitroLearn can use. It takes settings files and reward sets (.toml) "
+        "and rewards written in Rust (.rs).",
     }
 
 
@@ -92,12 +93,15 @@ def _toml(path: Path, out: dict[str, Any]) -> dict[str, Any]:
     except UnicodeDecodeError:
         return {
             **out,
-            "problem": "It is not saved as UTF-8 (an editor saved it as ANSI): save it again as UTF-8.",
+            "problem": "It was saved in a way NitroLearn cannot read. Open it in Notepad, choose Save as, "
+            "pick the encoding UTF-8, then add it again.",
         }
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
-        return {**out, "problem": f"It is not a valid settings file: {err}."}
+        line = re.search(r"at line (\d+)", str(err))
+        where = f"line {line[1]}" if line else "a line in it"
+        return {**out, "problem": f"NitroLearn cannot read it: {where} is not written as in a settings file."}
     keys = set(data)
     unknown = sorted(keys - SECTIONS)
     if not keys:
@@ -105,7 +109,7 @@ def _toml(path: Path, out: dict[str, Any]) -> dict[str, Any]:
     if unknown:
         return {**out, "problem": f"Not a NitroLearn settings file: it has {', '.join(unknown)}."}
     problems = edits.issues(text, path, path.parent)
-    problem = "; ".join(issue.describe() for issue in problems[:3])
+    problem = "; ".join(_plain(issue) for issue in problems[:3])
     if keys == {"rewards"}:
         views, _ = rewards.read(text)
         on = [v["name"] for v in views if v.get("enabled", True) is not False]
@@ -115,6 +119,17 @@ def _toml(path: Path, out: dict[str, Any]) -> dict[str, Any]:
     if problem:
         return {**out, "kind": "settings", "problem": problem}
     return {**out, "kind": "settings", "about": describe_settings(load_toml(path, NitroConfig))}
+
+
+def _plain(issue: ConfigIssue) -> str:
+    """One problem of a file for its card: without the list of every name there is."""
+    if not (issue.hint or "").startswith("valid names: "):
+        return issue.describe()
+    unknown = re.match(r"('.*') is not a known name here$", issue.message)
+    if unknown and issue.path.startswith("rewards["):
+        message = f"{unknown[1]} is not a reward this NitroLearn knows"
+        issue = dataclasses.replace(issue, path="", message=message)
+    return dataclasses.replace(issue, hint=None).describe()
 
 
 def _in_moves_group(path: Path) -> bool:

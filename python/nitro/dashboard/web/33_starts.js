@@ -4,13 +4,13 @@ async function loadStarts() {
   const bot = S.bot;
   const out = await call("starts", bot);
   if (S.bot !== bot) return;
-  S.st = out.error ? { bot, error: out.error } : Object.assign(out, { bot });
+  S.st = out.error ? { ...out, bot } : Object.assign(out, { bot });
   if (S.view === "bot" && S.tab === "starts") renderStarts($("#tab"));
 }
 function renderStarts(box) {
   if (!S.st || S.st.bot !== S.bot) { S.st = { bot: S.bot, loading: true }; loadStarts(); }
   if (S.st.loading) { box.innerHTML = '<div class="card empty">Loading the starts…</div>'; return; }
-  if (S.st.error) { box.innerHTML = `<div class="banner bad"><pre>${esc(S.st.error)}</pre></div>`; return; }
+  if (S.st.error) { box.innerHTML = troubleHTML(S.st, { bot: S.bot }); return; }
   box.innerHTML = `<div class="rw-layout">
     <div class="rw-main">
       <div class="settings-tools">
@@ -29,7 +29,7 @@ function renderStartList() {
   const list = $("#st-list");
   if (!list || !S.st || !S.st.starts) return;
   keepFocus(() => put(list, S.st.starts.map(startHTML).join("") || '<div class="empty">No starts: add one, or every game has nothing to begin from.</div>'));
-  put($("#st-general"), (S.st.general || []).length ? `<div class="banner bad"><pre>${esc(S.st.general.join("\n"))}</pre></div>` : "");
+  put($("#st-general"), (S.st.general || []).length ? problemListHTML(S.st.general, S.st.general_paths) : "");
   put($("#st-mix"), `<section class="card pad rw-panel"><div class="heading"><h3>Share of games</h3></div><div class="shares">${S.st.starts.map(e => `<div class="share"><span class="n">${esc(startKind(e.view.name).title)}</span><span class="pct num">${pct(e.share)}</span><div class="bar"><span style="width:${Math.round((e.share || 0) * 100)}%"></span></div></div>`).join("")}</div></section>`);
 }
 function stInput(i, key, value, label, extra) {
@@ -67,10 +67,13 @@ function startEdit(i, key, raw) {
   return stageStarts();
 }
 function addStart(name) {
-  const k = startKind(name), params = {};
+  const k = startKind(name), params = {}, back = goneBefore(S.st, v => v.name === name);
   (k.params || []).forEach(p => { params[p.path] = p.default; });
-  S.st.starts.push({ from: null, view: { name, known: true, weight: 1, params } });
-  return stageStarts().then(() => { const cards = document.querySelectorAll("[data-start]"); if (cards.length) cards[cards.length - 1].scrollIntoView({ block: "center" }); });
+  if (back) toast(`${k.title} is back, with the weight and settings it had.`);
+  return showStart(back ? putBack(S.st, back) : putIn(S.st.starts, { from: null, view: { name, known: true, weight: 1, params } }));
+}
+function showStart(i) {
+  return stageStarts().then(() => { const card = document.querySelector(`[data-start="${i}"]`); if (card) card.scrollIntoView({ block: "center" }); });
 }
 // As the rewards: edits go to Python one at a time with every start; an overtaken answer is dropped.
 let stSeq = 0, stChain = Promise.resolve();
@@ -80,17 +83,17 @@ function stageStarts() {
     if (seq !== stSeq || S.bot !== bot || !S.st || !S.st.starts) return;
     const out = await call("stage_starts", bot, S.st.starts.map(e => ({ from: e.from, view: e.view })));
     if (seq !== stSeq || S.bot !== bot) return;
-    if (out.error) return toast(out.error, true);
+    if (out.error) return toast(out, true);
     Object.assign(S.st, out);
     S.data.start_changes = out.changes || [];
-    renderStartList(); renderPending(); updateTabs();
+    renderStartList(); renderPending(); updateTabs(); updateHead();
   });
   return stChain;
 }
 
 ACTIONS["st-guide"] = () => guideModal("How starts work", Object.entries((S.st && S.st.guide) || {}).map(([k, v]) => [GUIDE_NAMES[k] || startKind(k.slice(6)).title, v]));
 on("click", t => {
-  if (t.dataset.stdel != null) { S.st.starts.splice(+t.dataset.stdel, 1); return stageStarts(); }
+  if (t.dataset.stdel != null) { const i = +t.dataset.stdel; takeOut(S.st, i, startKind(S.st.starts[i].view.name).title, gone => showStart(putBack(S.st, gone))); return stageStarts(); }
   if (t.dataset.stundo != null) { const st = S.st.starts[+t.dataset.stundo], o = S.st.original[st.from]; if (o) st.view = JSON.parse(JSON.stringify(o)); return stageStarts(); }
   return SKIP;
 });

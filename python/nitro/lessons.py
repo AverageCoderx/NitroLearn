@@ -57,7 +57,8 @@ def packages(config: NitroConfig) -> list[Package]:
             again = " again: its files changed since" if specialist.has_stale_check(package) else ""
             raise PackageError(
                 f"lesson '{lesson.specialist}': the specialist must be checked{again} before it can teach "
-                f"(nitro specialist check {package.name})"
+                f"(specialist '{package.name}': press Check this specialist on the Lessons tab, or "
+                f"nitro specialist check {package.name})"
             )
         if package.settings.env.team_size > config.env.team_size or (
             package.settings.env.opponents and not config.env.opponents
@@ -557,7 +558,7 @@ class LessonCoach:
             f"{self.target(k):.0%}, no real gain for {(agent_steps - flat_since) / 1e6:,.0f}M). The bot "
             "may not be learning the move from this lesson. Ways to help: give the lesson more games "
             f"(share {lesson.share:g}), a stronger pull (pull {lesson.pull:g}), or check the specialist "
-            "itself (nitro specialist check)."
+            "itself on the Lessons tab."
         )
 
     def apply(self, envs: EnvPool) -> None:

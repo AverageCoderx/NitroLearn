@@ -14,10 +14,11 @@ from pathlib import Path, PureWindowsPath
 import pytest
 import torch
 
-from nitro import pack
+from nitro import ending, pack
 from nitro.cli import build_parser
 from nitro.recordings import bundled_recordings
 from nitro.runs import COPY_SO_FAR, RunFolder, all_settings, fixed_settings
+from nitro.typed import COMMAND
 
 MESHES = Path(os.environ.get("NITRO_TEST_MESHES", Path(__file__).parents[1] / "collision_meshes"))
 # Names with : or \ cannot be made on Windows (NTFS refuses them; "a: b" names a data stream).
@@ -104,6 +105,11 @@ def test_a_packed_bot_carries_on_training_on_another_computer(
     (folder.root / "console.log").write_text(f"$ nitro resume bot --runs {pc / 'runs'}\n", encoding="utf-8")
     (folder.root / "apply_restart.json").write_text('{"restarted": true}', encoding="utf-8")
     (folder.root / "watch.html.partial").write_text("half a page", encoding="utf-8")
+    (folder.root / "watched.json").write_text("{}", encoding="utf-8")
+    ending.note(folder.root, "stopped")
+    (folder.root / "pc_notices.json").write_text('{"notices": []}', encoding="utf-8")
+    noted = {"steps": 5, "changes": [{"key": "x", "from": str(pc / "a" / "b.toml"), "to": "c", "text": "y"}]}
+    (folder.root / "settings_history.jsonl").write_text(f"{json.dumps(noted)}\n" * 2, encoding="utf-8")
     alone, _ = pack.pack(folder.root, tmp_path / "alone.nitropack.zip")
     with zipfile.ZipFile(alone) as zipped:
         assert not json.loads(zipped.read(pack.MANIFEST))["meshes"], "the game's arena files only when asked"
@@ -115,6 +121,12 @@ def test_a_packed_bot_carries_on_training_on_another_computer(
         names = set(zipped.namelist())
         travelled = zipped.read("run/run.json").decode("utf-8")
     assert "run/watch.html" in names and "run/live.html" not in names, "a live page stays on this computer"
+    assert not {"run/watched.json", "run/last_end.json", "run/pc_notices.json"} & names, (
+        "what happened here stays here"
+    )
+    with zipfile.ZipFile(out) as zipped:
+        history = [json.loads(line) for line in zipped.read("run/settings_history.jsonl").splitlines()]
+    assert len(history) == 2 and history[0]["changes"][0]["from"] == "b.toml"
     logs = {"run/console.log", "run/train.log", "run/apply_restart.json", "run/watch.html.partial"}
     assert not logs & names, "the logs of what ran on this computer stay here"
     assert "settings_dir" not in manifest and "settings_dir" not in travelled, "no folder of this computer"
@@ -465,7 +477,9 @@ def test_a_linked_recordings_folder_travels_as_the_settings_name_it_and_wandbs_f
     out, notes = pack.pack(folder.root, tmp_path / "bot.zip")
     names = zipfile.ZipFile(out).namelist()
     assert not any(n.startswith("run/wandb") for n in names)
-    assert "1 W&B session kept offline stays on this computer" in notes[0] and "nitro wandb bot" in notes[0]
+    assert (
+        "1 W&B session kept offline stays on this computer" in notes[0] and f"{COMMAND} wandb bot" in notes[0]
+    )
     done = pack.unpack(out, tmp_path / "server" / "runs", project=tmp_path / "server")
     assert RunFolder(done.folder).load_settings().state_setters, "the settings find the file there"
 
@@ -530,7 +544,7 @@ def test_a_pack_from_other_code_is_refused_when_a_setting_is_unknown_here(tmp_pa
         return out
 
     runs = tmp_path / "server" / "runs"
-    with pytest.raises(pack.PackError, match="newer NitroLearn: 'future' is not a setting"):
+    with pytest.raises(pack.PackError, match=r"newer NitroLearn .it has the setting future"):
         pack.unpack(remade("newer.zip", "\n[future]\nx = 1\n"), runs, project=tmp_path / "server")
     assert not runs.exists() or not any(runs.iterdir())
     done = pack.unpack(remade("other.zip", ""), runs, project=tmp_path / "server")

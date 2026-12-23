@@ -2,13 +2,10 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import random
-import statistics
-from collections import deque
 
 import pytest
 
-from nitro.health import HealthMonitor, TrainingProblem, TrendWarnings, _is_goal, learning_problems
+from nitro.health import HealthMonitor, TrainingProblem, TrendWarnings, learning_problems
 from nitro.learner import LearnStats
 
 HEALTHY = LearnStats(
@@ -149,93 +146,3 @@ def test_the_slow_first_iteration_after_the_games_are_rebuilt_is_not_a_speed_war
         assert warnings.check(HEALTHY, 300_000.0, SHARES) == []
     assert warnings.check(HEALTHY, None, SHARES) == [], "warming up after a save says nothing about the PC"
     assert "another program" in warnings.check(HEALTHY, 100_000.0, SHARES)[0]
-
-
-def test_longer_games_with_the_goals_share_falling_warn_of_farming_and_name_the_rising_pay() -> None:
-    """The farming pattern of long runs, warned once games and pay shares have moved."""
-    trends = TrendWarnings()
-    healthy = {"goal": 0.25, "pickup_boost": 0.10, "touch_ball": 0.65}
-    farming = {"goal": 0.10, "pickup_boost": 0.35, "touch_ball": 0.55}
-    found: list[str] = []
-    for i in range(TrendWarnings.FARM_WINDOW):
-        late = i >= TrendWarnings.FARM_WINDOW - TrendWarnings.FARM_RECENT
-        found += trends.check(HEALTHY, 1000.0, farming if late else healthy, None, 120.0 if late else 60.0)
-    assert len(found) == 1 and "farming" in found[0]
-    assert "60 s to 120 s" in found[0] and "pickup_boost 10% -> 35%" in found[0]
-
-
-def test_longer_games_alone_or_a_falling_goal_share_alone_are_not_farming() -> None:
-    for late_shares, late_seconds in (
-        ({"goal": 0.25, "touch_ball": 0.75}, 120.0),
-        ({"goal": 0.1, "touch_ball": 0.9}, 60.0),
-    ):
-        trends = TrendWarnings()
-        found: list[str] = []
-        for i in range(TrendWarnings.FARM_WINDOW):
-            late = i >= TrendWarnings.FARM_WINDOW - TrendWarnings.FARM_RECENT
-            shares = late_shares if late else {"goal": 0.25, "touch_ball": 0.75}
-            found += trends.check(HEALTHY, 1000.0, shares, None, late_seconds if late else 60.0)
-        assert not [w for w in found if "farming" in w]
-
-
-class _FarmingAsBefore(TrendWarnings):
-    """TrendWarnings with `_farming` as it was in an earlier version, summing every kept row's goal share
-    again each
-    iteration: the reference the kept goal share must match."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.rows: deque[tuple[dict[str, float], float]] = deque(maxlen=self.FARM_WINDOW)
-
-    def _farming(self, shares: dict[str, float], episode_seconds: float | None) -> str | None:
-        goal = sum(share for label, share in shares.items() if _is_goal(label))
-        if episode_seconds is None or goal <= 0:
-            return None
-        self.rows.append((shares, episode_seconds))
-        if len(self.rows) < self.FARM_WINDOW:
-            return None
-        rows = list(self.rows)
-        old, new = rows[: self.FARM_RECENT], rows[-self.FARM_RECENT :]
-
-        def goal_of(part: list[tuple[dict[str, float], float]]) -> float:
-            return statistics.median(sum(v for k, v in s.items() if _is_goal(k)) for s, _ in part)
-
-        def seconds_of(part: list[tuple[dict[str, float], float]]) -> float:
-            return statistics.median(seconds for _, seconds in part)
-
-        goal_old, goal_new = goal_of(old), goal_of(new)
-        long_old, long_new = seconds_of(old), seconds_of(new)
-        if goal_new >= self.FARM_GOAL_DROP * goal_old or long_new < self.FARM_LONGER * long_old:
-            return None
-        names = {name for s, _ in rows for name in s if not _is_goal(name)}
-
-        def mean(part: list[tuple[dict[str, float], float]], name: str) -> float:
-            return sum(s.get(name, 0.0) for s, _ in part) / len(part)
-
-        rising = sorted(names, key=lambda name: mean(new, name) - mean(old, name), reverse=True)[:3]
-        listed = ", ".join(f"{n} {mean(old, n):.0%} -> {mean(new, n):.0%}" for n in rising)
-        return (
-            f"The bot may be farming: games went from {long_old:.0f} s to {long_new:.0f} s and the goal's "
-            f"share of the pay from {goal_old:.0%} to {goal_new:.0%}; rising most: {listed}. Consider going "
-            "back to a save from before, lowering those weights or raising the goal's."
-        )
-
-
-def test_the_kept_goal_share_gives_the_farming_warnings_summing_it_again_gave() -> None:
-    """The farming check keeps each iteration's goal share instead of summing 100 rows' again. Over 520
-    noisy iterations (two goal columns, games that did not end, a goal paying nothing; the window full from
-    about the 320th) the warnings are those of the check as it was, word for word, iteration by iteration."""
-    rng = random.Random(11)
-    kept, before = TrendWarnings(), _FarmingAsBefore()
-    farming = 0
-    for i in range(520):
-        goal = max(0.0, 0.3 * (1 - i / 700) + rng.uniform(-0.03, 0.03)) if i % 37 else 0.0
-        raw = {"goal": goal, "goal_2": goal / 3, "touch_ball": rng.uniform(0.2, 0.4)}
-        raw |= {"pickup_boost": 0.1 + i / 1000 + rng.uniform(0, 0.05), "velocity": rng.uniform(0.1, 0.3)}
-        total = sum(raw.values())
-        shares = {label: value / total for label, value in raw.items()}
-        seconds = None if i % 23 == 0 else 50 + 0.3 * i + rng.uniform(-5, 5)
-        found = kept.check(HEALTHY, 1000.0, dict(shares), None, seconds)
-        assert found == before.check(HEALTHY, 1000.0, dict(shares), None, seconds), f"iteration {i}"
-        farming += sum("farming" in warning for warning in found)
-    assert farming >= 2, "the series warns of farming, and again REPEAT iterations later"

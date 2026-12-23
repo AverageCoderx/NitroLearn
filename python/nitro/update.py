@@ -22,6 +22,7 @@ installer runs in its own window once NitroLearn has closed.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import http.client
 import importlib.util
@@ -30,12 +31,15 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -100,7 +104,33 @@ Say = Callable[[str], None]
 
 
 class UpdateError(Exception):
-    """The update cannot go on; the message says why in plain words."""
+    """The update cannot go on; the message says why in plain words. `details` is what git, GitHub or the
+    system said, for the log and a helper."""
+
+    def __init__(self, text: str, details: str = "") -> None:
+        super().__init__(text)
+        self.details = details
+
+
+SAFE = "Nothing was changed."
+OFFLINE = "no answer from the internet. Check your connection, then try again"
+INCOMPLETE = (
+    "Some of NitroLearn's own files are missing. Your bots are safe. Install the newest NitroLearn into "
+    "the same folder."
+)
+DAMAGED = (
+    "The update did not arrive whole. Nothing was changed. Check for updates again, then update once more."
+)
+
+
+def _no_answer(err: BaseException, what: str, after: str = "") -> UpdateError:
+    """GitHub could not be reached, or not to the end."""
+    reason = _reason(err)
+    if isinstance(getattr(err, "reason", err), ssl.SSLError) or "CERTIFICATE" in reason.upper():
+        text = f"{what}: an antivirus or this network blocks the secure connection to GitHub."
+    else:
+        text = f"{what}: {OFFLINE}."
+    return UpdateError(f"{text} {after}".strip(), reason)
 
 
 # ---------- versions ----------
@@ -111,7 +141,7 @@ def _install_steps(root: Path) -> ModuleType:
     path = root / "tools" / "install_steps.py"
     spec = importlib.util.spec_from_file_location("nitro_install_steps", path)
     if spec is None or spec.loader is None:
-        raise UpdateError(f"{path} is missing: this folder is not a complete NitroLearn")
+        raise UpdateError(INCOMPLETE, f"{path} is missing")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # its dataclasses look their module up
     writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # reading leaves no file behind
@@ -124,11 +154,15 @@ def _install_steps(root: Path) -> ModuleType:
 
 def installed_version(root: Path) -> str:
     """The version of the NitroLearn in `root`, as the installer reads it (Cargo.toml)."""
-    steps = _install_steps(root)
+    try:
+        steps = _install_steps(root)
+    except OSError as err:
+        raise UpdateError(INCOMPLETE, str(err)) from None
     try:
         return str(steps.project_version(root))
     except (OSError, steps.Stop) as err:
-        raise UpdateError(f"The installed version could not be read: {err}") from None
+        why = getattr(err, "detail", "") or str(err)
+        raise UpdateError(INCOMPLETE, f"the installed version could not be read: {why}") from None
 
 
 def version_key(version: str) -> tuple[tuple[int, ...], int]:
@@ -188,15 +222,17 @@ def _reason(err: BaseException) -> str:
     return str(reason).strip() or type(err).__name__
 
 
-def _http_problem(err: urllib.error.HTTPError, what: str) -> str:
-    if err.code == 404:
-        return f"{what}: no release was found (NitroLearn's page on GitHub may not be public yet)."
+def _http_problem(err: urllib.error.HTTPError, what: str, after: str = "") -> UpdateError:
     limited = err.headers is not None and err.headers.get("X-RateLimit-Remaining") == "0"
-    if err.code == 429 or limited:
-        return f"{what}: GitHub allows only a few checks an hour from one connection. Try again later."
-    if err.code == 403:
-        return f"{what}: the request was refused (403). A firewall or proxy on this network may block GitHub."
-    return f"{what}: GitHub answered {err.code} ({err.reason})."
+    if err.code == 404:
+        why = "no release was found on NitroLearn's page. Try again later"
+    elif err.code == 429 or limited:
+        why = "GitHub allows only a few checks an hour from one connection. Try again later"
+    elif err.code == 403:
+        why = "GitHub was not allowed to answer. A firewall on this network may block it"
+    else:
+        why = "GitHub has a problem of its own right now. Try again later"
+    return UpdateError(f"{what}: {why}. {after}".strip(), f"GitHub answered {err.code} ({err.reason})")
 
 
 def _date(text: object) -> str:
@@ -286,15 +322,17 @@ def latest(get: Fetch | None = None) -> Release:
     try:
         answer = (get or fetch)(LATEST, CHECK_SECONDS)
     except urllib.error.HTTPError as err:
-        raise UpdateError(_http_problem(err, what)) from None
+        raise _http_problem(err, what) from None
     except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
-        raise UpdateError(
-            f"{what}: GitHub cannot be reached ({_reason(err)}). Check the connection."
-        ) from None
+        raise _no_answer(err, what) from None
     try:
         release = read_release(json.loads(answer.decode("utf-8")))
     except (ValueError, UnicodeDecodeError) as err:
-        raise UpdateError(f"{what}: GitHub's answer could not be read ({err}). Try again later.") from None
+        raise UpdateError(
+            f"{what}: something else answered in place of GitHub. If this wifi asks you to log in, do "
+            "that in your browser first, then try again.",
+            f"GitHub's answer could not be read ({err})",
+        ) from None
     return release
 
 
@@ -325,7 +363,11 @@ def trainers(runs: Path) -> list[str]:
 
 
 def busy(runs: Path) -> str:
-    """Why an update cannot run now (a bot trains), or ""."""
+    """Why an update cannot run now (a bot trains, or the ladder plays), or ""."""
+    from nitro import ladder
+
+    if ladder.playing(runs) is not None:
+        return "The ladder is playing matches: wait until it is done, or stop it."
     names = trainers(runs)
     if not names:
         return ""
@@ -338,6 +380,10 @@ def busy(runs: Path) -> str:
 
 def is_git(root: Path) -> bool:
     return (root / ".git").exists()
+
+
+# Said of a git checkout NitroLearn cannot move by itself; the details say what a developer does about it.
+DEVELOPER = "This is a developer's copy of NitroLearn: it is not updated from here. Nothing was changed."
 
 
 def _git(root: Path, *args: str, seconds: float = 60.0) -> subprocess.CompletedProcess[str]:
@@ -356,12 +402,11 @@ def _git(root: Path, *args: str, seconds: float = 60.0) -> subprocess.CompletedP
             creationflags=flags,
         )
     except FileNotFoundError:
-        raise UpdateError(
-            "This folder is a git checkout, but git is not installed: install git, or update by hand."
-        ) from None
+        raise UpdateError(DEVELOPER, "this folder is a git checkout, but git is not installed") from None
     except subprocess.TimeoutExpired:
         raise UpdateError(
-            f"git {args[0]} did not finish in {seconds:.0f} seconds. Try again later."
+            "The update took too long and was stopped. Check your connection, then try again.",
+            f"git {args[0]} did not finish in {seconds:.0f} seconds",
         ) from None
 
 
@@ -374,44 +419,54 @@ def git_changes(root: Path) -> list[str]:
     """The tracked files changed in the checkout (files the user added do not count)."""
     done = _git(root, "status", "--porcelain", "--untracked-files=no")
     if done.returncode != 0:
-        raise UpdateError(f"git could not say what changed in this folder ({_said(done)}).")
+        raise UpdateError(DEVELOPER, f"git could not say what changed in this folder ({_said(done)})")
     return [line[3:].strip() for line in done.stdout.splitlines() if line.strip()]
 
 
 def git_blocked(root: Path) -> str:
     """Why git cannot update this checkout as it is, or ""."""
+    problem = git_problem(root)
+    return str(problem) if problem else ""
+
+
+def git_problem(root: Path) -> UpdateError | None:
+    """git_blocked's reason with its details, or None."""
     try:
         changes = git_changes(root)
     except UpdateError as err:
-        return str(err)
+        return err
     if not changes:
-        return ""
+        return None
     shown = ", ".join(changes[:3]) + (f" and {len(changes) - 3} more" if len(changes) > 3 else "")
-    return (
-        f"There are changes to the code in this folder ({shown}). NitroLearn never overwrites them: "
-        "commit or undo them first, then update."
+    return UpdateError(
+        "This is a developer's copy of NitroLearn with changes of its own. NitroLearn never overwrites them, "
+        "so it is not updated from here. Nothing was changed.",
+        f"changed: {shown}. Commit or undo the changes, then update.",
     )
 
 
 def update_git(root: Path, release: Release, say: Say = print) -> None:
     """Moves the checkout to the release's tag: a fast-forward of its branch, or a checkout of the tag when
     no branch is checked out. Refuses with changed files, or a branch with commits of its own."""
-    if problem := git_blocked(root):
-        raise UpdateError(problem)
+    if problem := git_problem(root):
+        raise problem
     say("Fetching the release from git")
     fetched = _git(root, "fetch", "--tags", seconds=GIT_SECONDS)
     if fetched.returncode != 0:
-        raise UpdateError(f"git could not fetch the release ({_said(fetched)}). Nothing was changed.")
+        raise UpdateError(
+            f"The release could not be downloaded: {OFFLINE}. {SAFE}",
+            f"git could not fetch the release ({_said(fetched)})",
+        )
     tag = release.tag
     if _git(root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}").returncode != 0:
-        raise UpdateError(f"The release's tag {tag} is not in this checkout's remote. Nothing was changed.")
+        raise UpdateError(DEVELOPER, f"the release's tag {tag} is not in this checkout's remote")
     branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD")
     if branch.returncode == 0:
         name = branch.stdout.strip()
         if _git(root, "merge-base", "--is-ancestor", "HEAD", tag).returncode != 0:
             raise UpdateError(
-                f"The branch {name} has commits the release does not have. NitroLearn does not merge them "
-                f"for you: run `git merge {tag}` yourself. Nothing was changed."
+                DEVELOPER,
+                f"the branch {name} has commits the release does not have: `git merge {tag}` adds them",
             )
         say(f"Moving {name} to {tag}")
         moved = _git(root, "merge", "--ff-only", tag, seconds=GIT_SECONDS)
@@ -419,7 +474,7 @@ def update_git(root: Path, release: Release, say: Say = print) -> None:
         say(f"Checking out {tag}")
         moved = _git(root, "checkout", "--quiet", tag, seconds=GIT_SECONDS)
     if moved.returncode != 0:
-        raise UpdateError(f"git could not move to {tag} ({_said(moved)}).")
+        raise UpdateError(DEVELOPER, f"git could not move to {tag} ({_said(moved)})")
 
 
 # ---------- a folder from the release's archive ----------
@@ -477,11 +532,11 @@ def unpack(data: bytes, target: Path) -> Path:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        raise UpdateError("The download is not a zip archive. Nothing was changed.") from None
+        raise UpdateError(DAMAGED, "the download is not a zip archive") from None
     members = [info for info in archive.infolist() if not info.is_dir()]
     tops = {PurePosixPath(info.filename).parts[0] for info in members if info.filename}
     if len(tops) != 1:
-        raise UpdateError("The download is not NitroLearn's source archive. Nothing was changed.")
+        raise UpdateError(DAMAGED, "the download is not NitroLearn's source archive")
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
@@ -492,13 +547,17 @@ def unpack(data: bytes, target: Path) -> Path:
             or any(p in ("", "..") or ":" in p or "\\" in p for p in parts)
             or info.filename[0] == "/"
         ):
-            raise UpdateError(f"The download holds a strange path ({info.filename}). Nothing was changed.")
+            raise UpdateError(DAMAGED, f"the download holds a strange path ({info.filename})")
         mode = info.external_attr >> 16
         if mode & 0o170000 == 0o120000:
             continue  # a link
         file = target.joinpath(*parts)
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(archive.read(info))
+        try:
+            content = archive.read(info)
+        except (zipfile.BadZipFile, zlib.error, EOFError) as err:  # damaged on the way
+            raise UpdateError(DAMAGED, f"{type(err).__name__}: {err}") from None
+        file.write_bytes(content)
         if mode & 0o111 and not WINDOWS:
             file.chmod(0o755)
     return target
@@ -605,6 +664,14 @@ def remove_dropped(root: Path, new: Path, old: Path, kept: Kept, backup: Path, o
                 break
 
 
+INSTALLED_BUT = 2  # tools/install_steps.py's CHECK_FAILED
+
+
+def full(err: OSError) -> bool:
+    """Whether the disk is full (ENOSPC, or Windows' own two numbers for it)."""
+    return err.errno == errno.ENOSPC or getattr(err, "winerror", None) in (39, 112)
+
+
 def update_files(
     root: Path, release: Release, installed: str, get: Fetch = fetch, say: Say = print
 ) -> Copied:
@@ -615,12 +682,23 @@ def update_files(
     try:
         new = unpack(get(ARCHIVE.format(version=release.version), DOWNLOAD_SECONDS), work / "new")
     except urllib.error.HTTPError as err:
-        raise UpdateError(_http_problem(err, "The release could not be downloaded")) from None
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
-        raise UpdateError(
-            f"The release could not be downloaded ({_reason(err)}). Check the connection. Nothing was "
-            "changed."
-        ) from None
+        raise _http_problem(err, "The release could not be downloaded", SAFE) from None
+    except OSError as err:
+        if full(err):
+            raise UpdateError(
+                f"The disk is full. {SAFE} Free some space, then update again.", str(err)
+            ) from None
+        if err.errno is not None and not isinstance(
+            err, (urllib.error.URLError, ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError)
+        ):
+            raise UpdateError(
+                "The update could not be written: a program (an antivirus, a backup, OneDrive) holds "
+                f"NitroLearn's folder. {SAFE} Close it, then update again.",
+                str(err),
+            ) from None
+        raise _no_answer(err, "The release could not be downloaded", SAFE) from None
+    except http.client.HTTPException as err:
+        raise _no_answer(err, "The release could not be downloaded", SAFE) from None
     old: Path | None
     try:
         old = unpack(get(ARCHIVE.format(version=installed), DOWNLOAD_SECONDS), work / "old")
@@ -634,10 +712,14 @@ def update_files(
         return copy_release(root, new, old, root / REPLACED / installed, say)
     except OSError as err:
         where = Path(err.filename).name if err.filename else "a file"
+        what = (
+            "the disk is full. Free some space" if full(err) else f"{where} could not be written. Close any "
+        )
+        what += "" if full(err) else "program that may be using it (an editor, for example)"
         raise UpdateError(
-            f"The update stopped part way: {where} could not be written ({err.strerror or err}). Close "
-            "any program that may be using it (an editor, for example), then update again: that finishes the "
-            "update. Your bots and settings were not touched."
+            f"The update stopped part way: {what}, then update again: that finishes it. Your bots and "
+            "settings were not touched.",
+            str(err),
         ) from None
     finally:
         for folder in (work / "new", work / "old"):
@@ -708,12 +790,14 @@ def recorded_parts(root: Path, rust: bool = False, dev: bool = False) -> str | N
     return ",".join(part for part in PARTS if part in chosen) or "none"
 
 
-def installer_command(root: Path, windows: bool = WINDOWS, dev: bool = False) -> list[str]:
+def installer_command(
+    root: Path, windows: bool = WINDOWS, dev: bool = False, add_rust: bool = False
+) -> list[str]:
     """The installer, as `Install NitroLearn.cmd` or `bash install.sh` runs it, without questions: the parts
     the last install chose (so its menu does not wait for Enter), and the dashboard not opened by it (the
     update opens it again itself). Without a record of the parts: Rust stays when the folder has it, and a
-    developer install stays one."""
-    rust = (root / ".tools" / "cargo" / "bin" / ("cargo.exe" if windows else "cargo")).is_file()
+    developer install stays one. `add_rust`: the build tools too."""
+    rust = add_rust or (root / ".tools" / "cargo" / "bin" / ("cargo.exe" if windows else "cargo")).is_file()
     parts = recorded_parts(root, rust, dev)
     if windows:
         flags = ["-Parts", parts] if parts is not None else ["-Dev"] if dev else ["-Rust"] if rust else []
@@ -742,10 +826,12 @@ def finisher_command(
 ) -> list[str]:
     """Windows: a PowerShell window that waits for process `wait_pid` (the dashboard, or `nitro update`) to
     end, so nothing holds the compiled core any more, then runs the installer and opens the dashboard
-    again. It stays open to be read when the installer did not finish cleanly."""
+    again. It stays open to be read when the installer did not finish (its code 2: finished, but the final
+    check found something)."""
     lines = [
-        "$Host.UI.RawUI.WindowTitle = 'NitroLearn update'",
-        "Write-Host 'Finishing the NitroLearn update. Waiting for NitroLearn to close...'",
+        "$Host.UI.RawUI.WindowTitle = 'NitroLearn'",
+        "Write-Host 'Setting up NitroLearn. This takes a few minutes; it opens again by itself.'",
+        "Write-Host 'Waiting for NitroLearn to close...'",
         f"Wait-Process -Id {int(wait_pid)} -ErrorAction SilentlyContinue",
         "Start-Sleep -Seconds 2",
         "$code = 0",
@@ -759,9 +845,12 @@ def finisher_command(
             f"-WorkingDirectory {_quoted(str(cwd))}"
         )
     lines.append(
-        "if ($code -eq 0) { Write-Host 'The update is finished.'; Start-Sleep -Seconds 4 } else { "
-        "Write-Host 'The installer did not finish cleanly: read the messages above.'; "
-        "Read-Host 'Press Enter to close' }"
+        "if ($code -eq 0) { Write-Host 'Finished.'; Start-Sleep -Seconds 4 } "
+        "elseif ($code -eq 2) { Write-Host 'Finished, but the final check found something to fix: in "
+        "NitroLearn, press Check this PC at the top.'; Read-Host 'Press Enter to close' } "
+        "else { Write-Host 'Setup did not finish; the message above says why. Your bots are safe.'; "
+        "Write-Host 'To try again: in NitroLearn, press Check this PC, then Repair NitroLearn. If NitroLearn "
+        "does not open, run NitroLearn-Setup again into the same folder.'; Read-Host 'Press Enter to close' }"
     )
     return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(lines)]
 
@@ -855,19 +944,26 @@ def command(
             result.parent.mkdir(parents=True, exist_ok=True)
             result.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
+    def stopped(err: UpdateError) -> int:
+        if err.details:
+            say(f"Details: {err.details}")
+        say(str(err))
+        keep({"error": str(err), **({"details": err.details} if err.details else {})})
+        return 1
+
     try:
         found = check(root, get)
     except UpdateError as err:
-        say(str(err))
-        keep({"error": str(err)})
-        return 1
+        return stopped(err)
     say(found.line)
     if found.state == "newer" and found.release.notes:
         say(found.release.notes)
     if check_only or found.state != "newer":
         return 0
     try:
-        if problem := found.blocked or busy(runs):
+        if found.blocked and (blocked := git_problem(root)):
+            raise blocked
+        if problem := busy(runs):
             raise UpdateError(problem)
         if not yes and ask(
             f"Update to {found.release.version} now? Your bots, settings and saves are kept. [y/N] "
@@ -876,37 +972,36 @@ def command(
             return 0
         done = apply(root, found, get, say)
     except UpdateError as err:
-        say(str(err))
-        keep({"error": str(err)})
-        return 1
+        return stopped(err)
     show_version_in_apps_list(root, done.new)
     mode = installer or ("window" if WINDOWS else "now")
     data: dict[str, object] = {"old": done.old, "new": done.new, "how": done.how, **asdict(done.copied)}
     steps = installer_command(root, dev=developer_install())
     if mode == "later":
-        say(f"Updated the code from {done.old} to {done.new}. The installer runs once NitroLearn has closed.")
+        say(f"Updated from {done.old} to {done.new}. The last step runs once NitroLearn has closed.")
         keep({**data, "installer": "later"})
         return 0
     if mode == "window":
         start_detached(finisher_command(os.getpid(), steps, None, root), root, console=True)
-        say(
-            f"Updated the code from {done.old} to {done.new}. A new window runs the installer once this ends."
-        )
+        say(f"Updated from {done.old} to {done.new}. A new window runs the last step once this ends.")
         keep({**data, "installer": "window"})
         return 0
-    say("Running the installer again (a few minutes; longer when PyTorch changes)")
+    say("Finishing the update (a few minutes; longer when PyTorch changes)")
     runner = run_installer or (
         lambda cmd, cwd: subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL).returncode
     )
     code = runner(steps, root)
-    if code != 0:
+    found = code == INSTALLED_BUT  # it is installed; its final check found something
+    if code != 0 and not found:
         say(
-            f"Updated from {done.old} to {done.new}, but the installer did not finish cleanly: read its "
-            "messages above."
+            f"NitroLearn {done.new} is here, but its last step did not finish. Your bots are safe. In "
+            "NitroLearn, press Check this PC, then Repair NitroLearn."
         )
         keep({**data, "installer": "failed"})
         return 1
-    say(f"Updated from {done.old} to {done.new}. Restart the dashboard to use it.")
+    say(f"Updated from {done.old} to {done.new}. Close NitroLearn and open it again to use it.")
+    if found:
+        say("The final check found something to fix: press Check this PC.")
     keep({**data, "installer": "done"})
     return 0
 

@@ -1,4 +1,4 @@
-"""The dashboard's first-run welcome (the Garage page before the first bot) and the App settings page's
+"""The dashboard's first-run welcome (the Bots page before the first bot) and the App settings page's
 Update NitroLearn and Editing NitroLearn sections, with the update's calls answered here."""
 
 from __future__ import annotations
@@ -85,9 +85,9 @@ def test_the_welcome_shows_its_three_steps_until_the_first_bot(tmp_path: Path) -
             tab.wait_for_selector(".wstep[data-step=pc][data-state=problem]")
             assert looks == ["FAIL"] and "1 thing needs fixing" in tab.text_content("#wel-pc-line")
             problem = tab.locator(".wstep[data-step=pc] .wproblems li")
-            assert problem.count() == 1 and "Collision meshes" in problem.text_content()
+            assert problem.count() == 1 and "Arena files" in problem.text_content()
             problem.locator("[data-go=doctor]").click()
-            tab.wait_for_selector(".check-row[data-state=problem] >> text=Collision meshes")
+            tab.wait_for_selector(".check-row[data-state=problem] >> text=Arena files")
             assert looks == ["FAIL"], "the Check this PC page shows the answer the welcome had"
 
             found[0] = "OK"
@@ -125,7 +125,7 @@ def test_the_welcome_can_be_hidden_for_good(tmp_path: Path) -> None:
             tab = opened(browser, api, errors)
             tab.click("#welcome-dismiss")
             tab.wait_for_selector(".welcome", state="detached")
-            assert "Your garage is empty" in tab.text_content(".firstrun")
+            assert "No bots yet" in tab.text_content(".firstrun")
             assert api.home()["prefs"]["setup_done"] is True, "kept with the other preferences"
             again = opened(browser, api, errors)
             assert again.locator(".welcome").count() == 0 and again.locator(".firstrun").count() == 1
@@ -278,7 +278,7 @@ def test_the_update_section_checks_only_when_asked_and_shows_each_answer(tmp_pat
                 "1 file the new version no longer has was removed" in removed
                 and "docs/old_page.md" in removed
             )
-            assert "Downloading NitroLearn 1.1.0" in tab.text_content("#updText")
+            assert "Downloading NitroLearn 1.1.0" in tab.text_content("[data-tech=update-text]")
             assert tab.text_content("#upd-restart") == "Restart"
             tab.click("#upd-restart")
             tab.wait_for_selector("#upd-manual >> text=Close NitroLearn and open it again")
@@ -300,6 +300,32 @@ def test_the_update_section_checks_only_when_asked_and_shows_each_answer(tmp_pat
                 == "UpdatedUpdated from 1.0.0 to 1.1.0. The dashboard opens again to use it."
             )
             assert fake.calls[calls:].count("restart") == 1
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_stop_training_first_goes_away_once_it_has_stopped(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    api = quiet(Api(ROOT, tmp_path / "runs"))
+    fake = Updates(api)
+    fake.check = answer(busy="Stop training first: racer is training.")
+    busy = ["Stop training first: racer is training."]
+    api._update_busy = lambda: busy[0]  # type: ignore[method-assign]
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors)
+            tab.click(".nav [data-go=prefs]")
+            tab.click("#upd-check")
+            tab.wait_for_selector("#upd-blocked")
+            assert tab.is_disabled("#upd-now")
+            busy[0] = ""
+            tab.wait_for_selector("#upd-now:not([disabled])", timeout=8000)
+            assert tab.locator("#upd-blocked").count() == 0 and fake.calls == ["check"], (
+                "nothing fetched again"
+            )
         finally:
             browser.close()
     assert errors == []
@@ -356,12 +382,45 @@ def test_on_windows_the_update_closes_the_dashboard_to_finish(tmp_path: Path) ->
             mine.click("#upd-restart")
             mine.wait_for_selector("#upd-restart[disabled] >> text=Closing…")
 
-            # Closed without finishing: the next start offers it again.
+            # Closed, and the installer did not finish: the next start says so in both places.
             fake.states = [{**done_state(installer="later"), "text": "", "unfinished": True}]
             again = opened(browser, api, errors)
-            again.wait_for_selector(".toast >> text=The update to 1.1.0 is not finished")
+            again.wait_for_selector("#news-unfinished")
+            says = (
+                "The update to 1.1.0 is not finished: its installer still has to run. "
+                "Bots can't train until then."
+            )
+            assert says in again.text_content("#news-unfinished")
+            assert again.locator(".toast").count() == 0 and again.locator("#news-update").count() == 0
             again.click(".nav [data-go=prefs]")
+            assert says in again.text_content("#upd-said")
+            assert again.text_content("#upd-said .tag") == "Not finished"
             assert again.text_content("#upd-restart") == "Close and finish"
+
+            # A newer version can still be found; a check without one, or that fails, keeps the message.
+            assert again.text_content("#upd-check") == "Check for updates"
+            for found, line in (
+                (answer("same"), answer("same")["line"]),
+                ({"error": "GitHub could not be reached."}, "GitHub could not be reached."),
+                (answer(busy="Wait until it is done."), "Wait until it is done."),
+            ):
+                fake.check = found
+                again.click("#upd-check")
+                again.wait_for_function("t => $('#upd-found')?.textContent.includes(t)", arg=line)
+                assert says in again.text_content("#upd-said")
+                assert again.text_content("#upd-restart") == "Close and finish"
+            fake.check = answer(finish_on_close=True)
+            again.click("#upd-check")
+            again.click("#upd-now")
+            assert again.locator("#upd-go").count() == 1
+            again.click(".modal [data-close]")
+
+            again.click(".nav [data-go=home]")
+            assert says in again.text_content("#news-unfinished")
+            calls = len(fake.calls)
+            again.click("#news-finish")
+            again.wait_for_selector("#news-finish[disabled] >> text=Closing…")
+            assert fake.calls[calls:] == ["restart"]
         finally:
             browser.close()
     assert errors == []
@@ -384,21 +443,21 @@ def test_the_search_and_the_editing_section(tmp_path: Path) -> None:
             tab.click("#finder-q")
             tab.keyboard.type("update")
             tab.wait_for_selector("#finder-list .finder-row >> text=Update NitroLearn")
-            assert "nitro update" in tab.text_content("#finder-list")
+            assert "looks for a new version" in tab.text_content("#finder-list")
             tab.click("#finder-list .finder-row >> text=Update NitroLearn")
             tab.wait_for_selector("#upd-now")
             assert fake.calls == ["check"], "the search's Update NitroLearn checks at once"
 
             editing = tab.locator("#editing")
             assert str(ROOT) in editing.text_content()
-            assert "Rust" in editing.text_content() and "your_own_rewards.md" in editing.text_content()
+            assert "build tools" in editing.text_content() and ".md" not in editing.text_content()
             tab.click("#edit-open")
             tab.click("#edit-guide")
             tab.wait_for_function("document.querySelectorAll('.toast.bad').length === 0")
             assert opened_things[-2:] == [("", "code"), ("", "rewards-guide")]
             tab.click("#edit-rebuild")
             tab.wait_for_selector("#edit-build >> text=Built.", timeout=10000)
-            assert "Compiling nitro_core" in tab.text_content("#editBuildText")
+            assert "Compiling nitro_core" in tab.text_content("[data-tech=build-text]")
         finally:
             browser.close()
     assert errors == []

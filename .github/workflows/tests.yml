@@ -112,7 +112,9 @@ jobs:
           echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
           echo "$PWD/$bin" >> "$GITHUB_PATH"
           export VIRTUAL_ENV="$PWD/.venv"
-          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          # The version the installer gives: a newer one can fail tests that users never see.
+          torch=$(sed -n 's/^TORCH_VERSION = "\(.*\)"$/\1/p' tools/install_steps.py | tr -d '\r')
+          uv pip install "torch==$torch" --index-url https://download.pytorch.org/whl/cpu
           uv pip install maturin playwright
           uv pip install --editable '.[dev]' --no-build-isolation
       - name: Collision meshes

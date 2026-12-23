@@ -377,7 +377,7 @@ def start_source(
     if state is not None:
         if _same_copy(state["pretrained"].get("made_with"), made_with):
             return transfer.Source(state, COPY_LABEL, parts="policy")
-        say("The [pretrain] settings or the networks changed since the copy was made: making it again.")
+        say("The replay settings or the networks changed since the copy was made: making it again.")
     large = bool(config.pretrain.batch_replays)
     charts = (
         tracking.start_copy(config.wandb, folder.root, all_settings(config, folder.root)) if large else None
@@ -422,7 +422,7 @@ def _make_copy(config: NitroConfig, say: Callable[[str], None]) -> dict[str, Any
     size = config.env.team_size
     chosen = config.pretrain
     sources = _sources(chosen)
-    say(f"[pretrain]: copying the players in your {size}v{size} replays before training.")
+    say(f"Learning from replays: copying the players in your {size}v{size} replays before training.")
     try:
         report = replays.convert_replays(
             sources, size, chosen.limit, config.paths.collision_meshes, replays.OUT, say
@@ -430,6 +430,15 @@ def _make_copy(config: NitroConfig, say: Callable[[str], None]) -> dict[str, Any
     except replays.ReplayError as err:
         raise PretrainError(str(err)) from None
     where = " and ".join(str(Path(*p.parts[-2:])) for p in sources)  # the full path holds the user name
+    ready = sum(len(replays.downloaded_in(folder)) for folder in sources)
+    if ready:
+        only = (
+            f"{ready:,} downloaded games in {where} are converted already. They are copied in rounds only: "
+            "set Replays a round to 100"
+        )
+        if report.found == 0:
+            raise PretrainError(only)
+        say(f"Left out: {only}.")
     if report.found == 0:
         raise PretrainError(
             f"no replays (.replay files) in {where}: save some in the game (Match History, Save Replay), or "
@@ -883,26 +892,47 @@ def _make_copy_in_batches(
             (work / stale).unlink(missing_ok=True)
         status(f"Looking through the replays in {where} (a minute or two for tens of thousands)...")
         # Several folders named (one per game size): taken in turn, so every batch mixes them.
-        found = (
-            replays.newest_in_turn(sources) if len(chosen.replays) > 1 else replays.newest_replays(sources)
-        )
+        # Converted games that a download brought are taken in turn with them.
+        found = replays.to_copy(sources, in_turn=len(chosen.replays) > 1)
+        if others := replays.left_out(sources, {replays.game_of(p) for p in found}):
+            say(
+                f"Left out: {others:,} converted replays of your own in {where}. Of converted games only "
+                "the ones Download replays brought are taken; for your own, add the folder with their "
+                ".replay files."
+            )
+        wrong = [
+            p
+            for p in found
+            if p.name.endswith(replays.STORED) and replays.other_timing(p.parent, chosen.fits_timing)
+        ]
+        if wrong:
+            timing = "without" if chosen.fits_timing else "with"
+            text = (
+                f"{len(wrong):,} downloaded games in {where} were converted {timing} the timing fit, and "
+                "this copy is set the other way. To use them, turn Fit the timing of presses and updates "
+                + ("off" if chosen.fits_timing else "on, with NitroLearn's own converter")
+            )
+            found = [p for p in found if p not in set(wrong)]
+            if not found:
+                raise PretrainError(text)
+            say(f"Left out: {text}.")
         if not found:
             raise PretrainError(
                 f"no replays (.replay files) in {where}: save some in the game (Match History, Save "
                 "Replay), or set pretrain.replays to a folder that has them"
             )
         if not (config.paths.collision_meshes / "soccar").is_dir():
-            raise PretrainError(
-                f"the arena meshes were not found in {config.paths.collision_meshes} (paths.collision_meshes)"
-            )
+            raise PretrainError(f"the arena meshes were not found in {config.paths.collision_meshes}")
         sizes = replays.Sizes(replays.OUT) if replays.OUT.is_dir() else None
         planned = [
-            str(p) for p in found if sizes is None or not all(sizes.other_size(p.stem, n) for n in wanted)
+            str(p)
+            for p in found
+            if sizes is None or not all(sizes.other_size(replays.game_of(p), n) for n in wanted)
         ]
         used_before = 0
         if chosen.new_only and sizes is not None:  # made ready by an earlier copy: its size is noted
             made = {str(n) for n in wanted}
-            fresh = [p for p in planned if sizes.known.get(Path(p).stem) not in made]
+            fresh = [p for p in planned if sizes.known.get(replays.game_of(Path(p))) not in made]
             used_before, planned = len(planned) - len(fresh), fresh
         progress = {
             "made_with": made_with,
@@ -925,7 +955,7 @@ def _make_copy_in_batches(
             "before": None,
         }
         say(
-            f"[pretrain], large replay mode: up to {chosen.limit:,} {games} replays of the "
+            f"Learning from replays: up to {chosen.limit:,} {games} replays of the "
             f"{len(found):,} in {where}, {chosen.batch_replays} at a time, {workers(chosen.workers)} "
             "converted at once."
             + (f" Left out as made ready before: {used_before:,}." if chosen.new_only else "")
@@ -938,7 +968,7 @@ def _make_copy_in_batches(
         )
     else:
         say(
-            f"[pretrain], large replay mode: carrying on after round {progress['rounds']} "
+            f"Learning from replays: carrying on after round {progress['rounds']} "
             f"({progress['used']:,} of {chosen.limit:,} replays learned)."
         )
     plan = [Path(p) for p in progress["plan"]]
@@ -958,7 +988,10 @@ def _make_copy_in_batches(
     replays.OUT.mkdir(parents=True, exist_ok=True)
     sizes = replays.Sizes(replays.OUT)
     lean = chosen.converter == "nitro"
-    tool = replays.nitro_replicar_tool() if lean else replays.replicar_tool()
+    if all(p.name.endswith(replays.STORED) for p in plan[progress["next"] :]):
+        tool = Path("nothing-to-convert")  # it may have to be built first
+    else:
+        tool = replays.nitro_replicar_tool() if lean else replays.replicar_tool()
     parquet_dir = replays.OUT / "converted"
     parquet_dir.mkdir(exist_ok=True)
     for left in [*parquet_dir.glob("*.partial"), *parquet_dir.glob("*.parquet"), *parquet_dir.glob("*.lean")]:
@@ -970,7 +1003,10 @@ def _make_copy_in_batches(
 
     def kept(replay: Path) -> tuple[Path, int]:
         """`replay` converted before, in any copied size: a recording (never timing-fitted) or a kept
-        conversion of the copy's timing."""
+        conversion of the copy's timing. A downloaded game in the plan is one itself."""
+        if replay.name.endswith(replays.STORED):
+            size = re.fullmatch(r"(\d)v\1", replay.parent.name)
+            return replay, int(size[1]) if size else wanted[0]
         for n in wanted if not fit_timing else ():
             path = replays.OUT / f"{n}v{n}" / f"{replay.stem}.rlpr.zst"
             if path.is_file():
@@ -1232,11 +1268,12 @@ def _make_copy_in_batches(
                 )
                 told_full = True
             progress["seconds_preparing"] += ready.seconds
+            game = replays.game_of(plan[index])
             if ready.size is not None and ready.size not in wanted:
-                sizes.note(ready.stem, str(ready.size))
+                sizes.note(game, str(ready.size))
                 progress["other_sizes"] += 1
             elif ready.problem == replays.NO_KICKOFF:
-                sizes.note(ready.stem, replays.NO_KICKOFF)
+                sizes.note(game, replays.NO_KICKOFF)
             reason = ready.problem
             if reason is None and ready.size in wanted and not ready.usable:
                 reason = "no decision steps to learn from"
@@ -1246,7 +1283,7 @@ def _make_copy_in_batches(
             if ready.usable and ready.size in wanted:
                 pace.usable += 1
                 pace.tick("converting replays")
-                sizes.note(ready.stem, str(ready.size))  # once a name; also when kept in the store just now
+                sizes.note(game, str(ready.size))  # once a name; also when kept in the store just now
                 by_size = progress.setdefault("by_size", {})
                 by_size[str(ready.size)] = by_size.get(str(ready.size), 0) + 1
                 if held is None:

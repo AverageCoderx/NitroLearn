@@ -5,6 +5,7 @@ networks only while the switch is on."""
 
 from __future__ import annotations
 
+import errno
 import json
 import tomllib
 from pathlib import Path
@@ -85,7 +86,7 @@ def test_a_copy_writes_its_transfer_into_its_settings_and_the_switch_turns_it_on
     assert api.stage("second", "start_from.enabled", False)["pending"] == {"start_from.enabled": False}
     assert api.apply("second") == {"applied": 1, "restarting": False}
     off = api.bot("second")
-    assert off["start_word"] == "Start training from scratch" and off["start"]["kind"] == "scratch"
+    assert off["start_word"] == "Start training" and off["start"]["kind"] == "scratch"
     assert "Switch it on to start from first" in off["start"]["line"]
     assert second.load_settings().start_from.source == "" and start_section(second)["run"] == "first"
     api.stage("second", "start_from.enabled", True)
@@ -96,17 +97,17 @@ def test_a_copy_writes_its_transfer_into_its_settings_and_the_switch_turns_it_on
     assert api.copy_bot("first", "plain", False) == {"made": "plain", "notes": []}
     plain = RunFolder(runs / "plain")
     assert start_section(plain)["enabled"] is False and start_section(plain)["run"] == "first"
-    assert api.bot("plain")["start_word"] == "Start training from scratch"
+    assert api.bot("plain")["start_word"] == "Start training"
     make_bot(runs, "fresh")
     assert "no save yet" in api.copy_bot("fresh", "fresh-2", True)["error"]
-    assert api.bot("fresh")["start_word"] == "Start training from scratch"
+    assert api.bot("fresh")["start_word"] == "Start training"
 
 
 def test_a_copy_with_transfer_does_not_also_copy_replays_first(runs: Path) -> None:
     make_bot(runs, "copier", TINY + "[pretrain]\nenabled = true\n", saves=1)
     api = Api(ROOT, runs)
     made = api.copy_bot("copier", "copier-2", True)
-    assert made["notes"] == ["It starts from copier, so it does not copy replays first ([pretrain] is off)."]
+    assert made["notes"] == ["It starts from copier, so Learn from replays first is off."]
     copy = RunFolder(runs / "copier-2").load_settings()
     assert not copy.pretrain.enabled and copy.start_from.source == "copier" and not copy.problems()
     assert api.copy_bot("copier", "copier-3", False)["notes"] == []
@@ -141,6 +142,9 @@ def test_after_the_first_save_where_it_started_is_read_only(runs: Path) -> None:
     save(copied, 0, "a copy of the players in your replays ([pretrain])", from_replays=True)
     assert api.bot("copied")["start_word"] == "Start training from the copy"
     assert api.bot("copied")["start"]["chip"] == "Started from your replays"
+    stopped = make_bot(runs, "stopped-at-once")
+    save(stopped, 0)
+    assert api.bot("stopped-at-once")["start_word"] == "Start training", "nothing was copied"
 
 
 def test_a_transfer_in_run_json_still_counts_off_in_the_settings_wins_and_an_edit_moves_it(
@@ -162,7 +166,7 @@ def test_a_transfer_in_run_json_still_counts_off_in_the_settings_wins_and_an_edi
     switched_off = RunFolder.create(runs, "switched-off", settings, {"run": "first", "at": 0})
     config = switched_off.load_settings()
     assert config.start_from.run == "first" and config.start_from.source == "", "off wins"
-    assert api.bot("switched-off")["start_word"] == "Start training from scratch"
+    assert api.bot("switched-off")["start_word"] == "Start training"
 
     assert api.stage("older", "start_from.parts", "policy")["pending"]
     api.apply("older")
@@ -290,7 +294,7 @@ def test_the_transfer_switch_and_the_start_button_on_the_page(runs: Path) -> Non
             )
             tab.click("[data-act=apply]")
             tab.click("[data-act=apply-go]")
-            tab.wait_for_selector(f"{start}:has-text('Start training from scratch')")
+            tab.wait_for_selector(f"{start}:text-is('Start training')")
             assert "it starts from scratch" in tab.inner_text("#transfer [data-tf-line]")
 
             tab.click("#f-start_from-enabled")  # on again, from an older save
@@ -316,6 +320,7 @@ def test_the_transfer_switch_and_the_start_button_on_the_page(runs: Path) -> Non
             assert tab.text_content("#transfer [data-tf-state]") == "Started from first"
             assert "can no longer change" in tab.inner_text("#transfer [data-tf-line]")
             assert tab.is_disabled("#f-start_from-enabled") and tab.is_disabled("#f-start_from-run")
+            tab.click("#tab-overview")
             assert tab.text_content("[data-start-chip]") == "Started from first"
         finally:
             browser.close()
@@ -347,3 +352,30 @@ def test_a_copy_of_an_unpacked_bot_keeps_its_settings_files_when_the_original_is
     files = [file for setter in second.load_settings().state_setters for file in getattr(setter, "files", ())]
     assert files and all(file.is_relative_to(second.root.resolve()) for file in files)
     assert files[0].read_bytes() == b"a recording"
+
+
+def test_a_copy_that_fails_leaves_no_folder_that_takes_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    make_bot(tmp_path, "mine")
+    files = tmp_path / "mine" / "settings-files"
+    files.mkdir()
+    (files / "match.rlpr").write_bytes(b"a recording")
+    info = tmp_path / "mine" / "run.json"
+    told = json.loads(info.read_text(encoding="utf-8")) | {"settings_dir": str(files)}
+    info.write_text(json.dumps(told), encoding="utf-8")
+    api = Api(ROOT, tmp_path)
+
+    def full(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as disk:
+        disk.setattr(shutil, "copytree", full)
+        assert "disk is full" in api.copy_bot("mine", "second", False)["error"]
+    assert not (tmp_path / "second").exists()
+    assert api.copy_bot("mine", "second", False)["made"] == "second", "the same name again"
+    assert (tmp_path / "second" / "settings-files" / "match.rlpr").read_bytes() == b"a recording"
+    assert "already a bot called second" in api.copy_bot("mine", "second", False)["error"]
+    assert (tmp_path / "second" / "run.json").is_file(), "a bot that was there stays"

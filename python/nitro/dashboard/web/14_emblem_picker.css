@@ -1,0 +1,59 @@
+/* The emblem picker (14_emblem_picker.js), in the bot page's dialog and in the new-bot step: the grid of emblems,
+   the colours, and the dialog's preview. */
+.ep { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ep-part { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ep-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.ep-grid button { position: relative; display: grid; place-items: center; height: 48px; padding: 0; border: 0; background: var(--raised); color: inherit; }
+.ep-grid button > span { display: grid; }
+.ep-grid button:hover { background: var(--block); }
+.ep-grid button[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 0; background: var(--block); }
+.ep-used { position: absolute; top: 0; right: 0; width: 7px; height: 7px; background: var(--dim); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.ep-note { display: flex; align-items: baseline; gap: 6px; min-height: 1.45em; font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+.ep-note .ep-used { position: static; flex: none; }
+.ep-two { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; }
+.ep-swatches { display: flex; gap: 8px; padding: 3px 5px; }
+.ep-swatches button { width: 28px; height: 24px; padding: 0; border: 0; background: var(--a-dark); transform: var(--lean); }
+:root[data-theme="light"] .ep-swatches button { background: var(--a-light); }
+.ep-swatches button:hover { filter: brightness(1.1); }
+.ep-swatches button[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
+.ep-own { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.ep-own label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.ep-own input { flex: none; width: 24px; height: 18px; padding: 0; border: 1px solid var(--field-rule); background: none; cursor: pointer; }
+.ep-own input::-webkit-color-swatch-wrapper { padding: 0; }
+/* Each box in the colour the emblem has on this page; the colour kept is the input's own. */
+.ep-own input { --shown: var(--a-dark); }
+.ep-own #ep-second { --shown: var(--b-dark); }
+:root[data-theme="light"] .ep-own input { --shown: var(--a-light); }
+:root[data-theme="light"] .ep-own #ep-second { --shown: var(--b-light); }
+.ep-own input::-webkit-color-swatch { border: 0; border-radius: 0; background: var(--shown) !important; }
+.ep .err:empty { display: none; }
+/* The ring of the keyboard goes before the one of the choice. */
+.ep :is([role="radio"], input):focus-visible { z-index: 1; outline: 3px solid var(--yellow); outline-offset: 2px; }
+
+.modal.ep-modal { width: min(620px, 100%); }
+.ep-modal .foot { align-items: center; }
+.ep-show { display: flex; align-items: stretch; height: 178px; flex: none; margin: -16px -22px 2px; background: var(--raised); }
+.ep-floor { flex: 1 1 auto; min-width: 0; --cut-r: 30px; }
+.ep-list { flex: 0 1 37%; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 0 14px 0 18px; }
+.ep-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ep-line > :first-child { flex: none; }
+.ep-line > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 3px; }
+.ep-line .display { font-size: 19px; line-height: 1.3; }
+@media (max-height: 760px) {
+  .ep-show { height: 124px; }
+  .ep-list { gap: 5px; }
+  .ep-modal { gap: 12px; }
+  .ep-modal .ep { gap: 10px; }
+  .ep-modal > .foot:last-child { padding: 10px 22px 14px; bottom: -22px; }
+}
+@media (max-height: 760px) and (min-width: 640px) {
+  .ep-modal .ep-grid { grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 4px; }
+  .ep-modal .ep-grid button { height: 42px; }
+}
+@media (max-width: 480px) {
+  .ep-show { height: 132px; }
+  .ep-list { flex-basis: 48%; gap: 8px; padding: 0 10px 0 14px; }
+  .ep-line { gap: 8px; }
+  .ep-line .display { font-size: 14px; }
+  .ep-show .ep-line:not(.small) .emblem { --size: 38px !important; }
+}

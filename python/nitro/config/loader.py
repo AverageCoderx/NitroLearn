@@ -285,10 +285,19 @@ def _convert_scalar(tp: Any, raw: Any, path: str, f: dataclasses.Field[Any], con
     rule: Rule | None = f.metadata.get("rule")
     if rule is not None and isinstance(value, int | float):
         if rule.minimum is not None and value < rule.minimum:
-            context.report(path, f"must be at least {rule.minimum:g}, but is {value:g}", rule.help)
+            context.report(
+                path, f"must be at least {_number(rule.minimum)}, but is {_number(value)}", rule.help
+            )
         if rule.maximum is not None and value > rule.maximum:
-            context.report(path, f"must be at most {rule.maximum:g}, but is {value:g}", rule.help)
+            context.report(
+                path, f"must be at most {_number(rule.maximum)}, but is {_number(value)}", rule.help
+            )
     return value
+
+
+def _number(value: float) -> str:
+    """As a person writes it: 4,000,000 rather than 4e+06."""
+    return f"{int(value):,}" if float(value).is_integer() and abs(value) < 1e15 else f"{value:g}"
 
 
 def _is_section(tp: Any) -> bool:

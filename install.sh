@@ -51,7 +51,7 @@ stop() {
     exit 1
 }
 # Said whenever a download fails or stalls (tools/install_steps.py says the same).
-DOWNLOAD_HINT="Check the internet connection. Antivirus web shields (HTTPS scanning) and company proxies often hold back or block downloads like these: allow this folder in your antivirus (or pause its web shield for the install), then run the installer again. What was already downloaded is kept."
+DOWNLOAD_HINT="Check the internet connection. An antivirus or a work or school network can also block downloads like these: allow NitroLearn's folder in your antivirus, then run the installer again. What was already downloaded is kept."
 
 limited() { # limited <minutes> <what> <command...>: nothing to read on its input; stopped past the limit
     local minutes=$1 what=$2 code=0
@@ -63,8 +63,8 @@ limited() { # limited <minutes> <what> <command...>: nothing to read on its inpu
     fi
     case "$code" in
         0) ;;
-        124) stop "$what was stopped after $minutes minutes without finishing. $DOWNLOAD_HINT" ;;
-        *) stop "$what failed (see above). $DOWNLOAD_HINT" ;;
+        124) stop "$what took too long, so it was stopped. $DOWNLOAD_HINT" ;;
+        *) stop "$what did not work (the lines above say more). $DOWNLOAD_HINT" ;;
     esac
 }
 
@@ -157,8 +157,8 @@ get_uv() {
     get_pinned "$UV_WHEEL" "$UV_SHA256" "$wheel" "$UV_URL" || code=$?
     case "$code" in
         0) ;;
-        2) stop "the uv download did not match its SHA-256 hash: nothing from it was used. Try again later." ;;
-        *) stop "uv could not be downloaded from PyPI. $DOWNLOAD_HINT" ;;
+        2) stop "a download arrived damaged (uv did not match its SHA-256 hash), so it was not used. Run the installer again in a few minutes." ;;
+        *) stop "a part of NitroLearn (uv) could not be downloaded. $DOWNLOAD_HINT" ;;
     esac
     unzip_one "$wheel" "uv-$UV_VERSION.data/scripts/uv" "$uv.part"
     chmod +x "$uv.part"

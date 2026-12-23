@@ -9,7 +9,6 @@ a child process and its result is read from what it printed."""
 from __future__ import annotations
 
 import dataclasses
-import functools
 import re
 import time
 from collections.abc import Callable
@@ -17,67 +16,43 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nitro import loadout, pack
+from nitro import gauntlet_card, loadout, pack, problems, skill_words
 from nitro.config.loader import ConfigError, load_toml
 from nitro.config.schema import NitroConfig
-from nitro.dashboard import bots, charts, edits, livery, resources
-from nitro.dashboard.jobs import CONSOLE, Job, Jobs
-from nitro.runs import RunFolder
+from nitro.dashboard import bots, changes, charts, edits, livery, resources
+from nitro.dashboard.jobs import CONSOLE, Job, Jobs, ending
+from nitro.dashboard.safe import safe as _safe
+from nitro.dashboard.watching import WATCHED
+from nitro.runs import NAME, RunFolder
+from nitro.typed import COMMAND
 
 # The tools that need the graphics card, or the bot standing still: one at a time in the window, never beside
 # the bot's own training. Each with how the page names one that runs, and why training must stop for it.
 HEAVY = {
     "eval": ("a test against older saves", "a match beside training would slow both"),
     "skills": ("a skill check", "a check beside training would slow both"),
+    "gauntlet": ("a report card", "matches beside training would slow both"),
     "ab": ("a comparison of two settings", "it trains bots of its own on the same graphics card"),
     "surgery": ("a change of network size", "so the wider bot starts from its newest save"),
 }
 KINDS = (*HEAVY, "settings", "export", "pack")
-# What each skill of `nitro skills` is, in plain words: the drill, and what its score counts.
-SKILLS = {
-    "ball_touch": "Touch a ball at rest",
-    "recovery": "Land on its wheels",
-    "boost_pickup": "Collect boost",
-    "shot": "Score in an empty net",
-    "save": "Save a shot",
-    "aerial_touch": "Touch a ball in the air",
-    "kickoff_duel": "Win the kickoff against a scripted rusher",
-    "fifty_fifty": "Win a 50/50 against a scripted chaser",
-    "wall_read": "Reach a ball coming off a side wall",
+READS_SETTINGS = ("eval", "skills", "gauntlet")  # they need settings without a mistake
+# The practice tasks whose file does not open with plain words for them.
+_DRILLS = {
+    **skill_words.SKILLS,
+    "aerial_heights": "Touch a ball in the air at three heights",
+    "pass_play": "Pass to a teammate who scores (2v2)",
 }
-MEASURES = {
-    "time_to_touch": "seconds until it touches",
-    "time_to_land": "seconds until it lands",
-    "boost_collected": "boost collected in 20 seconds",
-    "goal_rate": "share of tries scored",
-    "save_rate": "share of shots kept out",
-    "time_to_first_touch": "seconds until the first touch",
-    "first_touch_share": "share of kickoffs touched first",
-    "win_share": "share of 50/50s won",
-}
-SPANS = {"hour": 3600.0, "minutes": 600.0}  # the Overview's ranges besides "all", in seconds of training
+SPANS = {"day": 86400.0, "hour": 3600.0, "minutes": 600.0}
 _TREND = "touches_per_minute"
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # The name RLBot shows goes into bot.toml between quotes as it is.
 _SHOWN_NAME = re.compile(r'^[^"\\\x00-\x1f]{1,40}$')
 _HEADER = "\n$ nitro "  # jobs.spawn writes one before each command's output
 
 
 def _plain_name(text: str, fallback: str) -> str:
-    """`text` (a settings file's name) as part of a name `_NAME` takes: other characters become '-'."""
+    """`text` (a settings file's name) as part of a name `NAME` takes: other characters become '-'."""
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip("-._") or fallback
-
-
-def _safe(method: Callable[..., Any]) -> Callable[..., Any]:
-    """`nitro.dashboard.api._safe`, looked up when called: that module loads this one."""
-
-    @functools.wraps(method)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        from nitro.dashboard.api import _safe as safe
-
-        return safe(method)(*args, **kwargs)
-
-    return wrapped
 
 
 @dataclass
@@ -103,7 +78,7 @@ class _Run:
 
 
 class Tools:
-    """The part of `Api` behind a bot's Tools, sectors and chart ranges. It uses what `Api` holds (the
+    """The part of `Api` behind a bot's Tools, steps and chart ranges. It uses what `Api` holds (the
     project and runs folders, the started commands, the library) and its helpers named below."""
 
     _project: Path
@@ -115,25 +90,28 @@ class Tools:
 
         def _folder(self, name: str) -> RunFolder: ...
         def _busy(self, name: str) -> str: ...
+        def _ladder_busy(self) -> str: ...
         def _check_new_name(self, name: str) -> None: ...
 
     # ---------- what the bot's page shows ----------
     @_safe
     def bot_tools(self, name: str) -> dict[str, Any]:
-        """What a bot's page shows besides `bot`: whether a game of it was recorded and its RLBot bot made
-        (the page's sectors), its saves and network sizes (the tools' choices), the tools running or done,
-        and how its ball touches changed over the last hour of training."""
+        """What a bot's page shows besides `bot`: whether a game of it was recorded or watched and its RLBot
+        bot made (the page's steps), its saves and network sizes (the tools' choices), the tools running or
+        done, and how its ball touches changed over the last hour of training."""
         folder = self._folder(name)
         heavy = self._heavy_run()
+        busy = {"bot": heavy[0], "kind": heavy[1], "what": HEAVY[heavy[1]][0]} if heavy else None
+        if self._ladder_busy():
+            busy = {"bot": "The ladder", "kind": "ladder", "what": "matches"}
         return {
             "recorded": _recorded(folder),
+            "watched": _watched(folder),
             "rlbot": self._rlbot_bot(name),
             "saves": [int(p.name) for p in reversed(folder.complete_checkpoints())],
             "network": _network(folder),
             "jobs": {kind: self._brief(name, kind) for kind in KINDS if (name, kind) in self._tool_runs()},
-            "heavy": None
-            if heavy is None
-            else {"bot": heavy[0], "kind": heavy[1], "what": HEAVY[heavy[1]][0]},
+            "heavy": busy,
             "trend": _trend(bots.metrics(folder)),
             "liveries": [list(pair) for pair in livery.PALETTE],
         }
@@ -141,22 +119,53 @@ class Tools:
     @_safe
     def bot_charts(self, name: str, span: str = "all", ids: list[str] | None = None) -> dict[str, Any]:
         """The Overview's charts: the folders, every chart the bot's metrics hold, and the points of the
-        charts `ids` (all when None) over all of the training (`span` "all") or its newest part ("hour", or
-        "minutes": the last ten). Time is training time, worked out from each row's steps and speed, so a
-        pause does not count. `seconds` is how much training a range covers (less than asked for early on)."""
+        charts `ids` (all when None) over all of the training (`span` "all") or its newest part ("day",
+        "hour", "minutes": the last ten; "change": since the newest settings change, all of it without one).
+        Time is training time, worked out from each row's steps and speed, so a pause does not count.
+        `seconds` is how much training a range covers (less than asked for early on). `changes`: the settings
+        changes the charts mark (`changes.marks`)."""
         folder = self._folder(name)
-        if span not in SPANS:
-            return {"span": "all", **charts.view(folder, 0, ids)}
         m = bots.metrics(folder)
-        first, seconds = _since(m, SPANS[span])
-        return {"span": span, "seconds": seconds, **charts.view(folder, first, ids, m=m)}
+        first, shown = _range(folder, m, span)
+        return {**shown, **charts.view(folder, first, ids, m=m)}
 
     @_safe
-    def check_livery(self, number: Any, main: Any, contrast: Any) -> dict[str, Any]:
-        """A race number and two colours as `set_livery` would keep them (for the preview while choosing), or
+    def bot_chart(
+        self,
+        name: str,
+        chart: str,
+        span: str = "all",
+        part: list[float | None] | None = None,
+        other: str = "",
+    ) -> dict[str, Any]:
+        """One chart for the large window: `span` and what it brings as in `bot_charts`; the chart itself as
+        `charts.large` answers it, with the points of `part` (two agent steps, the second None for the newest)
+        in more detail. `other`: a second bot, its line over the same agent steps under "other" (all of its
+        training when nothing narrows the range), or {"gone": True} when it was deleted; `rewards`: whether
+        the two are paid the same ("same", "differ", or "unknown": a settings file cannot be read)."""
+        folder = self._folder(name)
+        m = bots.metrics(folder)
+        first, shown = _range(folder, m, span)
+        out = {**shown, **charts.large(folder, m, first, chart, part)}
+        if not other:
+            return out
+        try:
+            second = self._folder(other)
+        except ValueError:
+            return {**out, "other": {"name": other, "gone": True}}
+        if part is None and first and out["points"]:
+            part = [out["points"][0][0], out["points"][-1][0]]
+        elif part is not None and part[1] is None and span != "all" and out["points"]:
+            part = [part[0], out["points"][-1][0]]  # this bot's newest: the other may have trained on
+        line = charts.large(second, bots.metrics(second), 0, chart, part)
+        return {**out, "other": {"name": other, **line}, "rewards": _paid_alike(folder, second)}
+
+    @_safe
+    def check_livery(self, mark: Any, main: Any, contrast: Any) -> dict[str, Any]:
+        """An emblem and its two colours as `set_livery` would keep them (for the preview while choosing), or
         why it would refuse them."""
         try:
-            return {"livery": livery.checked(number, main, contrast)}
+            return {"livery": livery.checked(mark, main, contrast)}
         except livery.LiveryError as err:
             return {"error": str(err)}
 
@@ -246,7 +255,7 @@ class Tools:
         if kind == "ab":
             out["progress"] = read_progress(text)
         if state == "failed":
-            out["why"] = "\n".join(lines[-8:]) or "it stopped; the Console tab says why"
+            out |= ending(run.job, name, text).view("why")
         if state == "done" or (kind in ("settings", "export") and state == "failed"):
             out["result"] = _result(kind, text, run.extra)
         return out
@@ -293,6 +302,8 @@ class Tools:
             return f"{name} is training: stop it first ({HEAVY[kind][1]})"
         if busy := self._busy(name):
             return busy
+        if busy := self._ladder_busy():
+            return busy
         if (heavy := self._heavy_run()) is not None:
             what = HEAVY[heavy[1]][0]
             return (
@@ -306,6 +317,7 @@ class Tools:
         plans: dict[str, Callable[[RunFolder, dict[str, Any]], _Plan]] = {
             "eval": self._plan_eval,
             "skills": self._plan_skills,
+            "gauntlet": self._plan_gauntlet,
             "ab": self._plan_ab,
             "surgery": self._plan_surgery,
             "settings": self._plan_settings,
@@ -314,6 +326,8 @@ class Tools:
         }
         if kind not in plans:
             raise ValueError(f"there is no tool called {kind}")
+        if kind in READS_SETTINGS:
+            _settings(folder)
         plan = plans[kind](folder, options)
         if kind in HEAVY and not plan.blocked:
             plan.blocked = self._blocked(name, kind)
@@ -371,6 +385,13 @@ class Tools:
             args += ["--temperature", "0"]
         return _Plan(args, extra={"save": at or saves[-1]})
 
+    def _plan_gauntlet(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
+        """`nitro gauntlet`: the newest save against the fixed scripted players (the report card)."""
+        name = folder.root.name
+        if not folder.complete_checkpoints():
+            raise ValueError(f"{name} has no save yet to play with")
+        return _Plan(["gauntlet", name, "--runs", str(self._runs)], extra={"folder": str(folder.root)})
+
     def _plan_ab(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro ab`: two settings files compared on the same seeds, on a practice task or by speed. A bot's
         own settings go in as a copy that reads the same from the comparison's folder."""
@@ -392,7 +413,7 @@ class Tools:
             raise ValueError("pick what to compare them on: a practice task, or training speed")
         made = f"{_plain_name(labels[0], 'a')}-vs-{_plain_name(labels[1], 'b')}-{what}"[:64].rstrip("-.")
         title = str(options.get("name") or "").strip() or made
-        if not _NAME.match(title):
+        if not NAME.fullmatch(title):
             raise ValueError("the comparison's name uses letters, digits, '-', '_' and '.'")
         args = ["ab", str(paths[0]), str(paths[1])]
         if what == "speed":
@@ -455,7 +476,8 @@ class Tools:
             args += ["--loadout", str(path)]
         making = self._jobs.get(name, "export")
         blocked = "Its RLBot bot is being made now" if making is not None and not making.done else ""
-        return _Plan(args, blocked, files, extra={"folder": str(self._project / "bots" / name)})
+        extra = {"folder": str(self._project / "bots" / name), "shown": shown or name}
+        return _Plan(args, blocked, files, extra=extra)
 
     def _plan_pack(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro pack`: the bot in one file in the packs folder, for another computer."""
@@ -468,6 +490,7 @@ class Tools:
         args += ["--include-meshes"] if options.get("meshes") else ["--no-meshes"]
         training = bots.running(folder) is not None
         blocked = f"{name} is training: stop it first, so the pack holds its newest save" if training else ""
+        blocked = blocked or bots.unusable_saves(folder)
         return _Plan(args, blocked, extra={"file": str(out), "folder": str(out.parent)})
 
     def _settings_file(self, ident: str) -> tuple[str, Path, str | None]:
@@ -542,7 +565,7 @@ class Tools:
                 skip = True
             else:
                 shown.append(self._short(arg))
-        return "nitro " + " ".join(f'"{arg}"' if " " in arg else arg for arg in shown)
+        return f"{COMMAND} " + " ".join(f'"{arg}"' if " " in arg else arg for arg in shown)
 
     def _short(self, arg: str) -> str:
         path = Path(arg)
@@ -616,6 +639,9 @@ def _result(kind: str, text: str, extra: dict[str, Any]) -> dict[str, Any] | Non
         return read_eval(text, extra["first"], extra["second"])
     if kind == "skills":
         return read_skills(text)
+    if kind == "gauntlet":
+        card = gauntlet_card.newest(Path(extra["folder"]) / gauntlet_card.REPORT)
+        return {"headline": "Its report card is ready: it is on the Overview tab.", "card": card}
     if kind == "ab":
         try:
             text = (Path(extra["folder"]) / "result.txt").read_text(encoding="utf-8")
@@ -625,16 +651,28 @@ def _result(kind: str, text: str, extra: dict[str, Any]) -> dict[str, Any] | Non
         return None if verdict is None else {**verdict, "text": text}
     if kind == "surgery":
         made = re.search(r"^Made '([^']+)' from ", text, re.MULTILINE)
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        lines = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not problems.has_command(line) and not line.startswith("Continue with")
+        ]
         return {"made": made.group(1), "lines": lines} if made else None
     if kind == "settings":
         return read_check(text)
     if kind == "export":
         return read_export(text, extra["folder"])
     if kind == "pack":
-        notes = [line[len("Note: ") :] for line in text.splitlines() if line.startswith("Note: ")]
+        notes = [_pack_note(line[len("Note: ") :]) for line in text.splitlines() if line.startswith("Note: ")]
         return {"file": extra["file"], "folder": extra["folder"], "notes": notes}
     return None
+
+
+def _pack_note(note: str) -> str:
+    """A note of `nitro pack` as the page says it: a tick box, not the command's flag."""
+    older = re.match(r"(\d+) older saves? left out", note)
+    if older is None:
+        return problems.plain_words(note)
+    return f"{older[1]} older save{'' if older[1] == '1' else 's'} left out. Tick Every save to include them."
 
 
 def read_eval(text: str, first: str, second: str) -> dict[str, Any] | None:
@@ -666,7 +704,7 @@ def read_eval(text: str, first: str, second: str) -> dict[str, Any] | None:
         "let_in": let_in,
         "no_goal": no_goal,
         "points": points,
-        "reading": said,
+        "reading": problems.without_commands(said),
         "share": None,
     }
     if share is None or said.startswith("Nobody scored"):
@@ -701,30 +739,9 @@ def read_eval(text: str, first: str, second: str) -> dict[str, Any] | None:
     return out
 
 
-_SKILL_LINE = re.compile(
-    r"^(?P<task>\w+)\s+(?P<metric>\w+) (?P<value>[^\s()]+?)(?P<unit>s?) \(bar (?P<bar>[^\s;]+?)s?; "
-    r"(?P<side>above|below|under|over) the bar: [^)]*\)",
-    re.MULTILINE,
-)
-
-
 def read_skills(text: str) -> dict[str, Any] | None:
     """The table `nitro skills` printed: each skill with its score, its bar and whether the bot has it."""
-    rows = []
-    for match in _SKILL_LINE.finditer(text):
-        task, metric = match["task"], match["metric"]
-        rows.append(
-            {
-                "task": task,
-                "skill": SKILLS.get(task, task.replace("_", " ")),
-                "measure": MEASURES.get(metric, metric.replace("_", " ")),
-                "value": match["value"],
-                "bar": match["bar"],
-                "unit": match["unit"],
-                "has": match["side"] in ("above", "under"),
-                "lower_is_better": metric.startswith("time_"),
-            }
-        )
+    rows = skill_words.rows(text)
     if not rows:
         return None
     has = sum(1 for row in rows if row["has"])
@@ -732,7 +749,9 @@ def read_skills(text: str) -> dict[str, Any] | None:
     who = re.search(r"^Scoring (.+?) on \d+ skills?, (\d+) situations each", text, re.MULTILINE)
     return {
         "rows": rows,
-        "headline": f"It has {has} of the {len(rows)} skills." if len(rows) > 1 else rows[0]["skill"],
+        "headline": f"It reaches the bar in {has} of the {len(rows)} skills."
+        if len(rows) > 1
+        else rows[0]["skill"],
         "who": who.group(1) if who else "",
         "situations": int(who.group(2)) if who else None,
         "note": note.group(0) if note else "",
@@ -767,17 +786,28 @@ def read_progress(text: str) -> dict[str, int] | None:
     return {"done": done, "of": of, "minutes_left": minutes}
 
 
+def _listed(mistakes: list[str]) -> list[str]:
+    """Each mistake for a person, with its hint after it."""
+    out: list[str] = []
+    for line in mistakes:
+        if not line.startswith("hint:"):
+            out.append(problems.listed_mistake(line))
+        elif out and (hint := problems.plain_words(line[len("hint:") :].strip())):
+            out[-1] = f"{out[-1].rstrip('.')}. {hint[:1].upper()}{hint[1:]}"
+    return out
+
+
 def read_check(text: str) -> dict[str, Any]:
     """What `nitro check-settings` printed: fine or not, its mistakes, the networks' size and the notes."""
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     fine = any(line.endswith(": no problems found.") for line in lines)
     count = re.search(r"^(\d+) problems? in .*:$", text, re.MULTILINE)
-    problems = []
+    mistakes: list[str] = []
     if count:
         for line in text[count.end() :].lstrip("\n").splitlines():
             if not line.startswith("  "):
                 break
-            problems.append(line.strip())
+            mistakes.append(line.strip())
     if fine:
         headline = "No problems found."
     elif count:
@@ -788,8 +818,9 @@ def read_check(text: str) -> dict[str, Any]:
         "fine": fine,
         "headline": headline,
         "networks": next((line for line in lines if line.startswith("Networks: ")), ""),
-        "notes": [line[len("Note: ") :] for line in lines if line.startswith("Note: ")],
-        "problems": problems,
+        "notes": [problems.plain_words(line[len("Note: ") :]) for line in lines if line.startswith("Note: ")],
+        "problems": _listed(mistakes),
+        "details": "\n".join(mistakes),
     }
 
 
@@ -801,7 +832,14 @@ def read_export(text: str, folder: str) -> dict[str, Any]:
         "folder": folder,
         "written": written,
         "program": written and missing is None,
-        "missing": missing.group(1) if missing else "",
+        "missing": (
+            "The bot's folder is made, but the program that plays it in RLBot is missing. Your bot is safe. "
+            "Repair NitroLearn: that brings the program. Then make the RLBot bot again."
+            if missing
+            else ""
+        ),
+        "details": text[missing.start() :].strip() if missing else "",
+        "actions": [problems.REPAIR] if missing else [],
     }
 
 
@@ -810,6 +848,14 @@ def _capital(text: str) -> str:
 
 
 # ---------- facts read from the bot's folder ----------
+def _settings(folder: RunFolder) -> NitroConfig:
+    """The bot's settings, or ValueError saying to fix them."""
+    try:
+        return folder.load_settings()
+    except (ConfigError, KeyError):
+        raise ValueError(f"{folder.root.name}'s settings cannot be read: fix them first") from None
+
+
 def _saves(folder: RunFolder) -> list[int]:
     return [int(p.name) for p in folder.complete_checkpoints()]
 
@@ -837,8 +883,17 @@ def _within(value: Any, low: int, high: int, what: str) -> int:
 def _recorded(folder: RunFolder) -> dict[str, Any] | None:
     """When a game of the bot was last recorded (`nitro watch` writes its page and its recording into the
     bot's folder); None when never."""
+    return _newest(folder, "watch.html", "watch.nlrec")
+
+
+def _watched(folder: RunFolder) -> dict[str, Any] | None:
+    """When a game of the bot was last recorded or first seen live (watching.WATCHED); None when never."""
+    return _newest(folder, "watch.html", "watch.nlrec", WATCHED)
+
+
+def _newest(folder: RunFolder, *names: str) -> dict[str, Any] | None:
     times = []
-    for file in (folder.root / "watch.html", folder.root / "watch.nlrec"):
+    for file in (folder.root / name for name in names):
         try:
             times.append(file.stat().st_mtime)
         except OSError:
@@ -890,12 +945,14 @@ def _standalone(folder: RunFolder) -> str:
 
 
 def _tasks() -> list[dict[str, str]]:
-    """The practice tasks `nitro ab` compares on, each with what it is (its file's first words)."""
+    """The practice tasks `nitro ab` compares on, each with what it is (its file's first words
+    where `_DRILLS` has none)."""
     found = []
     for file in sorted((Path(__file__).parents[1] / "tasks").glob("*.toml")):
         first = file.read_text(encoding="utf-8").split("\n", 1)[0]
         about = re.match(r"^# Practice task: ([^.]+)\.", first)
-        found.append({"name": file.stem, "about": about.group(1) if about else file.stem.replace("_", " ")})
+        words = about.group(1) if about else file.stem.replace("_", " ")
+        found.append({"name": file.stem, "about": _DRILLS.get(file.stem) or _capital(words)})
     return found
 
 
@@ -906,12 +963,42 @@ def _since(m: bots.Metrics, seconds: float) -> tuple[int, float]:
     if steps is None or speed is None or not m.count:
         return 0, 0.0
     covered, row = 0.0, m.count - 1
+    if seconds > SPANS["hour"] * 2:  # a day can be 200,000 rows: the kept ones, spread over the run, will do
+        rows = m.rows_from(0)
+        table = m.values(["agent_steps", "steps_per_second"], rows)
+        k = len(rows) - 1
+        while k > 0 and covered < seconds:
+            now, before = table["agent_steps"][k], table["agent_steps"][k - 1]
+            rate = table["steps_per_second"][k]
+            if now is not None and before is not None and rate and now > before:
+                covered += (now - before) / rate
+            k -= 1
+        return rows[k], covered
     while row > 0 and covered < seconds:
         gained, rate = steps[row] - steps[row - 1], speed[row]
         if gained > 0 and rate > 0:  # an empty cell (nan) is neither
             covered += gained / rate
         row -= 1
     return row, covered
+
+
+def _range(folder: RunFolder, m: bots.Metrics, span: str) -> tuple[int, dict[str, Any]]:
+    """The first row the charts show for `span`, and what the page is told of it (`Tools.bot_charts`)."""
+    marks = changes.marks(folder)
+    shown: dict[str, Any] = {"span": "all", "changes": marks}
+    if span in SPANS:
+        first, seconds = _since(m, SPANS[span])
+        return first, shown | {"span": span, "seconds": seconds}
+    if span == "change":
+        return m.after(marks[-1]["steps"]) if marks else 0, shown | {"span": span}
+    return 0, shown
+
+
+def _paid_alike(one: RunFolder, two: RunFolder) -> str:
+    """Whether two bots' settings pay the same rewards, whatever order they are written in."""
+    configs = [bots.listed_settings(folder)[0] for folder in (one, two)]
+    paid = [None if c is None else sorted(map(repr, c.active_rewards)) for c in configs]
+    return "unknown" if None in paid else "same" if paid[0] == paid[1] else "differ"
 
 
 def _trend(m: bots.Metrics) -> dict[str, float] | None:

@@ -18,6 +18,7 @@ import torch
 from nitro import training
 from nitro.config.loader import parse_toml
 from nitro.config.schema import NitroConfig, SelfPlayConfig, StartFromConfig
+from nitro.dashboard import layout
 from nitro.runs import RunFolder
 from nitro.surgery import widen_run, widened_config
 from nitro.training import (
@@ -29,6 +30,7 @@ from nitro.training import (
     configure_determinism,
     memory_note,
 )
+from nitro.typed import COMMAND
 
 MESHES = Path(os.environ.get("NITRO_TEST_MESHES", Path(__file__).parents[1] / "collision_meshes"))
 pytestmark = pytest.mark.skipif(not (MESHES / "soccar").is_dir(), reason=f"no collision meshes in {MESHES}")
@@ -503,7 +505,7 @@ def test_a_full_disk_stops_the_run_with_a_plain_message_and_no_traceback(
     assert f"Training stopped: the disk is full (the disk that holds {folder.root})." in err
     assert (
         f"The last good save is at {int(state['agent_steps']):,} agent steps ({good}); free some space on "
-        "that disk, then start again with: nitro resume small" in err
+        f"that disk, then start again with: {COMMAND} resume small" in err
     )
     assert [p.name for p in folder.checkpoints.iterdir()] == [good.name], "no half-written save left"
     assert closed, "the run's files are closed although the report could not be written"
@@ -718,7 +720,8 @@ def test_a_nearly_full_graphics_card_is_said_once_with_what_to_lower(
     assert memory_note(7 * gb, 8 * gb) is None, "7 of 8 GB is below 90%"
     said = memory_note(int(7.6 * gb), 8 * gb)
     assert said is not None and "7.6 of 8.0 GB" in said
-    for fix in ("env.num_arenas", "ppo.microbatch", "[model]", "Windows"):
+    titles = [layout.SETTINGS[path].title for path in ("env.num_arenas", "ppo.microbatch")]
+    for fix in ("env.num_arenas", "ppo.microbatch", "[model]", "Windows", *titles):
         assert fix in said, fix
     assert memory_note(1, 0) is None, "no total known: nothing said"
     file = tmp_path / "settings.toml"

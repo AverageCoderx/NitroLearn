@@ -83,6 +83,7 @@ NV.data = (() => {
     constructor(data, frames) {
       this.title = data.title || "";
       this.subtitle = data.subtitle || "";
+      this.short = data.short || ""; // the subtitle in a few words (older recordings have none)
       this.format = data.format;
       this.L = LAYOUT[this.format];
       this.fps = data.fps;

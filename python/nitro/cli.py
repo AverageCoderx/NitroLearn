@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import _thread
 import argparse
+import contextlib
 import dataclasses
 import json
 import logging
@@ -26,11 +27,14 @@ from nitro import __version__
 from nitro.config import ConfigError, NitroConfig, default_config, load_config
 from nitro.config.loader import ConfigIssue
 from nitro.doctor import Status, as_data, format_report, run_checks
+from nitro.typed import COMMAND
 
 if TYPE_CHECKING:
     from nitro.eval import Side
+    from nitro.ladder import Ladder
     from nitro.runs import RunFolder
     from nitro.training import TrainingRun
+    from nitro.transfer import Source
     from nitro.watch import Live
 
 
@@ -43,6 +47,53 @@ def _settings(file: Path | None) -> NitroConfig:
     return load_config(file) if file is not None else default_config(Path.cwd())
 
 
+def _no_run(name: str, runs: Path) -> str:
+    from nitro.runs import no_run
+
+    return no_run(name, runs)
+
+
+def _bot_settings(file: Path, runs: Path) -> NitroConfig:
+    """The settings in `file`; when there is no such file, the error also says what was probably meant."""
+    if file.exists():
+        return load_config(file)
+    raise ConfigError(file, [ConfigIssue("", "the settings file does not exist", hint=_meant(file, runs))])
+
+
+def _meant(file: Path, runs: Path) -> str:
+    """What someone who typed the missing settings file `file` probably wanted: to carry a bot on, or one of
+    their settings files or the starters. "" when nothing is close."""
+    import difflib
+
+    from nitro.config.schema import PROJECT
+    from nitro.runs import RunFolder, resume_command
+
+    bot = RunFolder(runs / file)
+    if bot.root.parent == runs and bot.info.is_file():
+        return f"'{file}' is a bot you already have. To carry it on: {resume_command(bot)}"
+    folders = (Path("my-settings"), PROJECT / "my-settings", PROJECT / "configs" / "presets")
+    files = {f.stem.lower(): f for folder in reversed(folders) for f in sorted(folder.glob("*.toml"))}
+    typed = file.stem.lower()
+    close = [name for name in files if name.startswith(typed)] if typed else []
+    close = close or difflib.get_close_matches(typed, files, n=1, cutoff=0.6)
+    if not close:
+        return ""
+    found = files[close[0]].resolve()
+    here = Path.cwd().resolve()
+    shown = str(found.relative_to(here) if found.is_relative_to(here) else found)
+    return "did you mean " + (f'"{shown}"' if " " in shown else shown) + "?"
+
+
+def _name_refused(name: str | None) -> bool:
+    """Whether a new bot cannot be called `name`, which is then said; nothing has been made yet."""
+    from nitro.runs import name_problem
+
+    if name is None or not (why := name_problem(name)):
+        return False
+    print(f"Nothing was made: {why}. For example: my-bot", file=sys.stderr)
+    return True
+
+
 def _window_hint() -> str:
     """How to get a window when the system has no toolkit pywebview can use (Linux without Qt or GTK)."""
     if sys.platform.startswith("linux"):
@@ -51,8 +102,8 @@ def _window_hint() -> str:
             'Python: .venv/bin/python -m pip install "pywebview[qt]" - then start it again.'
         )
     return (
-        "Run the installer again (Install NitroLearn.cmd) so its window parts are complete, then start it "
-        "again."
+        "Your bots and saves are safe. Restart the PC and try again. If it still does not open, install "
+        "NitroLearn again into the same folder, so its window parts are complete."
     )
 
 
@@ -72,8 +123,9 @@ def _dashboard(args: argparse.Namespace) -> int:
     try:
         return app.run(project, args.runs.resolve(), debug=args.debug)
     except WebViewException as err:
-        print(f"The dashboard could not open its window: {err}", file=sys.stderr)
+        print("NitroLearn could not open its window.", file=sys.stderr)
         print(_window_hint(), file=sys.stderr)
+        print(f"Details: {err}", file=sys.stderr)
         return 1
 
 
@@ -114,7 +166,7 @@ def _specialist(args: argparse.Namespace) -> int:
             print(
                 f"Packaged as {path}. Its stages are its own training starts and its recommended rewards its "
                 "own rewards, unless you write a starts.toml or a rewards.toml (docs/guide/lessons.md). "
-                f"Next: nitro specialist check {args.name}"
+                f"Next: {COMMAND} specialist check {args.name}"
             )
             return 0
         if args.action == "import":
@@ -126,7 +178,7 @@ def _specialist(args: argparse.Namespace) -> int:
                     "It brings Rust rewards of its own: "
                     + ", ".join(p.name for p in own)
                     + ". Add them on the dashboard's Resources page and Build (or list them in "
-                    "my-settings/rust-files.txt and run nitro rebuild)."
+                    f"my-settings/rust-files.txt and run {COMMAND} rebuild)."
                 )
             return 0
         from nitro import lessons
@@ -214,18 +266,15 @@ def _install_rlbot(args: argparse.Namespace) -> int:
 
 
 def _check_settings(args: argparse.Namespace) -> int:
-    from nitro.config.loader import KeyLocator
-    from nitro.doctor import meshes_result
+    from nitro.runs import RunFolder
 
-    config = load_config(args.settings)
-    # The arena meshes the settings point at, checked as `nitro doctor` checks them: a run cannot start
-    # without them.
-    meshes = meshes_result(config.paths.collision_meshes)
-    if meshes.status is Status.FAIL:
-        where = "paths.collision_meshes"
-        line = KeyLocator(args.settings.read_text(encoding="utf-8-sig")).line_of(where)
-        problem = ConfigIssue(where, meshes.detail, line, meshes.fix)
-        print(ConfigError(args.settings, [problem]), file=sys.stderr)
+    folder = RunFolder(args.settings.parent)
+    if args.settings == folder.settings and folder.info.is_file():  # a bot's own copy: read as its run does
+        config = folder.load_settings()
+    else:
+        config = _bot_settings(args.settings, Path("runs"))
+    if (missing := _meshes_problem(args.settings, config)) is not None:
+        print(missing, file=sys.stderr)
     else:
         print(f"{args.settings}: no problems found.")
     if not config.selector.specialists:  # a selector's network reads more than the game's observation
@@ -233,7 +282,24 @@ def _check_settings(args: argparse.Namespace) -> int:
         print(_network_size(config))
     for note in config.advice():
         print(f"Note: {note}")
-    return 1 if meshes.status is Status.FAIL else 0
+    return 0 if missing is None else 1
+
+
+def _meshes_problem(file: Path, config: NitroConfig) -> ConfigError | None:
+    """What is wrong with the arena meshes the settings in `file` point at, checked as `nitro doctor` checks
+    them: a run cannot start without them. None when they are fine."""
+    from nitro.config.loader import KeyLocator
+    from nitro.doctor import meshes_result
+
+    meshes = meshes_result(config.paths.collision_meshes)
+    if meshes.status is not Status.FAIL:
+        return None
+    where = "paths.collision_meshes"
+    line = KeyLocator(file.read_text(encoding="utf-8-sig")).line_of(where)
+    if _from_dashboard():
+        what = f"the arena files are {meshes.detail}"
+        return ConfigError(file, [ConfigIssue(where, what, line, meshes.fix)])
+    return ConfigError(file, [ConfigIssue(where, meshes.raw, line, f"run {meshes.typed}")])
 
 
 def _observation_size(config: NitroConfig) -> str:
@@ -293,9 +359,11 @@ class _Unbroken:
 
 
 def _train(args: argparse.Namespace) -> int:
-    from nitro.runs import RunFolder
+    from nitro.runs import RunFolder, bots_hint
 
-    config = load_config(args.settings)
+    if _name_refused(args.name):
+        return 1
+    config = _bot_settings(args.settings, args.runs)
     given = {"run": args.start_from, "at": args.start_at} if args.start_from is not None else None
     if given and config.pretrain.enabled:
         print(
@@ -310,29 +378,46 @@ def _train(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    activation = None
+    theirs: dict[str, Any] = {}
     if given:  # transfer learning, as [start_from] run = ... would
         config = dataclasses.replace(config, start_from=dataclasses.replace(config.start_from, **given))
         from nitro.transfer import TransferError
 
         # The source is checked before the run's folder is made, so a refused start leaves nothing behind.
         try:
-            activation = _check_source(config, args.runs)
+            theirs = _check_source(config, args.runs)
         except (TransferError, OSError) as err:
-            print(f"Cannot start: {err}", file=sys.stderr)
+            there = (args.runs / args.start_from).exists() or Path(args.start_from).exists()
+            hint = "" if there else " " + bots_hint(args.start_from, args.runs)
+            why = str(err).removeprefix("start_from.run: ").removeprefix("start_from: ").removesuffix(".")
+            print(f"Nothing was made. --from {args.start_from}: {why}.{hint}", file=sys.stderr)
             return 1
+    if (missing := _meshes_problem(args.settings, config)) is not None:
+        print(f"Nothing was made. {missing}", file=sys.stderr)
+        return 1
     try:
         folder = RunFolder.create(args.runs, args.name, args.settings, given)
     except FileExistsError as err:
         print(err, file=sys.stderr)
         return 1
-    if activation is not None:
-        from nitro.dashboard import edits
+    if theirs:
+        from nitro.runs import with_settings
 
-        config = _with_activation(config, activation)
-        text = folder.settings.read_text(encoding="utf-8")
-        edits.save(folder.settings, edits.written(text, {"model.activation": activation}))
-        print(f'model.activation set to "{activation}", the networks\' own: the run starts from them.')
+        config = with_settings(config, theirs)
+        folder.copy_settings(folder.settings.read_text(encoding="utf-8"), theirs)
+        if own := theirs.pop("model.activation", None):
+            print(f'model.activation set to "{own}", the networks\' own: the run starts from them.')
+        if theirs:
+            sizes = ", ".join(f"{path} = {value}" for path, value in theirs.items())
+            print(
+                f"{sizes}: {args.start_from}'s own size, which a run that starts from it needs. (nitro "
+                "surgery makes a copy of a bot with wider ones.)"
+            )
+            if config.start_from.parts == "matching" and "model.value" not in theirs:
+                print(
+                    f'model.value stays {list(config.model.value)} (parts = "matching"): what fits of '
+                    f"{args.start_from}'s value network is taken, the rest starts fresh."
+                )
     print(
         f"The run keeps its own copy of the settings: {folder.settings}. To change a setting later, stop "
         "the run, edit that copy, and resume."
@@ -359,44 +444,84 @@ def _keeper_limit(folder: RunFolder) -> int | None:
     return run.auto_restart_limit if run.auto_restart else None
 
 
-def _check_source(config: NitroConfig, runs: Path) -> str | None:
+def _check_source(config: NitroConfig, runs: Path) -> dict[str, Any]:
     """Checks that the save a transfer starts from (`config.start_from`, looked for in `runs`) can start
-    this run, raising TransferError when not. Returns the activation of its networks when the settings name
-    another one: they are that bot's networks, so they keep it; None when they agree."""
+    this run, raising TransferError when not. Returns the settings the run takes over from it."""
     from nitro import transfer
-    from nitro.runs import actions_problem
+    from nitro.runs import actions_problem, with_settings
 
     source = transfer.find_source(config.start_from, runs)
     if source is None:
-        return None
+        return {}
     if problem := actions_problem(source.state["learner"]["model"], f"start_from: {source.label}"):
         raise transfer.TransferError(problem)
-    theirs = str(source.state["settings"]["model.activation"])
-    activation = theirs if theirs != config.model.activation else None
-    transfer.check(source, _with_activation(config, activation) if activation else config)
+    theirs = _source_networks(source, config)
+    transfer.check(source, with_settings(config, theirs))
+    return theirs
+
+
+def _source_networks(source: Source, config: NitroConfig) -> dict[str, Any]:
+    """The settings a run takes over from the bot it starts from (`source`), where its own differ: they are
+    that bot's networks, so they keep their activation and their layer sizes (the starters' are bigger than
+    they were). The sizes only when nothing else differs: the refusal then lists it all."""
+    from nitro import transfer
+    from nitro.runs import fixed_settings, saved_settings, with_settings
+
+    saved, mine = saved_settings(source.state), fixed_settings(config)
+    activation = {p: str(saved[p]) for p in ("model.activation",) if saved[p] != mine[p]}
+    layers = ["model.shared", "model.policy", "model.value"]
+    if (source.parts or config.start_from.parts) == "matching":
+        layers.remove("model.value")  # a value network of another size is what "matching" is for
+    sizes = {p: list(saved[p]) for p in layers if list(saved[p]) != list(mine[p])}
+    sized = with_settings(config, activation | sizes)
+    if not transfer.problems(source, sized) and not sized.problems():
+        return activation | sizes
     return activation
 
 
-def _with_activation(config: NitroConfig, activation: str) -> NitroConfig:
-    model = dataclasses.replace(config.model, activation=activation)  # type: ignore[arg-type]
-    return dataclasses.replace(config, model=model)
+def _changed_settings(folder: RunFolder, runs: Path) -> str | None:
+    """`refresh_settings` of a run with no save yet, with what it takes over from the bot it starts from."""
+    from nitro import transfer
+
+    def theirs(config: NitroConfig) -> dict[str, Any] | None:
+        try:
+            source = transfer.find_source(config.start_from, runs)
+        except (transfer.TransferError, OSError):
+            return None  # training says why
+        return _source_networks(source, config) if source is not None else {}
+
+    return folder.refresh_settings(theirs)
 
 
 def _new(args: argparse.Namespace) -> int:
     from nitro.runs import RunFolder
 
-    load_config(args.settings)  # a settings file with mistakes makes no bot
+    if _name_refused(args.name):
+        return 1
+    _bot_settings(args.settings, args.runs)  # a settings file with mistakes makes no bot
     try:
         folder = RunFolder.create(args.runs, args.name, args.settings)
     except FileExistsError as err:
         print(err, file=sys.stderr)
         return 1
+    from nitro.config.schema import PROJECT
+
+    if args.settings.resolve().parent == PROJECT / "configs" / "presets":
+        from nitro.dashboard.machine import new_bot_precision
+
+        config = folder.load_settings()
+        if fast := new_bot_precision(config, other=bool(config.start_from.run)):
+            text = folder.settings.read_text(encoding="utf-8")
+            folder.copy_settings(text, {"run.precision": fast})
+            print(
+                "It trains in fp16, which is faster on this PC's RTX card ([run] precision in its settings)."
+            )
     from nitro.runs import resume_command
 
     name = folder.root.name
     print(
         f"Made the bot '{name}' (not started; settings: {folder.settings}). Start it here with "
-        f"`{resume_command(folder)}`, or carry it to another computer with `nitro pack {name}`."
+        f"`{resume_command(folder)}`, or carry it to another computer with `{COMMAND} pack {name}`."
     )
     return 0
 
@@ -438,10 +563,17 @@ def _convert_replays(args: argparse.Namespace) -> int:
     if args.fit_timing and not args.reconvert:
         older = sum(replays.store_summary(replays.store_folder(False))["counts"].values())
         if older:
+            if _from_dashboard():
+                print(
+                    f"{older:,} replays converted before without the timing fit were left as they are. To "
+                    "convert them again too, tick Also convert those again and press Convert (this takes "
+                    "hours for a big store)."
+                )
+                return 0
             print(
                 f"{older:,} replays converted before without the timing fit were left as they are; "
-                "`nitro convert-replays --reconvert` converts them again with it (this takes hours for a big "
-                "store)."
+                f"`{COMMAND} convert-replays --reconvert` converts them again with it (this takes hours "
+                "for a big store)."
             )
     return 0
 
@@ -452,40 +584,72 @@ def _get_replays(args: argparse.Namespace) -> int:
     url = args.source
     if url and "://" not in url:
         url = Path(url).resolve().as_uri()  # a manifest on this computer (a packed copy, before uploading)
+    url = url or (replay_dataset.CONVERTED_URL if args.converted else replay_dataset.MANIFEST_URL)
     try:
         if args.list:
-            manifest = replay_dataset.fetch_manifest(url or replay_dataset.MANIFEST_URL)
+            manifest = replay_dataset.fetch_manifest(url, converted=args.converted)
+            print(f"To download: {manifest.about}.")
             print(manifest.credit)
             for size, row in sorted(manifest.available().items()):
+                each = 1000 * row["bytes"] / row["replays"]
                 print(
                     f"{size}: {row['replays']:,} replays in {row['chunks']} chunks, "
-                    f"{row['bytes'] / 2**30:.1f} GB"
+                    f"{row['bytes'] / 2**30:.1f} GB (about {each / 2**30:.1f} GB for 1,000)"
                 )
+            if args.converted:
+                print(f"Made with {manifest.made_with()}.")
+                replay_dataset.store_for(manifest)  # says so when this NitroLearn could not use them
             return 0
-        if args.convert and not (args.meshes / "soccar").is_dir():
-            raise replays.ReplayError(
-                f"the arena meshes were not found in {args.meshes} (run nitro fetch-meshes)"
+        convert = args.convert and not args.converted
+        if convert and not (args.meshes / "soccar").is_dir():
+            raise replay_dataset.DatasetError(replay_dataset.NO_ARENA)
+        with replay_dataset.only_one(stoppable=True):  # the converting is part of it
+            replay_dataset.get_replays(
+                args.size,
+                args.count,
+                url,
+                convert=args.convert,
+                converted=args.converted,
+                carry_on=args.carry_on,
             )
-        replay_dataset.get_replays(
-            args.size, args.count, url or replay_dataset.MANIFEST_URL, convert=args.convert
-        )
-        if not args.convert:
-            return 0
-        replays.lower_priority()
-        done = replays.convert_to_store(
-            [replay_dataset.size_folder(args.size)], args.meshes, 0, args.workers, fit_timing=args.fit_timing
-        )
-    except replay_dataset.NotPublished as err:
-        print(err, file=sys.stderr)
+            if convert and any(replay_dataset.size_folder(args.size).glob("*.replay")):
+                replays.lower_priority()
+                done = replays.convert_to_store(
+                    [replay_dataset.size_folder(args.size)],
+                    args.meshes,
+                    0,
+                    args.workers,
+                    fit_timing=args.fit_timing,
+                )
+                failed = sum(done.failed.values())
+                if done.todo:
+                    print(
+                        f"Converted {done.kept:,} replays"
+                        + (f"; {failed:,} could not be." if failed else ".")
+                    )
+            if convert and (replay_dataset.progress() or {}).get("state") == "downloaded":
+                replay_dataset.note_state("ready")
+    except replay_dataset.DatasetError as err:
+        if err.details:
+            print(f"Details for whoever helps you: {err.details}", file=sys.stderr)
+        print(err, file=sys.stderr)  # last: the window shows the last words of a command
         return 1
-    except (replay_dataset.DatasetError, replays.ReplayError) as err:
-        print(f"Cannot get replays: {err}", file=sys.stderr)
+    except replays.ReplayError as err:
+        note = (
+            f"The replays are downloaded and stay, but they could not be converted: {err}. Press Download "
+            "again to carry on."
+        )
+        replay_dataset.note_state("failed", note)
+        print(note, file=sys.stderr)
         return 1
-    print(
-        f"Converted {done.kept:,} into the store ({sum(done.failed.values()):,} could not be). To copy them, "
-        f"add the folder {replay_dataset.size_folder(args.size)} to the bot's replay folders "
-        "(pretrain.replays)."
-    )
+    if _from_dashboard():
+        if replay_dataset.places(args.size, args.converted):
+            print(
+                f"To teach a bot with them, press Use the {args.size} replays for a bot, under Download "
+                "replays."
+            )
+    elif words := replay_dataset.how_to_use(args.size, args.converted):
+        print(words)
     return 0
 
 
@@ -495,7 +659,9 @@ def _pretrain(args: argparse.Namespace) -> int:
     from nitro.runs import RunFolder, all_settings, portable
     from nitro.training import resolve_device
 
-    config = load_config(args.settings)
+    if _name_refused(args.name):
+        return 1
+    config = _bot_settings(args.settings, args.runs)
     notes: list[str] = []
     try:
         files = pretrain.recordings(args.recordings) if args.recordings else []
@@ -507,7 +673,9 @@ def _pretrain(args: argparse.Namespace) -> int:
                     f"RocketSim's recordings are not on this computer: {err}"
                 ) from None
         if not files:
-            raise pretrain.PretrainError("name some recordings, or add --rocketsim for RocketSim's own")
+            raise pretrain.PretrainError(
+                "Name some recordings to copy (or add --rocketsim for RocketSim's own)."
+            )
         print(f"Reading {len(files)} recording(s)...")
         samples = pretrain.load(files, config, args.softness, notes, args.rows)
         train_set, held = pretrain.split(samples, args.held_out, config.run.seed)
@@ -565,8 +733,8 @@ def _pretrain(args: argparse.Namespace) -> int:
     pretrain.save(folder, model, config, details)
     tracking.chart_passes(config.wandb, folder.root, all_settings(config, folder.root), details["epochs"])
     print(
-        f"Saved the cloned bot as '{folder.root.name}'. Watch it with: nitro watch {folder.root.name}\n"
-        f"Train on from it with: nitro train <settings> --from {folder.root.name} (it takes the clone's "
+        f"Saved the cloned bot as '{folder.root.name}'. Watch it with: {COMMAND} watch {folder.root.name}\n"
+        f"Train on from it with: {COMMAND} train <settings> --from {folder.root.name} (it takes the clone's "
         "policy only, since cloning trains no value network: the new run's starts fresh). "
         "For your own replays, [pretrain] in the settings does all of this when a run starts."
     )
@@ -574,23 +742,35 @@ def _pretrain(args: argparse.Namespace) -> int:
 
 
 def _resume(args: argparse.Namespace) -> int:
-    from nitro.runs import RunFolder
+    from nitro import ending
+    from nitro.runs import RunFolder, UnreadableSave
 
     applied = _wait_for_previous_trainer()
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     if (limit := _keeper_limit(folder)) is not None:
         from nitro import keeper
 
         return keeper.keep(folder, args.steps, args.then_train, limit)
     so_far = folder.copy_so_far()
-    state = None if so_far is not None else folder.load_latest()  # a copy so far: the copy carries on
+    try:
+        # A copy so far: the copy carries on.
+        state = None if so_far is not None else folder.load_latest()
+    except Exception as err:  # it ends before _run, which notes every later ending
+        if isinstance(err, UnreadableSave):
+            ending.note(folder.root, "problem", err.in_window, unreadable=not err.locked, details=err.reader)
+        else:
+            ending.note(folder.root, "problem", ending.unexpected(err), details=ending.trace(err))
+        raise
     if state is not None and "pretrained" in state:
         print(
-            f"'{args.name}' holds a bot cloned from recordings (nitro pretrain), not a training run. Start a "
-            f"run from it with: nitro train <settings> --from {args.name}",
+            f"'{args.name}' holds a bot that only copied recordings, so it cannot train on by itself. Press "
+            "New bot from this one: that bot starts with what it learned."
+            if _from_dashboard()
+            else f"'{args.name}' holds a bot cloned from recordings (nitro pretrain), not a training run. "
+            f"Start a run from it with: {COMMAND} train <settings> --from {args.name}",
             file=sys.stderr,
         )
         return 1
@@ -600,9 +780,32 @@ def _resume(args: argparse.Namespace) -> int:
             "asked for: nothing was done."
         )
         return 0
-    if state is None and so_far is None and (note := folder.refresh_settings()):
+    saves = folder.complete_checkpoints()
+    now = int(state["agent_steps"]) if state is not None else 0
+    used = folder.checkpoints / f"{now:012d}" / "state.pt"
+    # Said once: a save made since then is newer than the damaged one, whatever its steps.
+    if (
+        state is not None
+        and now < int(saves[-1].name)
+        and used.is_file()
+        and used.stat().st_mtime <= (saves[-1] / "state.pt").stat().st_mtime
+    ):
+        ending.mishap(
+            folder.root,
+            "save",
+            "Its newest save could not be used",
+            f"It carries on from the one before, at {now:,} steps. What it learned after that is lost. "
+            "Nothing was deleted.",
+        )
+    if state is None and so_far is None and (note := _changed_settings(folder, args.runs)):
         print(note)  # a run that stopped before its first save takes its fixed settings file
-    config = folder.load_settings(state)
+    if state is not None and (note := folder.own_copy_note()):
+        print(f"Note: {note}")
+    try:
+        config = folder.load_settings(state)
+    except ConfigError as err:
+        ending.note(folder.root, "problem", f"It could not start.\n{err}")
+        raise
     if state is None and config.pretrain.enabled:
         then = "then trains" if args.then_train else "stops once the copy is saved (start it again to train)"
         made = "goes on with" if (folder.root / "pretrained").is_dir() else "makes"
@@ -611,16 +814,45 @@ def _resume(args: argparse.Namespace) -> int:
             if so_far is not None
             else "no save yet"
         )
-        print(f"'{args.name}' has {has}: it {made} its copy of the replays ([pretrain]), {then}.")
-    elif state is None:
-        print(f"'{args.name}' has no save yet, so it starts again from the beginning with {folder.settings}.")
+        print(f"'{args.name}' has {has}: it {made} its copy of the replays, {then}.")
+    elif state is None and _played(folder):
+        file = "" if _from_dashboard() else f" with {folder.settings}"
+        print(f"'{args.name}' has no save yet, so it starts again from the beginning{file}.")
     return _run(config, folder, state, args.steps, args.then_train, applied)
+
+
+def _played(folder: Any) -> bool:
+    """Whether the bot trained before: it has a row of numbers, or a note of how training ended."""
+    from nitro import ending
+
+    try:
+        with open(folder.metrics, encoding="utf-8", errors="replace") as file:
+            return len(list(zip(file, range(2), strict=False))) == 2
+    except OSError:
+        return (folder.root / ending.FILE).exists()
 
 
 def _carry_on(args: argparse.Namespace) -> int:
     from nitro import keeper
 
     return keeper.carry_on(args.runs)
+
+
+TRAIN_LOG = "this bot's log (train.log in its folder)"
+
+
+class _WindowWords(logging.Formatter):
+    """A log line for the Console tab: settings by their names on the Settings tab, no commands."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        from nitro.problems import plain_words
+
+        said = super().format(record)
+        words = plain_words(said)
+        # Never dropped without a word: the whole of it is in the bot's log.
+        return (
+            words if len(words.partition(": ")[2]) > 1 else f"{record.levelname}: a note is in {TRAIN_LOG}."
+        )
 
 
 def _log_to(file: Path) -> None:
@@ -634,7 +866,8 @@ def _log_to(file: Path) -> None:
     to_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     to_console = logging.StreamHandler()
     to_console.setLevel(logging.WARNING)
-    to_console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    line = "%(levelname)s: %(message)s"
+    to_console.setFormatter(_WindowWords(line) if _from_dashboard() else logging.Formatter(line))
     logger.addHandler(to_file)
     logger.addHandler(to_console)
 
@@ -650,8 +883,10 @@ def _run(
     """Trains `folder`, noting in running.json that it runs and taking a stop.request file (the dashboard's
     Stop and Apply) as Ctrl+C once: save, then stop. A run that copies replays first ([pretrain]) stops
     once the copy is saved, unless `then_train`. `applied`: started again after the dashboard's Apply."""
-    from nitro import keeper
-    from nitro.dashboard.bots import APPLY_RESTART, RUNNING, STOP_REQUEST, claim
+    import torch
+
+    from nitro import ending, keeper
+    from nitro.dashboard.bots import APPLY_RESTART, RUNNING, STOP_REQUEST, claim, take_request
     from nitro.dashboard.jobs import AFTER_PID, JOB_TOKEN, spawn
 
     request = folder.root / STOP_REQUEST
@@ -665,37 +900,33 @@ def _run(
     }
     if not claim(folder, info):
         print(
-            f"'{folder.root.name}' is already training in another process: one trainer a bot. Stop that one "
-            "first (the dashboard's Stop, or Ctrl+C in its window).",
+            f"'{folder.root.name}' is already training."
+            if _from_dashboard()
+            else f"'{folder.root.name}' is already training in another process: one trainer a bot. Stop that "
+            "one first (the dashboard's Stop, or Ctrl+C in its window).",
             file=sys.stderr,
         )
         return 1
     if keeper.kept() and request.is_file():
         # The dashboard's Stop while the keeper started this trainer (the keeper cleared older requests).
-        try:
-            what = request.read_text(encoding="utf-8").strip()
-        except OSError:
-            what = "stop"
-        if what != "apply":
+        what = take_request(request, wait=2.0)
+        if what is not None and what != "apply":
             keeper.note_user_stop(folder)
-            request.unlink(missing_ok=True)
             marker.unlink(missing_ok=True)
             print("Stop asked for from the dashboard: not starting.", flush=True)
             return 0
-    request.unlink(missing_ok=True)
+    else:
+        take_request(request)  # an old one from before this start (none while it is still being written)
+    ending.clear(folder.root)
     finished = threading.Event()
     then = {"after": "stop"}
 
     def watch_requests() -> None:
         asked = False
         while not finished.wait(1.0):
-            if not request.exists():
-                continue
-            try:
-                what = request.read_text(encoding="utf-8").strip()
-            except OSError:
-                what = "stop"
-            request.unlink(missing_ok=True)
+            what = take_request(request)
+            if what is None:
+                continue  # none, or the dashboard is still writing it: next second
             if what != "apply":
                 keeper.note_user_stop(folder)
             if not asked:  # once only: a second Ctrl+C would quit without saving
@@ -715,6 +946,20 @@ def _run(
     threading.Thread(target=watch_requests, name="nitro-stop-request", daemon=True).start()
     try:
         code = _run_until_stopped(config, folder, state, steps, then_train, applied)
+        if then["after"] == "apply" and code == 0:
+            ending.note(folder.root, "applied")
+    except torch.cuda.OutOfMemoryError as err:
+        logging.getLogger("nitro").info("Training stopped: %s", err, exc_info=True)  # train.log
+        why = _card_full(config, folder, copying=state is None and config.pretrain.enabled and not then_train)
+        print(f"\nTraining stopped: {why}", file=sys.stderr)
+        ending.note(folder.root, "problem", why)
+        code = 1
+    except KeyboardInterrupt:
+        ending.note(folder.root, "stopped")
+        raise
+    except BaseException as err:
+        ending.note(folder.root, "problem", ending.unexpected(err), details=ending.trace(err))
+        raise
     finally:
         finished.set()
         marker.unlink(missing_ok=True)
@@ -763,9 +1008,46 @@ def _wait_for_previous_trainer(limit: float = 300.0) -> bool:
 def _from_dashboard() -> bool:
     """Started by the dashboard (its Start, or a trainer starting itself again after Apply): the output goes
     to its Console tab, where Ctrl+C means nothing; its Stop button stops the run."""
-    from nitro.dashboard.jobs import JOB_TOKEN
+    from nitro.typed import in_window
 
-    return JOB_TOKEN in os.environ
+    return in_window()
+
+
+def _capital(words: str) -> str:
+    return words[:1].upper() + words[1:]
+
+
+def _doing(err: OSError, what: str) -> str:
+    """`what` failed on a file: why and what to do, for the window."""
+    from nitro.dashboard.safe import plain
+
+    why = plain(err).rstrip(".")
+    return f"{what}: {why[:1].lower() if not why.startswith('NitroLearn') else why[:1]}{why[1:]}."
+
+
+def _start_again(folder: RunFolder, words: str) -> str:
+    """How to start `folder` again: what to press on its page, or in a terminal `words` with the command."""
+    from nitro.dashboard import bots
+    from nitro.runs import resume_command
+
+    if not _from_dashboard():
+        return f"{words}: {resume_command(folder)}"
+    try:
+        return f"press {bots.summary(folder)['start_word']} on its page"
+    except Exception:  # the reason it stopped must still be said
+        return "start it again on its page"
+
+
+def _card_full(config: NitroConfig, folder: RunFolder, copying: bool) -> str:
+    """What to say when the graphics card's memory ran out."""
+    fewer = (
+        "" if copying else f", or lower Games played at once (now {config.env.num_arenas:,}) in its settings"
+    )
+    kept = "Its last save is safe" if folder.complete_checkpoints() else "Nothing was saved yet"
+    return (
+        f"the graphics card ran out of memory. Close games and browsers{fewer}, then "
+        f"{_start_again(folder, 'start again with')}. {kept}."
+    )
 
 
 def _run_until_stopped(
@@ -776,16 +1058,33 @@ def _run_until_stopped(
     then_train: bool,
     applied: bool = False,
 ) -> int:
-    from nitro import _core, exploiters, pretrain
+    from nitro import winprocess
+
+    _log_to(folder.log)
+    with winprocess.while_training():
+        return _train_until_stopped(config, folder, state, steps, then_train, applied)
+
+
+def _train_until_stopped(
+    config: NitroConfig,
+    folder: RunFolder,
+    state: dict[str, Any] | None,
+    steps: int | None,
+    then_train: bool,
+    applied: bool,
+) -> int:
+    from nitro import _core, ending, exploiters, pretrain, problems
     from nitro.exploiter_folders import ExploiterError
     from nitro.health import TrainingProblem
-    from nitro.runs import resume_command
     from nitro.selector import SelectorError
     from nitro.tracking import TrackingError
     from nitro.training import TrainingRun
     from nitro.transfer import TransferError
 
-    _log_to(folder.log)
+    def cannot_start(err: Exception) -> int:
+        ending.note(folder.root, "problem", f"It could not start: {err}")
+        return 1
+
     copy_only = state is None and config.pretrain.enabled and not then_train
     if state is None and config.pretrain.enabled:
         # Here, so the console shows the progress; the run then finds the copy ready.
@@ -802,9 +1101,10 @@ def _run_until_stopped(
         except pretrain.PretrainError as err:
             print(f"\nCannot start: {err}.", file=sys.stderr)
             print(_before_first_save(folder), file=sys.stderr)
-            return 1
+            return cannot_start(err)
         except KeyboardInterrupt:
-            print(f"\nStopped. To start again: {resume_command(folder)}")
+            print(f"\nStopped. {_capital(_start_again(folder, 'To start again'))}")
+            ending.note(folder.root, "stopped")
             return 1
     stop = threading.Event()
     # Output piped to a program Ctrl+C also stops (`| tee train.log`) must not stop training mid-iteration: a
@@ -828,34 +1128,53 @@ def _run_until_stopped(
         )
     try:
         if copy_only:
-            return _save_copy(TrainingRun(config, folder, state, applied=applied), folder)
+            code = _save_copy(TrainingRun(config, folder, state, applied=applied), folder)
+            ending.note(folder.root, "finished")
+            return code
         # The bot's training, and with [exploiters] its exploiters' phases in turn.
         exploiters.train(
             config, folder, state, stop, steps, lambda line: print(line, flush=True), applied=applied
         )
     except TrackingError as err:
         print(f"\nCannot start: {err}", file=sys.stderr)
-        return 1
+        return cannot_start(err)
     except (TransferError, pretrain.PretrainError, ExploiterError, SelectorError) as err:
         print(f"\nCannot start: {err}", file=sys.stderr)
         if not folder.complete_checkpoints():
-            print(_before_first_save(folder), file=sys.stderr)
-        return 1
+            lost = isinstance(err, TransferError) and str(err).startswith("start_from.run:")
+            print(_before_first_save(folder, lost), file=sys.stderr)
+        return cannot_start(err)
     except (TrainingProblem, _core.EnvError) as err:  # EnvError: the games stopped
         logging.getLogger("nitro").info("Training stopped: %s", err)  # train.log too
-        print(f"\nTraining stopped: {err}", file=sys.stderr)
+        why = str(err)
+        arena = isinstance(err, _core.EnvError) and ("collision mesh" in why or ".cmf" in why)
+        if dashboard and arena:
+            why = (
+                "the arena files (the stadium your bot trains in) are missing or damaged. Press Get the "
+                "arena files (Check this PC has that button too), then start it again."
+            )
+        told = (
+            problems.from_words(f"Training stopped: {why}").text if dashboard else f"Training stopped: {why}"
+        )
+        print(f"\n{told}", file=sys.stderr)
+        ending.note(folder.root, "problem", why)
         if folder.complete_checkpoints():
-            print(f"To continue from the last save: {resume_command(folder)}", file=sys.stderr)
-        else:  # e.g. at the first start: nothing saved yet
+            again = _start_again(folder, "To continue from the last save")
+            print(f"To go on from its last save, {again}." if dashboard else again, file=sys.stderr)
+        elif not (dashboard and arena):  # e.g. at the first start: nothing saved yet
             print(_before_first_save(folder), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print(f"\nStopped without saving. To continue from the last save: {resume_command(folder)}")
+        print(f"\nStopped without saving. {_capital(_start_again(folder, 'To continue from the last save'))}")
+        ending.note(folder.root, "stopped", "It was stopped at once, without saving.")
         return 1
     except OSError as err:  # a save, the metrics or the report could not be written: a full disk, mostly
-        print(f"\n{_write_failed(err, folder)}", file=sys.stderr)
+        why = _write_failed(err, folder)
+        print(f"\n{why}", file=sys.stderr)
+        ending.note(folder.root, "problem", why)
         return 1
-    print(f"Saved. To continue: {resume_command(folder)}")
+    print(f"Saved. {_capital(_start_again(folder, 'To continue'))}")
+    ending.note(folder.root, "stopped" if stop.is_set() else "finished")
     return 0
 
 
@@ -864,31 +1183,49 @@ def _write_failed(err: OSError, folder: RunFolder) -> str:
     is (a save cut short is removed, so the newest finished one is good)."""
     import errno
 
-    from nitro.runs import resume_command
-
     log = logging.getLogger("nitro")
     log.info("Training stopped: %s", err, exc_info=True)  # train.log, when there is room for it
     saves = folder.complete_checkpoints()
     if err.errno == errno.ENOSPC:
-        what = f"Training stopped: the disk is full (the disk that holds {folder.root})."
+        what = "Training stopped: the disk is full" + (
+            "." if _from_dashboard() else f" (the disk that holds {folder.root})."
+        )
         fix = "free some space on that disk"
     else:
-        where = f" ({err.filename})" if err.filename else ""
+        file = Path(str(err.filename)).name if _from_dashboard() else err.filename
+        where = f" ({file})" if err.filename else ""
         what = f"Training stopped: a file could not be written{where}: {err.strerror or err}."
         fix = "fix that"
+        if _from_dashboard():
+            what = f"Training stopped: NitroLearn could not write into this bot's folder{where}."
+    if _from_dashboard():
+        fix = (
+            "Free some space on the disk your bots are on"
+            if err.errno == errno.ENOSPC
+            else "Close programs that may use it (an antivirus, a backup, OneDrive)"
+        )
+        last = f"Its last good save is at {int(saves[-1].name):,} steps" if saves else "Nothing was saved yet"
+        return f"{what} {fix}, then {_start_again(folder, '')}. {last}."
     last = (
         f"The last good save is at {int(saves[-1].name):,} agent steps ({saves[-1]})"
         if saves
         else "Nothing was saved yet"
     )
-    return f"{what}\n{last}; {fix}, then start again with: {resume_command(folder)}"
+    return f"{what}\n{last}; {fix}, then {_start_again(folder, 'start again with')}"
 
 
-def _before_first_save(folder: RunFolder) -> str:
-    """What to do when a run stops before its first save: fix the settings, then start it again."""
-    from nitro.runs import resume_command
-
+def _before_first_save(folder: RunFolder, source: bool = False) -> str:
+    """What to do when a run stops before its first save: fix the settings, then start it again. `source`:
+    what it starts from cannot be used at all, and one given with --from (kept in run.json) wins over the
+    file."""
+    if _from_dashboard():
+        return f"Nothing was saved yet. Fix it in its Settings tab, then {_start_again(folder, '')}."
     original = folder.started_with()
+    if source and "start_from" in json.loads(folder.info.read_text(encoding="utf-8")):
+        return (
+            f"No save yet. This bot remembers the --from it was made with, whatever the settings say: delete "
+            f"the folder {folder.root} and run {COMMAND} train again with the right --from."
+        )
     where = (
         f"in the settings file it was started from ({original}) or in the run's own copy ({folder.settings})"
         if original is not None
@@ -899,7 +1236,7 @@ def _before_first_save(folder: RunFolder) -> str:
         if original is not None
         else ""
     )
-    return f"No save yet. Fix it {where}, then start it again with: {resume_command(folder)}.{again}"
+    return f"No save yet. Fix it {where}, then {_start_again(folder, 'start it again with')}.{again}"
 
 
 def _save_copy(training: TrainingRun, folder: RunFolder) -> int:
@@ -913,10 +1250,16 @@ def _save_copy(training: TrainingRun, folder: RunFolder) -> int:
     finally:
         training.metrics.close()
     name = folder.root.name
+    if _from_dashboard():
+        print(
+            "The copy of the replays is ready and saved. Training has not started. Try its rewards on it "
+            "first (Rewards tab, Try these rewards), or press Start training."
+        )
+        return 0
     print(
         f"The copy of the replays is ready and saved as '{name}''s first save (0 agent steps). Training has "
-        f"not started. Try rewards on it first with: nitro reward-check {name} (the dashboard: Rewards, Try "
-        f"these rewards). Start training with: {resume_command(folder)} (the dashboard: Start training)."
+        f"not started. Try rewards on it first with: {COMMAND} reward-check {name} (the dashboard: Rewards, "
+        f"Try these rewards). Start training with: {resume_command(folder)} (the dashboard: Start training)."
     )
     return 0
 
@@ -961,7 +1304,7 @@ def _copy_save(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     if folder.complete_checkpoints() and folder.copy_so_far() is None:
         print(f"'{args.name}' has a save of its own already: nothing to do.", file=sys.stderr)
@@ -993,7 +1336,7 @@ def _score_replay(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     try:
         from nitro import reward_check
@@ -1030,7 +1373,7 @@ def _practice(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     try:
         if args.file is not None:
@@ -1044,7 +1387,7 @@ def _practice(args: argparse.Namespace) -> int:
             source = args.recording or folder.root / f"watch{recordings.SUFFIX}"
             if not source.is_file():
                 print(
-                    f"No recording at {source}: record one with  nitro watch {args.name} --moments",
+                    f"No recording at {source}: record one with  {COMMAND} watch {args.name} --moments",
                     file=sys.stderr,
                 )
                 return 1
@@ -1066,7 +1409,7 @@ def _practice(args: argparse.Namespace) -> int:
     print(
         f"'{args.name}' has {total} practice start{'s' if total != 1 else ''} in {csv_file}"
         f"{f' ({len(moments)} added)' if moments else ''}. They are used from the run's next start "
-        f"(nitro resume {args.name})."
+        f"({COMMAND} resume {args.name})."
     )
     return 0
 
@@ -1077,7 +1420,7 @@ def _reward_check(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     try:
         text = reward_check.trial_settings(folder, args.rewards)
@@ -1152,7 +1495,7 @@ def _watch(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     state = folder.load_checkpoint(args.at) if args.at is not None else folder.load_latest()
     if state is None and args.at is not None:
@@ -1161,7 +1504,10 @@ def _watch(args: argparse.Namespace) -> int:
         return 1
     if state is None:
         print(
-            f"'{args.name}' has no save yet; the first comes after run.checkpoint_minutes (or "
+            f"'{args.name}' has no save yet. Start training; its first save comes after a while (15 minutes "
+            "unless its settings say otherwise)."
+            if _from_dashboard()
+            else f"'{args.name}' has no save yet; the first comes after run.checkpoint_minutes (or "
             "run.checkpoint_steps).",
             file=sys.stderr,
         )
@@ -1236,7 +1582,9 @@ def _live_game(
         "choosing as it does in training."
         + (" Each new save takes over from its next game." if follow else "")
     )
-    return Live(config, state, title(shown), subtitle, args.seed, args.fps), newer if follow else None
+    short = f"{size}v{size}, against itself"
+    live = Live(config, state, title(shown), subtitle, args.seed, args.fps, short)
+    return live, newer if follow else None
 
 
 def _watch_live(folder: RunFolder, state: dict[str, Any], args: argparse.Namespace, follow: bool) -> int:
@@ -1372,14 +1720,18 @@ def _write_watch(folder: RunFolder, state: dict[str, Any], args: argparse.Namesp
         "car, choosing as it does in training."
         + (" The page loads the newest save at the end of each game." if follow else "")
     )
+    short = f"{size}v{size}, against itself"
     shared = folder.root.parent / ".viewer"
     arena = viewer.keep_arena_script(shared, config.paths.collision_meshes)
     arena_src = f"../{shared.name}/{arena.name}" if arena is not None else None
     out = folder.root / "watch.html"
     _replace_text(
-        out, page(recording, title, subtitle, follow=follow, arena_src=arena_src, run=folder.root.name)
+        out,
+        page(
+            recording, title, subtitle, follow=follow, arena_src=arena_src, run=folder.root.name, short=short
+        ),
     )
-    recordings.save(folder.root / f"watch{recordings.SUFFIX}", recording.data(title, subtitle))
+    recordings.save(folder.root / f"watch{recordings.SUFFIX}", recording.data(title, subtitle, short))
     return out
 
 
@@ -1440,7 +1792,12 @@ def _eval(args: argparse.Namespace) -> int:
             if orange.agent_steps == blue.agent_steps:
                 print(
                     f"'{args.name}' has only one save, so there is nothing older to play against. Train "
-                    "more, or name an opponent with --vs or --vs-at.",
+                    "more, "
+                    + (
+                        "or pick another bot."
+                        if _from_dashboard()
+                        else "or name an opponent with --vs or --vs-at."
+                    ),
                     file=sys.stderr,
                 )
                 return 1
@@ -1449,7 +1806,15 @@ def _eval(args: argparse.Namespace) -> int:
         print(f"Playing {args.games} points: {blue.label} (Blue) vs {orange.label} (Orange)...")
         print(pick_line(pick))
         result = play(
-            blue, orange, args.games, args.seed, args.team_size, args.max_seconds, pick=pick, entropy=entropy
+            blue,
+            orange,
+            args.games,
+            args.seed,
+            args.team_size,
+            args.max_seconds,
+            pick=pick,
+            entropy=entropy,
+            progress=_still_playing(),
         )
     except EvalError as err:
         print(err, file=sys.stderr)
@@ -1457,6 +1822,18 @@ def _eval(args: argparse.Namespace) -> int:
     print("\n".join(result.lines(blue.label, orange.label)))
     print(randomness_line(entropy))
     return 0
+
+
+def _still_playing(every: float = 30.0) -> Callable[[int, int], None]:
+    """A line now and then while points are played, which takes minutes on a slow PC."""
+    said = [time.monotonic()]
+
+    def tell(over: int, points: int) -> None:
+        if time.monotonic() - said[0] >= every:
+            said[0] = time.monotonic()
+            print(f"Still playing: {over} of {points} points are over.", flush=True)
+
+    return tell
 
 
 def _eval_both_ways(args: argparse.Namespace, a: Side, b: Side) -> int:
@@ -1468,12 +1845,18 @@ def _eval_both_ways(args: argparse.Namespace, a: Side, b: Side) -> int:
         f"Playing {args.games} points each way: {a.label} as Blue, then as Orange, against {b.label}, "
         "from the same starts..."
     )
-    result = play_both_ways(a, b, args.games, args.seed, args.team_size, args.max_seconds)
+    result = play_both_ways(a, b, args.games, args.seed, args.team_size, args.max_seconds, _still_playing())
     print("\n".join(result.lines(a.label, b.label)))
     if args.log:
         path = args.runs / args.name / "evals.csv"
-        append_row(path, EVAL_COLUMNS, eval_row(a, b, result, args.seed))
-        print(f"Added to {path}.")
+        try:
+            append_row(path, EVAL_COLUMNS, eval_row(a, b, result, args.seed))
+        except OSError as err:  # the match is played: its result stands
+            why = "" if _from_dashboard() else f": {err.strerror or err}"
+            print(f"The result could not be added to its list, {path.name}{why}.", file=sys.stderr)
+            return 0 if _from_dashboard() else 1  # a script must hear that the row is missing
+        else:
+            print(f"Added to {path}.")
     return 0
 
 
@@ -1507,9 +1890,15 @@ def _skills(args: argparse.Namespace) -> int:
     if args.temperature != 1:
         print(f"Picking actions: {pick_rule(args.temperature)}.")
     skipped: list[str] = []
-    results = run_battery(side, tasks, args.games, args.seed, args.temperature, skipped)
-    for result in results:
-        print(result.line())
+    results = run_battery(
+        side,
+        tasks,
+        args.games,
+        args.seed,
+        args.temperature,
+        skipped,
+        told=lambda result: print(result.line(), flush=True),
+    )
     for line in skipped:
         print(line)
     save_results(folder.root, side.agent_steps, results, args.seed, args.games, args.temperature)
@@ -1523,7 +1912,7 @@ def _skills(args: argparse.Namespace) -> int:
     also = f" and {folder.root / REPORT}" if args.temperature == 1 else ""
     print(
         f"Saved to {saved}{also}. The bar is what a fresh bot trained on that one skill alone reaches "
-        "(for the drills kickoff_duel, fifty_fifty and wall_read: what a scripted player reaches in the same "
+        "(for the kickoff, the 50/50 and the side wall: what a scripted player reaches in the same "
         "situations); it says whether the skill is there, not how good the bot is."
     )
     return 0
@@ -1569,13 +1958,104 @@ def _strength(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     print("\n".join(lines(read(folder.root / FILE))))
     return 0
 
 
+def _ladder(args: argparse.Namespace) -> int:
+    from nitro import ladder as ld
+
+    path = args.runs / ld.FILE
+    try:
+        if args.action == "show":
+            print("\n".join(ld.lines(ld.read(path))))
+            return 0
+        with ld.claimed(args.runs, args.team_size) as note:
+            lad = ld.read(path)
+            if args.action == "add":
+                if args.scripted:
+                    entry = ld.scripted_entry(args.scripted, args.name)
+                elif args.target:
+                    run, _, at = args.target.partition("@")
+                    entry = ld.save_entry(args.runs, run, ld.steps_in(args.runs, run, at), args.name)
+                else:
+                    print("Say what to add: a bot (name or name@steps) or --scripted.", file=sys.stderr)
+                    return 1
+                lad.add(entry)
+                ld.write(path, lad)
+                print(f"Added {entry.name} ({entry.describe()}). Play matches with `{COMMAND} ladder play`.")
+            elif args.action == "remove":
+                lad.remove(args.target or "")
+                ld.write(path, lad)
+                print(f"Removed {args.target} and its matches.")
+            else:
+                _play_ladder(args, lad, note)
+    except (ld.LadderError, ValueError) as err:
+        print(err, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _play_ladder(args: argparse.Namespace, lad: Ladder, note: Callable[[int, int, str, str], None]) -> None:
+    """`nitro ladder play`: every bot against every other (`--everyone`), or the pairs that teach the most."""
+    from nitro import ladder as ld
+    from nitro.dashboard.bots import bot_folders
+
+    def told(line: str) -> None:
+        print("  " + line, flush=True)
+        ld.write(args.runs / ld.FILE, lad)  # every match kept as soon as it is played
+
+    runs = args.add or []
+    # A save that could not be read may be back; two that see another game always will.
+    lad.apart = {who: why for who, why in lad.apart.items() if len(who) == 2}
+    if args.everyone:
+        runs = [f.root.name for f in bot_folders(args.runs) if f.root.name not in args.without]
+    joined: list[str] = []
+    for run in runs:  # its newest save joins (once)
+        try:
+            entry = ld.save_entry(args.runs, run, None)
+        except ld.LadderError as err:
+            if not args.everyone:
+                raise
+            if would_be := ld.newest_entry(args.runs, run):
+                lad.apart[frozenset((lad.name_of(would_be),))] = str(err)
+            told(f"{ld.SKIPPED}{run}: {err}")
+            continue
+        if args.team_size and entry.team_size != args.team_size:
+            continue
+        before = len(lad.entries)
+        joined.append(lad.put(entry))
+        if len(lad.entries) > before:
+            print(f"Added {joined[-1]} ({entry.describe()}).", flush=True)
+    if joined:
+        lad.put(ld.scripted_entry(ld.ANCHOR_SCRIPT))  # the scale's 0
+    ld.write(args.runs / ld.FILE, lad)
+    play, meet = ld.simulator(args.runs)
+    played = 0
+    if args.everyone:
+        scripts = [e.name for e in lad.entries if e.kind == "scripted"]
+        for size in lad.sizes():
+            names = [*scripts, *(n for n in joined if lad.entry(n).team_size == size)]
+            if len(names) == len(scripts):
+                continue
+            ld.find_apart(lad, meet, names, told)
+            played += ld.play_everyone(lad, play, size, names, args.games, args.seed, told, note)
+    else:
+        played = ld.play_round(lad, play, args.matches, args.games, args.seed, told)
+    ld.write(args.runs / ld.FILE, lad)
+    print("\n".join(ld.lines(lad)))
+    if not played and lad.apart:
+        print("No match played: the reasons are above.")
+    elif not played:
+        print("No match played: it takes a bot with a save that plays against opponents, and another player.")
+    print(f"{ld.FINISHED}{played}.")
+
+
 def _surgery(args: argparse.Namespace) -> int:
+    if _name_refused(args.as_name):
+        return 1
     from nitro.surgery import SurgeryError, widen_run
 
     try:
@@ -1629,6 +2109,9 @@ def _import_rlgym(args: argparse.Namespace) -> int:
 def _pack(args: argparse.Namespace) -> int:
     from nitro import pack
 
+    if not (args.runs / args.name / "run.json").is_file():
+        print(_no_run(args.name, args.runs), file=sys.stderr)
+        return 1
     try:
         out, notes = pack.pack(
             args.runs / args.name, args.to, args.all_saves, args.include_meshes and not args.no_meshes
@@ -1637,15 +2120,21 @@ def _pack(args: argparse.Namespace) -> int:
         print(f"Cannot pack {args.name}: {err}", file=sys.stderr)
         return 1
     except OSError as err:  # the file cannot be written there (no such folder, a full disk)
+        if _from_dashboard():
+            print(_doing(err, "The pack was not made") + " Your bot is not changed.", file=sys.stderr)
+            return 1
         where = str(err.filename or "").removesuffix(".partial")
         print(f"Cannot pack {args.name}: {err.strerror or err} ({where})", file=sys.stderr)
         return 1
     print(f"Packed {args.name} into {out} ({out.stat().st_size / 2**20:,.1f} MB).")
     for note in notes:
         print(f"Note: {note}")
+    if _from_dashboard():
+        print("On the other computer, open NitroLearn and choose Add a packed bot.")
+        return 0
     print(
         f"On the other computer, in NitroLearn's folder: nitro unpack {out.name}, then "
-        f"nitro resume {args.name}"
+        f"nitro resume {args.name} (typed .\\nitro on Windows, ./nitro.sh on Linux)."
     )
     return 0
 
@@ -1664,7 +2153,9 @@ def _unpack(args: argparse.Namespace) -> int:
     for note in done.notes:
         print(f"Note: {note}")
     if done.rust:
-        print("It uses Rust rewards of its own, now added to NitroLearn: build them in with nitro rebuild.")
+        print(
+            f"It uses Rust rewards of its own, now added to NitroLearn: build them in with {COMMAND} rebuild."
+        )
     print(f"Carry on training it with: {resume_command(RunFolder(done.folder))}")
     return 0
 
@@ -1676,9 +2167,12 @@ def _export(args: argparse.Namespace) -> int:
 
     folder = RunFolder(args.runs / args.name)
     if not folder.info.is_file():
-        print(f"There is no run called '{args.name}' in {args.runs}.", file=sys.stderr)
+        print(_no_run(args.name, args.runs), file=sys.stderr)
         return 1
     out = args.out or Path("bots") / args.name
+    if out.is_file():
+        print(f"{out} is a file: give a folder.", file=sys.stderr)
+        return 1
     car = None
     if args.loadout is not None:
         try:
@@ -1693,6 +2187,11 @@ def _export(args: argparse.Namespace) -> int:
     except ExportError as err:
         print(err, file=sys.stderr)
         return 1
+    except OSError as err:
+        if not _from_dashboard():
+            raise
+        print(_doing(err, "The RLBot bot was not made"), file=sys.stderr)
+        return 1
     print(f"Exported to {exported.folder}:")
     for file in exported.files:
         print(f"  {file.name}")
@@ -1703,6 +2202,13 @@ def _export(args: argparse.Namespace) -> int:
         print("Building the bot program was skipped (--no-build): export again without it to add it.")
         return 0
     print(f"The bot program is missing: {exported.build_message}", file=sys.stderr)
+    if _from_dashboard():
+        print(
+            "The bot's folder is made, but the program that plays it in RLBot is missing. Your bot is safe. "
+            "Repair NitroLearn: that brings the ready-made one. Then make the RLBot bot again.",
+            file=sys.stderr,
+        )
+        return 1
     print("The folder's README.md says how to build it.", file=sys.stderr)
     return 1
 
@@ -1798,6 +2304,26 @@ def _ab(args: argparse.Namespace) -> int:
     return 0
 
 
+def _whole_above_0(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"give a whole number above 0 (got {text})")
+    return value
+
+
+def _above_0(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError(f"give a number above 0 (got {text})")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nitro", description="NitroLearn - train Rocket League bots.")
     parser.add_argument("--version", action="version", version=f"NitroLearn {__version__}")
@@ -1867,7 +2393,9 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="measure the specialist from every stage and make the automatic stages"
     )
     checked.add_argument("name", help="the package's name (or its folder)")
-    checked.add_argument("--games", type=int, default=200, help="games from each stage (default: 200)")
+    checked.add_argument(
+        "--games", type=_whole_above_0, default=200, help="games from each stage (default: 200)"
+    )
     checked.add_argument("--arenas", type=int, default=64, help="games played at once (default: 64)")
     checked.add_argument(
         "--meshes",
@@ -1949,7 +2477,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     runs.add_argument(
         "--steps",
-        type=int,
+        type=_whole_above_0,
         help="stop and save once the run has this many agent steps in total"
         " (one car's one decision is one step)",
     )
@@ -2043,7 +2571,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--runs", type=Path, default=Path("runs"), help="folder that holds the runs (default: runs)"
     )
     scoring.add_argument(
-        "--seconds", type=float, default=300.0, help="at most this much of the game (default: 300)"
+        "--seconds", type=_above_0, default=300.0, help="at most this much of the game (default: 300)"
     )
     scoring.add_argument("--fps", type=int, default=30, help="pictures per second of game time (default: 30)")
     scoring.add_argument("--no-open", action="store_true", help="don't open the page in the browser")
@@ -2125,10 +2653,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     fetch_replays = commands.add_parser(
         "get-replays",
-        help="download high-level replays for replay copying (no ballchasing key needed) and convert them",
-        description="Downloads Grand Champion and above games from Rolv Arild's High-Level Rocket League "
-        "Replay Dataset (best games first; only what is asked for; a stopped download carries on where "
-        "it stopped) into replays/dataset/<size>, then converts them into the store like convert-replays.",
+        help="download SSL replays for replay copying (no ballchasing key needed) and convert them",
+        description="Downloads ranked games from 2024 or newer in which every player was Supersonic Legend, "
+        "from Rolv Arild's High-Level Rocket League Replay Dataset and Auro's SSL sets (best games first; "
+        "only what is asked for; a stopped download carries on where it stopped) into "
+        "replays/dataset/<size>, then converts them into the store like convert-replays.",
     )
     fetch_replays.add_argument(
         "--size", choices=["1v1", "2v2", "3v3"], default="1v1", help="game size (default 1v1)"
@@ -2156,6 +2685,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fetch_replays.add_argument(
         "--meshes", type=Path, default=Path("collision_meshes"), help="the arena meshes folder"
+    )
+    fetch_replays.add_argument(
+        "--converted",
+        action="store_true",
+        help="download the same games already converted, straight into the store: a bigger download, and "
+        "nothing left to convert (off by default; --list --converted shows how big; no player names in them)",
+    )
+    fetch_replays.add_argument(
+        "--carry-on",
+        action="store_true",
+        help="only what the last download of the same kind still lacked of what it was asked for",
     )
     fetch_replays.add_argument("--list", action="store_true", help="only show what can be downloaded")
     fetch_replays.add_argument(
@@ -2234,11 +2774,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="play the save made at this many agent steps instead of the newest (the step counts are the "
         "folder names in runs/<name>/checkpoints)",
     )
-    watch.add_argument("--seconds", type=float, default=60.0, help="length of the game (default: 60)")
+    watch.add_argument("--seconds", type=_above_0, default=60.0, help="length of the game (default: 60)")
     watch.add_argument("--seed", type=int, default=0, help="a different seed plays a different game")
     watch.add_argument(
         "--fps",
-        type=int,
+        type=_whole_above_0,
         default=60,
         help="pictures per second of game time, up to 120 (default: 60); rounded so every decision falls on "
         "a picture",
@@ -2302,7 +2842,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the opponent's save at this many agent steps (default: the other run's newest, or this "
         "run's oldest)",
     )
-    evaluate.add_argument("--games", type=int, default=512, help="points to play (default: 512)")
+    evaluate.add_argument("--games", type=_whole_above_0, default=512, help="points to play (default: 512)")
     evaluate.add_argument(
         "--team-size",
         type=int,
@@ -2363,7 +2903,9 @@ def build_parser() -> argparse.ArgumentParser:
         file.stem for file in (Path(__file__).parent / "tasks").glob("*.toml") if file.stem != "kickoff"
     )
     skills.add_argument("--tasks", nargs="+", choices=skill_tasks, help="which skills (default: all)")
-    skills.add_argument("--games", type=int, default=512, help="situations per skill (default: 512)")
+    skills.add_argument(
+        "--games", type=_whole_above_0, default=512, help="situations per skill (default: 512)"
+    )
     skills.add_argument(
         "--weak",
         action="store_true",
@@ -2404,7 +2946,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("idle", "chaser", "goalie", "kickoff", "aerial"),
         help="which scripted opponents (default: chaser goalie kickoff aerial)",
     )
-    gauntlet.add_argument("--games", type=int, default=200, help="points against each (default: 200)")
+    gauntlet.add_argument(
+        "--games", type=_whole_above_0, default=200, help="points against each (default: 200)"
+    )
     gauntlet.add_argument("--seed", type=int, default=1_000_001, help="which games (default: 1000001)")
     gauntlet.set_defaults(run=_gauntlet)
 
@@ -2419,6 +2963,54 @@ def build_parser() -> argparse.ArgumentParser:
         "--runs", type=Path, default=Path("runs"), help="folder that holds the runs (default: runs)"
     )
     strength.set_defaults(run=_strength)
+
+    ladder = commands.add_parser(
+        "ladder",
+        help="a table of your bots rated by matches in the simulator, with 95%% ranges (on this computer)",
+        description="Keeps a ladder of your bots' saves and scripted players in runs/ladder.json "
+        "(on this computer only), one table for each game size. `play --everyone` puts every bot's newest "
+        "save on it and plays each pair that can meet once more; `add` puts one player on it, `play` plays "
+        "the pairs that narrow the ratings most, `show` prints the tables, `remove` takes one off. A match "
+        "is points from kickoff, as the gauntlet's. Ratings: the scripted chaser (or the first entry) = 0, "
+        "400 more = ten times the goals. For your own reading, not proof that a setting is better.",
+    )
+    ladder.add_argument("action", choices=("show", "add", "play", "remove"))
+    ladder.add_argument(
+        "target", nargs="?", help="add: a bot's name, or name@steps for one save; remove: the entry"
+    )
+    ladder.add_argument(
+        "--runs", type=Path, default=Path("runs"), help="folder that holds the runs (default: runs)"
+    )
+    ladder.add_argument("--name", help="add: the name on the ladder (default: bot@steps, or the script's)")
+    ladder.add_argument(
+        "--scripted", choices=("idle", "chaser", "goalie", "kickoff", "aerial"), help="add: a scripted player"
+    )
+    ladder.add_argument(
+        "--everyone",
+        action="store_true",
+        help="play: every bot's newest save, each pair that can meet once more (those that met least)",
+    )
+    ladder.add_argument(
+        "--without",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="play --everyone: leave this bot out; repeatable",
+    )
+    ladder.add_argument(
+        "--team-size", type=int, default=0, help="play --everyone: this game size only (default: every one)"
+    )
+    ladder.add_argument("--matches", type=int, default=10, help="play: how many matches (default: 10)")
+    ladder.add_argument(
+        "--games", type=_whole_above_0, default=100, help="play: points per match (default: 100)"
+    )
+    ladder.add_argument("--seed", type=int, default=1_000_001, help="play: which games (default: 1000001)")
+    ladder.add_argument(
+        "--add",
+        action="append",
+        help="play: first put this bot's newest save on the ladder (and the chaser, if missing); repeatable",
+    )
+    ladder.set_defaults(run=_ladder)
 
     surgery = commands.add_parser(
         "surgery",
@@ -2476,9 +3068,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     rlgym = commands.add_parser(
         "import-rlgym",
-        help="bring an RLGym-PPO or rlgym-learn bot over to keep training the same network here",
-        description="Makes a NitroLearn bot from an RLGym-PPO or rlgym-learn save and its project's Python: "
-        "the same networks, observation (DefaultObs, AdvancedObs, AdvancedObsPadder), LookupAction actions, "
+        help="bring an RLGym-PPO bot over to keep training the same network here "
+        "(RLGym 2 / rlgym-learn bots: not yet)",
+        description="Makes a NitroLearn bot from an RLGym-PPO save and its project's Python (RLGym 2 and "
+        "rlgym-learn bots cannot be brought over yet): the same networks, observation (DefaultObs, "
+        "AdvancedObs, AdvancedObsPadder), LookupAction actions, "
         "rewards and learning settings, so it trains on where it was. Your own rewards are "
         "listed to port by hand; what cannot be brought over stops the import before anything is written. "
         "The imported policy is checked against RLGym's own observation code and the original networks on "
@@ -2626,11 +3220,73 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# What `nitro` alone says: the few commands a new user needs.
+_START = """NitroLearn - train Rocket League bots. The commands to start with
+(ready-made SETTINGS.toml files are in configs/presets):
+
+  nitro dashboard                         open the app (everything below, in a window)
+  nitro doctor                            check that this PC is ready
+  nitro new SETTINGS.toml --name my-bot   make a bot without starting it
+  nitro train SETTINGS.toml --name my-bot make a bot and train it
+  nitro resume my-bot                     carry on training a bot
+  nitro watch my-bot                      watch a bot play
+  nitro export my-bot                     turn a bot into one RLBot can play
+
+nitro --help lists everything."""
+
+
+def _unknown_command(parser: argparse.ArgumentParser, word: str) -> str | None:
+    """What to say when `word` is no command of `parser`'s; None when it is one (or an option)."""
+    import difflib
+
+    names = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    if word.startswith("-") or word in names:
+        return None
+    close = difflib.get_close_matches(word, names, n=1, cutoff=0.6)
+    meant = f" Did you mean {close[0]}?" if close else ""
+    return f"There is no command '{word}'.{meant} nitro --help lists them all."
+
+
+class _Worded(_Unbroken):
+    """What a command started from the window prints, without the commands to type in it (nobody types
+    there)."""
+
+    def write(self, text: str) -> int:
+        from nitro.problems import without_commands
+
+        said = without_commands(text)
+        if not said and text.lstrip().startswith("WARNING"):  # a warning is never dropped without a word
+            said = "WARNING: a note about a command was left out here."
+        super().write(said)
+        return len(text)
+
+    def raw(self) -> Any:
+        """The stream itself, for the technical text helpers need whole."""
+        return self._stream
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    words = sys.argv[1:] if argv is None else list(argv)
+    if not _from_dashboard():
+        return _main(words)
+    out = sys.stdout if "--feed" in words else _Worded(sys.stdout)  # the feed's lines are data
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(_Worded(sys.stderr)):
+        return _main(words)
+
+
+def _main(words: list[str]) -> int:
+    from nitro import problems
     from nitro.build_info import CoreOutOfDate, check_core
     from nitro.recordings import RecordingFetchError
 
-    args = build_parser().parse_args(argv)
+    if not words:
+        print(_START)
+        return 0
+    parser = build_parser()
+    if (unknown := _unknown_command(parser, words[0])) is not None:
+        print(unknown, file=sys.stderr)
+        raise SystemExit(2)
+    args = parser.parse_args(words)
     try:
         # These never use the core (rebuild makes it; the dashboard only lists and starts commands).
         # An update must also work on an old core.
@@ -2649,26 +3305,60 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.run not in never_core:
             check_core()  # after a `git pull`, before anything runs on an old core
         code: int = args.run(args)
+    except KeyboardInterrupt:  # Ctrl+C in a command (or a moment) with no ending of its own for it
+        print("\nStopped.", file=sys.stderr)
+        return 130
     except ConfigError as err:
         print(err, file=sys.stderr)
         return 1
     except CoreOutOfDate as err:
-        print(err, file=sys.stderr)
+        print(problems.UNFINISHED if _from_dashboard() else err, file=sys.stderr)
         return 1
     except ValueError as err:
         from nitro.specialist import PackageError
 
         if not isinstance(err, PackageError):  # a lesson's package cannot teach: say why, plainly
+            if _from_dashboard():
+                return _told(err)
             raise
         print(err, file=sys.stderr)
         return 1
     except RecordingFetchError as err:
-        print(f"RocketSim's recordings (bundled = true) are not on this computer: {err}.", file=sys.stderr)
+        print(
+            "The recorded games this bot starts from could not be downloaded. Nothing is lost. Check the "
+            "internet, then press Start again: it tries by itself."
+            if _from_dashboard()
+            else f"RocketSim's recordings (bundled = true) are not on this computer: {err}.",
+            file=sys.stderr,
+        )
         return 1
     except Exception as err:
         runs = sys.modules.get("nitro.runs")  # loaded by every command that reads a save
         if runs is not None and isinstance(err, runs.UnreadableSave):
-            print(err, file=sys.stderr)
+            if _from_dashboard() and err.reader:
+                print(f"{err.reader}\n", file=sys.stderr)
+            print(err.in_window if _from_dashboard() else err, file=sys.stderr)
+            return 1
+        if _from_dashboard():
+            return _told(err)
+        if type(err).__name__ == "EnvError" and ("collision mesh" in str(err) or ".cmf" in str(err)):
+            print(
+                f"The arena files are missing or damaged: {err}\nGet them with: {COMMAND} fetch-meshes",
+                file=sys.stderr,
+            )
             return 1
         raise
     return code
+
+
+def _told(err: Exception) -> int:
+    """An error nothing else explained, in a command the window started: the technical text for the Console
+    tab, then the sentence for a person."""
+    import traceback
+
+    from nitro import problems
+
+    err_out = sys.stderr
+    traceback.print_exception(err, file=err_out.raw() if isinstance(err_out, _Worded) else err_out)
+    print(f"\n{problems.from_error(err).text}", file=sys.stderr)
+    return 1

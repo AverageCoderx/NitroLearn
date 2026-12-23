@@ -7,8 +7,10 @@ Words you will meet in the dashboard and in this handbook, in plain English.
 - **Arena:** one simulated game. NitroLearn plays hundreds or thousands of arenas at once.
 - **Attention network:** a kind of network that looks at every other car the same way, meant for 2v2 and
   3v3. See [More settings](more-settings.md).
-- **Bar (skill check):** the score a fresh bot trained on one drill alone reaches. Above the bar means the
-  skill is there.
+- **Bar (skill check):** the score a fresh bot trained on one drill alone reaches, or for kickoffs, 50/50s and the
+  wall what a simple scripted player reaches. Above the bar means the skill is there.
+- **Batch size / minibatches:** how much play goes into one learning step. Here you set how many learning steps
+  each round of play is split into (Learning steps per pass), not the size.
 - **Checkpoint / save:** a copy of the bot's networks at one moment, kept in its `checkpoints` folder.
   Training saves every 15 minutes and when you stop it.
 - **Clip fraction:** the share of samples where PPO limited an update. High means the steps are too big.
@@ -25,6 +27,8 @@ Words you will meet in the dashboard and in this handbook, in plain English.
 - **Export:** turning a save into a folder RLBot can play ([Playing your bot in RLBot](rlbot.md)).
 - **Farming:** a bot earning a reward without playing well, like circling the ball forever.
 - **FP16:** a faster, half-size way for the graphics card to do the maths; used by bigger bots.
+- **Gamma / discount half-life:** how far ahead the bot looks for rewards. Here it is in seconds: a reward that
+  many seconds away counts half. GigaLearn's gamma 0.99 at tick skip 8 is 4.6 seconds.
 - **Iteration / learning update:** one round of playing and then learning from what was played. Each row of
   `metrics.csv` is one.
 - **Learning rate:** how big a step each update takes. Too high and learning is jumpy; too low and it

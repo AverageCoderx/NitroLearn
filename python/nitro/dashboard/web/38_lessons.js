@@ -4,7 +4,7 @@ async function loadLessons() {
   const bot = S.bot;
   const out = await call("lessons", bot);
   if (S.bot !== bot) return;
-  S.ls = out.error ? { bot, error: out.error } : Object.assign(out, { bot });
+  S.ls = out.error ? { ...out, bot } : Object.assign(out, { bot });
   if (S.view === "bot" && S.tab === "lessons") renderLessons($("#tab"));
 }
 async function refreshLessonProgress() {
@@ -20,18 +20,23 @@ function lsField(key) { return ((S.ls && S.ls.fields) || []).find(f => f.path ==
 function renderLessons(box) {
   if (!S.ls || S.ls.bot !== S.bot) { S.ls = { bot: S.bot, loading: true }; loadLessons(); }
   if (S.ls.loading) { box.innerHTML = '<div class="card empty">Loading the lessons…</div>'; return; }
-  if (S.ls.error) { box.innerHTML = `<div class="banner bad"><pre>${esc(S.ls.error)}</pre></div>`; return; }
+  if (S.ls.error) { box.innerHTML = troubleHTML(S.ls, { bot: S.bot }); return; }
   const game = S.ls.game || {};
   const usable = (S.ls.packages || []).filter(p => !p.problem);
   const skips = [...new Set(usable.map(p => p.tick_skip))].sort((a, b) => (a === game.tick_skip ? -1 : b === game.tick_skip ? 1 : a - b));
   const options = skips.map(ts => `<optgroup label="Tick skip ${ts}${ts === game.tick_skip ? " (this bot's)" : " (teaches, not as well)"}">${usable.filter(p => p.tick_skip === ts).map(p => `<option value="${esc(p.name)}">${esc(p.title)}${(p.problems || []).length ? " (cannot teach this bot yet)" : ""}</option>`).join("")}</optgroup>`).join("");
+  const none = !usable.length;
   box.innerHTML = `<div class="rw-layout">
     <div class="rw-main">
       <div class="settings-tools">
-        <select id="ls-add" class="field" style="width:auto;" aria-label="Add a lesson"><option value="">+ Add a lesson from a specialist…</option>${options}</select>
+        ${none ? "" : `<select id="ls-add" class="field" style="width:auto;" aria-label="Add a lesson"><option value="">+ Add a lesson from a specialist…</option>${options}</select>`}
+        <button type="button" class="btn small" data-act="sp-make">Make a specialist from this bot…</button>
+        <button type="button" class="btn small" data-act="sp-add">Add one someone made…</button>
+        ${none ? '<button type="button" class="btn small ghost" data-act="guide-open" data-page="lessons.md">How to make a specialist</button>' : ""}
         <button type="button" class="btn small ghost" data-act="ls-guide">How lessons work</button>
       </div>
-      <div class="muted" style="font-size:13px;max-width:96ch;">A specialist is a small bot that is good at one move. In a lesson, a share of this bot's games start where the specialist's games started and go to one of its Blue cars. That car drives itself, is pulled toward choosing as the specialist would, and is paid the specialist's rewards on top of its own. The copying fades as the bot learns the move, and the starts move further back from the move, stage by stage. Other games are not changed. <b>Before adding one:</b> this bot's own rewards must already pay for the move (the specialist's move reward, such as mawkzy_flick, among its rewards), and it should already dribble well; otherwise it can learn the move in lesson games and never use it in its own. ${usable.length ? "" : "There are no specialists yet: train a bot for one move (the Mawkzy flick specialist preset is one), then package and check it with nitro specialist package and nitro specialist check (the handbook's Lessons page walks through it). "}Changes wait until you press Apply.</div>
+      <div class="muted" style="font-size:13px;max-width:96ch;">In a lesson, a specialist (a small bot that is good at one move) teaches its move to this bot in a share of its games. ${none ? "You have no specialist yet, so there is nothing to add here: make one first." : `Changes wait until you press Apply. <b>Before adding one:</b> this bot's own rewards must already pay for the move, and it should already dribble well; otherwise it can learn the move in lesson games and never use it in its own.`}</div>
+      ${none ? "" : `<details class="muted" style="font-size:13px;max-width:96ch;"><summary class="more">What happens in a lesson game</summary>The game starts where the specialist's games started, and one of this bot's Blue cars drives itself, is pulled toward choosing as the specialist would, and is paid the specialist's rewards on top of its own. The copying fades as the bot learns the move, and the starts move further back from the move, stage by stage. Other games are not changed.</details>`}
       <div id="ls-general"></div>
       <div id="ls-list" class="rw-list"></div>
     </div>
@@ -42,8 +47,8 @@ function renderLessons(box) {
 function renderLessonList() {
   const list = $("#ls-list");
   if (!list || !S.ls || !S.ls.lessons) return;
-  keepFocus(() => put(list, S.ls.lessons.map(lessonHTML).join("") || '<div class="empty">No lessons: this bot learns from its own games only. Add one above.</div>'));
-  put($("#ls-general"), (S.ls.general || []).length ? `<div class="banner bad"><pre>${esc(S.ls.general.join("\n"))}</pre></div>` : "");
+  keepFocus(() => put(list, S.ls.lessons.map(lessonHTML).join("") || `<div class="empty">No lessons: this bot learns from its own games only.${(S.ls.packages || []).some(p => !p.problem) ? " Add one above." : ""}</div>`));
+  put($("#ls-general"), (S.ls.general || []).length ? problemListHTML(S.ls.general, S.ls.general_paths) : "");
   put($("#ls-aside"), lessonAsideHTML());
 }
 function lsInput(i, key, value) {
@@ -74,7 +79,7 @@ function lessonHTML(e, i) {
   const o = e.from != null && S.ls.original ? S.ls.original[e.from] : null;
   const fresh = !o, changed = fresh || JSON.stringify(canon(v)) !== JSON.stringify(canon(o));
   const title = p && p.title ? p.title : v.specialist, ok = p && !p.problem;
-  const problems = [...(e.problems || []), ...(!p ? [`There is no specialist package called '${v.specialist}' (nitro specialist list shows the packages there are).`] : p.problem ? [p.problem] : p.problems || [])];
+  const problems = [...(e.problems || []), ...(!p ? [`The specialist ${v.specialist} is not on this PC. Pick another one from the list, or remove this lesson.`] : p.problem ? [p.problem] : p.problems || [])];
   return `<section class="reward${on ? "" : " off"}${changed ? " changed" : ""}" data-lesson="${i}">
     <div class="head">
       <input class="sw" type="checkbox" id="ls-${i}-enabled" data-ls="${i}" data-k="enabled" ${on ? "checked" : ""} aria-label="${esc(title)} on or off">
@@ -89,7 +94,7 @@ function lessonHTML(e, i) {
     <div class="rw-grid">${LESSON_NUMBERS.map(k => lsInput(i, k, v[k])).join("")}${LESSON_SWITCHES.map(k => lsCheck(i, k, v[k])).join("")}</div>
     ${ok ? lessonFactsHTML(p) : ""}
     ${ok && (p.notes || []).length ? `<div class="notetext">${p.notes.map(esc).join("<br>")}</div>` : ""}
-    ${problems.length ? `<div class="rw-problems" role="alert">${problems.map(x => `<span>${esc(x)}</span>`).join("")}</div>` : ""}
+    ${problems.length ? `<div class="rw-problems" role="alert">${problems.map(x => `<span>${esc(x)}</span>`).join("")}${ok && !p.checked ? `<span>${actionsHTML([{ do: "check_specialist", label: "Check this specialist", name: p.name }])}</span>` : ""}</div>` : ""}
   </section>`;
 }
 function lessonAsideHTML() {
@@ -129,7 +134,7 @@ function stageLessons() {
     if (seq !== lsSeq || S.bot !== bot || !S.ls || !S.ls.lessons) return;
     const out = await call("stage_lessons", bot, S.ls.lessons.map(e => ({ from: e.from, view: e.view })));
     if (seq !== lsSeq || S.bot !== bot) return;
-    if (out.error) return toast(out.error, true);
+    if (out.error) return toast(out, true);
     Object.assign(S.ls, out);
     S.data.lesson_changes = out.changes || [];
     renderLessonList(); renderPending(); updateTabs(); updateHead();
@@ -151,3 +156,41 @@ on("change", el => {
 });
 TAB_VIEWS.lessons = renderLessons;
 TAB_REFRESH.lessons = () => refreshLessonProgress();
+
+// ---------- making a specialist, and adding one ----------
+ACTIONS["sp-add"] = async () => {
+  const out = await call("add_specialist");
+  if (out.cancelled) return;
+  if (out.error) return toast(out, true);
+  S.ls = null; if (S.view === "bot" && S.tab === "lessons") renderTab();
+  if ((out.rust || []).length) return toast(`Added ${out.added}. It brings rewards of its own (${out.rust.join(", ")}): press Build on the Resources page before it can teach.`, false, { label: "Open Resources", run: () => goToPart("resources", "#res-rust") });
+  return toast(`Added ${out.added}. It has to be checked once before it can teach.`, false, { label: "Check it", run: () => DO.check_specialist({ name: out.added }) });
+};
+ACTIONS["sp-make"] = async () => {
+  const bot = S.bot, f = await call("specialist_form", bot);
+  if (S.bot !== bot) return;
+  if (f.error) return toast(f, true);
+  const [pay, seconds] = f.known[f.moves[0][0]] || [1, 6];
+  S.spForm = f;
+  modal(`<h2 class="display">Make a specialist from ${esc(bot)}</h2>
+    <div>A specialist teaches one move to your other bots. This takes ${esc(bot)}'s newest save as it is; ${esc(bot)} itself does not change. Do this once it does its move reliably.</div>
+    <label class="f">The move it is good at<span class="h">The reward that pays when the move is done.</span><select id="sp-move" class="field">${f.moves.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("")}</select></label>
+    <label class="f">What people call the move<input id="sp-title" class="field" type="text" autocomplete="off" value="${esc(f.moves[0][1])}"></label>
+    <label class="f">Its short name<span class="h">Small letters, digits and _.</span><input id="sp-name" class="field" type="text" autocomplete="off" spellcheck="false" value="${esc(f.name)}"></label>
+    <div class="row"><label class="f">Done once the reward paid<input id="sp-pay" class="field" inputmode="decimal" value="${pay}"></label><label class="f">Longest lesson game, in seconds<input id="sp-seconds" class="field" inputmode="decimal" value="${seconds}"></label></div>
+    <div id="sp-error"></div>
+    <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" data-act="sp-go">Make it and check it</button></div>`);
+};
+on("change", el => {
+  if (el.id !== "sp-move") return SKIP;
+  const [pay, seconds] = S.spForm.known[el.value] || [1, 6];
+  $("#sp-pay").value = pay; $("#sp-seconds").value = seconds;
+  $("#sp-title").value = S.spForm.moves.find(([v]) => v === el.value)[1];
+});
+ACTIONS["sp-go"] = async () => {
+  const bot = S.bot, of = id => $("#sp-" + id).value.trim();
+  const out = await call("make_specialist", bot, { name: of("name"), move: of("move"), title: of("title"), min_pay: of("pay"), max_seconds: of("seconds") });
+  if (out.error) return put($("#sp-error"), errorLine(out.error));
+  closeModal(); toast("Making the specialist " + out.name + "…");
+  return watchJob("specialist", async () => { await DO.check_specialist({ name: out.name }); S.ls = null; if (S.view === "bot" && S.tab === "lessons") renderTab(); }, "Making the specialist", bot);
+};

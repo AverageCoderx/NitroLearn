@@ -127,7 +127,7 @@ class RunConfig:
         "are named at the start and in the report, replay_mix folders without converted replays at the "
         "first iteration, at every save and in the report. 'stop' refuses to start training (a new run too) "
         "when any of those is found, and says what is missing, so it can be copied over first. Only "
-        "training is refused: nitro reward-check and a copy of replays' save run either way.",
+        "training is refused: Try these rewards and a copy of replays' save run either way.",
     )
     checkpoint_minutes: float = setting(
         15.0,
@@ -139,7 +139,7 @@ class RunConfig:
         0,
         "Save the run every this many agent steps instead of every checkpoint_minutes (e.g. "
         "200_000_000: with keep_checkpoints = 5 the newest billion steps stay). 0 = by time. A stop "
-        "(Ctrl+C) still saves at once, whichever is set.",
+        "still saves at once, whichever is set.",
         minimum=0,
     )
     keep_checkpoints: int = setting(5, "How many of the newest saves to keep.", minimum=1)
@@ -166,7 +166,7 @@ class RunConfig:
     auto_restart: bool = setting(
         False,
         "Start training again by itself after it stops unexpectedly (a crash) or the computer restarts. "
-        "It carries on from the newest save. A stop you ask for (Stop, Ctrl+C) is never undone. To start "
+        "It carries on from the newest save. A stop you ask for (Stop and save) is never undone. To start "
         "again after a computer restart it adds a start-up entry for your user (Windows: the Startup "
         "folder; Linux: autostart), removed once no bot needs it.",
     )
@@ -191,7 +191,7 @@ class RunConfig:
     )
     skills_every: int = setting(
         0,
-        "Every this many saves, score the save just made on the practice skills, as nitro skills does "
+        "Every this many saves, score the save just made on the practice skills, as Skill check does "
         ": the same held-out situations every time, rows added to the run's skills.csv and its "
         "weakness map to weakness.json, one line in the console with the time it took. Training waits "
         "while it plays. 0 = off. A problem while scoring is reported and training carries on.",
@@ -199,7 +199,7 @@ class RunConfig:
     )
     skills_games: int = setting(
         128,
-        "With skills_every: situations per skill. Fewer is quicker but noisier (nitro skills plays 512).",
+        "With skills_every: situations per skill. Fewer is quicker but noisier (Skill check plays 512).",
         minimum=8,
         maximum=4096,
     )
@@ -230,6 +230,11 @@ def large_networks(shared: Sequence[int], policy: Sequence[int], value: Sequence
     return any(min(a, b) >= 1024 for chain in chains for a, b in itertools.pairwise(chain))
 
 
+# The policy's and the value network's layers in the starter files. ModelConfig's own values stay at the old
+# size: older settings files and the practice tasks leave theirs out.
+STARTER_LAYERS = (512, 512, 512)
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     shared: tuple[int, ...] = setting(
@@ -241,11 +246,18 @@ class ModelConfig:
         "through, a shared head (not measured yet).",
         minimum=1,
     )
-    policy: tuple[int, ...] = setting((256, 256, 256), "Layer sizes of the policy network.", minimum=1)
+    policy: tuple[int, ...] = setting(
+        (256, 256, 256),
+        "Layer sizes of the policy network. New bots from the starters use [512, 512, 512]; a settings file "
+        "that leaves this out keeps the old, smaller size, [256, 256, 256].",
+        minimum=1,
+    )
     value: tuple[int, ...] = setting(
         (256, 256, 256),
-        "Layer sizes of the value network. With value_heads or value_head_layers set, these are the layers "
-        "every value head shares (the critic trunk, on top of any model.shared).",
+        "Layer sizes of the value network. New bots from the starters use [512, 512, 512]; a settings file "
+        "that leaves this out keeps the old, smaller size, [256, 256, 256]. With value_heads or "
+        "value_head_layers set, these are the layers every value head shares (the critic trunk, on top of "
+        "any model.shared).",
         minimum=1,
     )
     value_head_layers: tuple[int, ...] = setting(
@@ -279,7 +291,7 @@ class ModelConfig:
     )
     input_map: int = setting(
         0,
-        "For bots brought over from another framework (nitro import-rlgym): the networks read this many "
+        "For bots brought over from another framework: the networks read this many "
         "numbers, made from the observation by a fixed map kept in the bot's save (picked, scaled and, as "
         "RLGym-PPO does, standardised and clipped), so the network sees exactly what it was trained on. 0 = "
         "off: the networks read the observation itself. Set by the import; fixed once the bot has saves.",
@@ -292,8 +304,9 @@ class ModelConfig:
         "resuming. Built the first time it is used, with nothing extra to install. Needs layer_norm = true "
         "and activation 'relu' or 'leaky_relu'. On the processor, or if it cannot be built, the usual way "
         "runs (with a warning). Measured: with large networks in FP16 (4x1024) 11% faster (8% for a large "
-        "1v1 network), so recommended there; with the starters' [256, 256, 256] no faster in FP32 and 7% "
-        "slower in FP16, so leave it off with small networks.",
+        "1v1 network), so recommended there; with [256, 256, 256] networks no faster in FP32 and 7% "
+        "slower in FP16, so leave it off with small networks (the starters' [512, 512, 512] is not measured "
+        "by itself).",
     )
 
     @property
@@ -489,7 +502,8 @@ class PPOConfig:
     policy_lr: float = setting(
         4.5e-4,
         "Learning rate of the policy network: how big a step it takes each time it learns. Measured: "
-        "4.5e-4 learned boost pickup faster than 1.5e-4 (88 against 59 boost) and recovery the same. "
+        "4.5e-4 learned boost pickup faster than 1.5e-4 (88 against 59 boost) and recovery the same, with "
+        "[256, 256, 256] networks; with the starters' [512, 512, 512] it is still to be checked. "
         "Lower it if warnings say updates are too big.",
         minimum=0.0,
         maximum=1.0,
@@ -744,7 +758,8 @@ class PPOConfig:
             found.append(
                 (
                     "weight_decay",
-                    "x the larger of policy_lr and value_lr must be below 0.001 (a learning step's shrink)",
+                    "must stay below 0.001 when multiplied by the larger of policy_lr and value_lr "
+                    "(a learning step's shrink)",
                 )
             )
         return found
@@ -903,7 +918,7 @@ class EnvConfig:
         "Speed: ask the graphics card for the next group's actions before reading the previous group's, so "
         "the time spent asking overlaps the card's work. The games and the learning are exactly the same; "
         "only speed can change, and only on a graphics card with 2 or more groups. Measured: no faster with "
-        "the starters' small networks; with large FP16 networks and self-play, 5% faster for a large 1v1 "
+        "small networks ([256, 256, 256]); with large FP16 ones and self-play, 5% faster for a large 1v1 "
         "network and 2% for a 2v2 attention bot. On by default.",
     )
     concurrent_passes: bool = setting(
@@ -1254,7 +1269,7 @@ class StartFromConfig:
         True,
         "Transfer learning on or off. On, the bot's first start takes the networks of the bot named in run "
         "(nothing is taken while run is empty); off, it starts from scratch and run is kept for later. Off "
-        "also wins over a bot named by nitro train --from. Read only at the first start: after its first "
+        "wins over whatever bot is named. Read only at the first start: after its first "
         "save a bot carries on from its own networks.",
     )
     run: str = setting(
@@ -1299,7 +1314,7 @@ class PretrainConfig:
         "Before a new bot trains, copy how the players in your own Rocket League replays play: the replays "
         "of its team size are converted (once; kept in the project's replays folder), the policy learns to "
         "choose as the players did, and the copy is saved as the bot's first save, without training (try "
-        "rewards on it with nitro reward-check); the next start trains from it, with a fresh value network. "
+        "rewards on it before training); the next start trains from it, with a fresh value network. "
         "Only a new bot reads it. Shown to learn the players' choices; whether it makes a better bot than "
         "training from scratch is not measured yet.",
     )
@@ -1308,7 +1323,8 @@ class PretrainConfig:
         "A folder of .replay files, or a list of folders (such as one per game size). Left out = the game's "
         "own replay folder (Documents\\My Games\\Rocket League\\TAGame\\DemosEpic for Epic, Demos for "
         "Steam). With batch_replays, several folders are taken in turn, each newest first, so every batch "
-        "mixes them. Relative paths are relative to the settings file.",
+        "mixes them; converted games that Download replays (Resources) brought count too, best first. "
+        "Relative paths are relative to the settings file.",
     )
     team_sizes: tuple[int, ...] = setting(
         (),
@@ -1328,7 +1344,7 @@ class PretrainConfig:
     )
     passes: int = setting(
         10,
-        "Passes over the replays while copying (as nitro pretrain --epochs). With batch_replays: passes over "
+        "Passes over the replays while copying in all. With batch_replays: passes over "
         "each round's replays (the newest batch and the ones kept with it); 1 or 2 is plenty there.",
         minimum=1,
         maximum=100,
@@ -1341,7 +1357,7 @@ class PretrainConfig:
         "for 1v1, 6 MB for 2v2, 13 MB for 3v3 with the standard observation, about 12 MB on average for a "
         "nitro_v2 one with room for 3 a side), each batch is learned from and then dropped, so memory and "
         "disk stay small however many replays limit asks for; at most about 4 batches are in memory at "
-        "once. Progress is saved after every batch: stopped (or the PC turned off), `nitro resume` carries "
+        "once. Progress is saved after every batch: stopped (or the PC turned off), the next start carries "
         "on where it was. 200 suits 32 GB for 2v2.",
         minimum=0,
         maximum=2000,
@@ -1386,7 +1402,7 @@ class PretrainConfig:
         "store. On for new bots; bots made before this setting existed keep it off unless their settings "
         "file turns it on. Turning it on or off for a copy in progress starts that copy over. Replays "
         "converted before without it are converted again for a copy that uses it (or convert them ahead "
-        "with nitro convert-replays --reconvert). In a check on 200 replays of high-level 1v1 and 2v2 games, "
+        "on the Resources page). In a check on 200 replays of high-level 1v1 and 2v2 games, "
         "where the simulated car is a moment later fell to under half as far from where the replay puts it "
         "(the median), with the copy's labels as good as before; whether a bot copied from fitted replays "
         "plays better is not measured yet.",
@@ -1400,9 +1416,9 @@ class PretrainConfig:
     )
     new_only: bool = setting(
         False,
-        "With batch_replays: leave out every replay converted on this PC before, by a copy or the converter "
-        "(the project's replays\\sizes.txt notes each one), so carrying on a copy learns from new replays "
-        "only.",
+        "With batch_replays: leave out every replay converted on this PC before, by a copy or the converter, "
+        "and every downloaded game a copy took (the project's replays\\sizes.txt notes each one), so "
+        "carrying on a copy learns from new replays only.",
     )
     value_warmup_steps: int = setting(
         0,
@@ -1502,7 +1518,7 @@ class ReplayMixConfig:
         "steps. They move the policy and any shared trunk, never the value network, with an optimizer of "
         "their own kept in the saves. It can be switched on or off at any time, also for a bot that has "
         "trained for billions of steps: nothing else is reset. Needs replays converted into the project's "
-        "replays\\store (nitro convert-replays, or the Converted replays card); without any of the bot's "
+        "replays\\store (the Converted replays card on the Resources page); without any of the bot's "
         "game size it says so at the first iteration and at every save, keeps it in the report and trains "
         "as usual. Whether it makes a better bot is not measured yet.",
     )
@@ -1568,8 +1584,8 @@ class SelectorConfig:
         "drives. Each is a bot's name (its folder in the runs folder; its newest save) or the path of a "
         "bot folder or one of its saves; 2 to 8 of them. Empty = off. Each model keeps its own observation "
         "and game size; they must all decide at this bot's tick skip. A new bot copies them into its saves, "
-        "so it never depends on those bots again. The networks in [model] are the selector's own. `nitro "
-        "export` makes one RLBot bot of the selector and its models. How well a multi-model bot plays is for "
+        "so it never depends on those bots again. The networks in [model] are the selector's own. Make "
+        "RLBot bot makes one bot of the selector and its models. How well a multi-model bot plays is for "
         "you to judge in your own games.",
     )
     min_hold_seconds: float = setting(
@@ -1787,7 +1803,7 @@ class WandbConfig:
         False,
         "Also send the run's numbers (every metrics.csv column, plus all settings and this PC's processor "
         "and graphics-card use) to Weights & Biases (wandb.ai): charts in the browser, from any device, and "
-        "runs side by side. Needs a free W&B account; log in once with `wandb login` (your key stays with "
+        "runs side by side. Needs a free W&B account; log in once with Log in to W&B (your key stays with "
         "W&B on this PC, never in the settings). Training is the same with or without it. While a run sends,"
         " W&B's helper program talks to it through a port on this PC that only this PC can reach.",
     )
@@ -1799,7 +1815,7 @@ class WandbConfig:
     mode: Literal["online", "offline"] = setting(
         "online",
         "'online' sends while training; 'offline' only writes W&B's files into the run folder, to upload "
-        "later with `wandb sync`.",
+        "later with its button.",
     )
 
     def problems(self) -> list[tuple[str, str]]:
@@ -1815,8 +1831,8 @@ class LessonConfig:
     specialist: str = setting(
         "",
         "The specialist package that teaches: its name (its folder in NitroLearn's specialists folder) or "
-        "the path of a package folder. A package is made with `nitro specialist package` (or the dashboard) "
-        "from a NitroLearn bot trained for one move, and must be checked first (`nitro specialist check`).",
+        "the path of a package folder. A package is made on the Lessons tab (Make a specialist) "
+        "from a NitroLearn bot trained for one move, and must be checked first (Check this specialist).",
     )
     enabled: bool = setting(
         True, "false keeps the block in the file but gives no lesson games (like a reward's enabled)."

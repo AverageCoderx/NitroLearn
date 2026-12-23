@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from nitro.config.loader import Rule
-from nitro.config.schema import NitroConfig
+from nitro.config.schema import STARTER_LAYERS, NitroConfig
 from nitro.dashboard import guide, layout
 from nitro.runs import FIXED_SETTINGS, game_size_free
 
@@ -141,8 +141,11 @@ def _item(
     why: str,
 ) -> dict[str, Any]:
     why = why or (_WHY_FIXED if path in locks else "")
+    item = field_item(path, f, tp, value)
+    if path in ("model.policy", "model.value"):
+        item["default"] = list(STARTER_LAYERS)  # "Back to default" must not halve a starter's networks
     return {
-        **field_item(path, f, tp, value),
+        **item,
         "written": path in lines,
         "fixed": bool(why),
         "why_fixed": why,
@@ -179,7 +182,7 @@ def field_item(path: str, f: dataclasses.Field[Any], tp: Any, value: Any) -> dic
     default = f.default if f.default is not dataclasses.MISSING else None
     return {
         "path": path,
-        "label": _LABELS.get(path) or label(path.rsplit(".", 1)[-1]),
+        "label": _named(path),
         "help": rule.help if rule else "",
         "plain": layout.PLAIN.get(path, ""),
         "more": guide.more(path),
@@ -257,6 +260,16 @@ def plain(value: Any) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
     return value
+
+
+def _named(path: str) -> str:
+    return _LABELS.get(path) or label(path.rsplit(".", 1)[-1])
+
+
+def title(path: str) -> str:
+    """The setting's name as the Settings tab shows it; "" for a path that is no setting there."""
+    place = layout.SETTINGS.get(path)
+    return (place.title or _named(path)) if place else ""
 
 
 def label(key: str) -> str:

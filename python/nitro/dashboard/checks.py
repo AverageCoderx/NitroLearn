@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from nitro import problems
 from nitro.dashboard import winapp
 
-COMMAND = "nitro doctor"  # what the page tells the user to type for the same checks
+COMMAND = "nitro doctor"  # the same checks in a terminal (the handbook's commands page)
 SECONDS = 300.0  # the first load of PyTorch from a cold disk can take minutes
 _STATES = {"OK": "ok", "WARN": "warning", "FAIL": "problem"}
 
@@ -35,8 +36,11 @@ def run(project: Path, seconds: float = SECONDS) -> dict[str, Any]:
         )
     except subprocess.TimeoutExpired:
         return {
-            "error": f"The checks did not finish in {seconds:.0f} seconds. Try `{COMMAND}` in a terminal."
+            "error": "The checks took too long and were stopped. This can happen on a first start. Restart "
+            "the PC if it happens again, then press Check again"
         }
+    except FileNotFoundError as err:  # NitroLearn's own Python is gone
+        return problems.Problem(problems.PART, str(err), [problems.REPAIR]).view()
     return read(done.stdout, done.stderr)
 
 
@@ -52,12 +56,19 @@ def read(printed: str, complaints: str = "") -> dict[str, Any]:
                 "state": _STATES[check["status"]],
                 "message": str(check["detail"]),
                 "fix": str(check.get("fix", "")),
+                "details": str(check.get("details", "")),
+                "actions": list(check.get("actions") or []),
             }
             for check in report["checks"]
         ]
     except (IndexError, ValueError, KeyError, TypeError):
-        said = "\n".join((complaints.strip() or printed.strip()).splitlines()[-12:])
-        return {"error": f"The checks stopped before they were done.\n{said}".strip()}
+        said = "\n".join((complaints.strip() or printed.strip()).splitlines()[-problems.DETAIL_LINES :])
+        found = problems.from_output(said, 1)
+        why = "" if found.text in (problems.FAULT, problems.CLOSED) else f" {found.text}"
+        text = f"The checks stopped before they were done. Your bots are safe.{why}"
+        problem = problems.Problem(text, said, found.actions or [problems.REPAIR])
+        problems.keep(problem)
+        return problem.view()
     return {
         "checks": checks,
         "problems": sum(check["state"] == "problem" for check in checks),

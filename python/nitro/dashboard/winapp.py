@@ -26,11 +26,12 @@ import ntpath
 import os
 import sys
 import threading
+import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from nitro import brand, folder_env
+from nitro import brand, folder_env, windowless
 
 APP_ID = "NitroLearn.Dashboard"  # also on the shortcuts (tools/app_shortcuts.ps1): keep them equal
 WINDOWS = sys.platform == "win32"
@@ -49,6 +50,8 @@ LEAVE_ALONE = 3  # `shortcuts --claim`'s exit code for a shortcut of that name t
 ROOT = Path(__file__).resolve().parents[3]  # NitroLearn's folder (python/nitro/dashboard/winapp.py)
 _LOCK_AT = 1 << 20  # the byte locked on Windows, past the record so others can still read it
 _SW_RESTORE = 9
+_ASK = 0x4 | 0x30 | 0x10000  # MB_YESNO, MB_ICONWARNING, MB_SETFOREGROUND
+_YES = 6
 
 
 def icon_file() -> Path:
@@ -215,6 +218,8 @@ def dress(window: Any, instance: Instance) -> None:
             native.Icon = Icon(str(icon_file()))
         with contextlib.suppress(Exception):
             instance.note(int(native.Handle.ToInt64()))
+        with contextlib.suppress(Exception):
+            _fit_screen(native)
 
     def forward() -> None:
         handle = holder(instance.folder.parent)["window"] if WINDOWS else 0
@@ -245,6 +250,41 @@ def dress(window: Any, instance: Instance) -> None:
         if event is not None:
             with contextlib.suppress(Exception):
                 event += hook
+
+
+def goes_for_webview2() -> bool:
+    """On a Windows PC without WebView2 the window stays empty, so a box says so first. True when the user
+    goes to get it (its page is opened); No, or a box that cannot be shown, opens NitroLearn all the same."""
+    from nitro import doctor
+
+    missing = doctor.missing_webview2()
+    if not missing:
+        return False
+    text = f"{missing}\n\nOpen that page now? No opens NitroLearn anyway, but its window may stay empty."
+    try:
+        if _dll("user32").MessageBoxW(None, text, brand.NAME, _ASK) != _YES:
+            return False
+        return webbrowser.open(doctor.WEBVIEW2_URL)
+    except Exception:
+        return False
+
+
+def _fit_screen(native: Any) -> None:
+    """A window larger than its screen without the taskbar (a laptop's) opens maximized, and may then be made
+    as small as that screen. All in real pixels, as WinForms counts them here."""
+    from System.Drawing import Size  # type: ignore[import-not-found, unused-ignore]
+    from System.Windows.Forms import (  # type: ignore[import-not-found, unused-ignore]
+        FormWindowState,
+        Screen,
+    )
+
+    area = Screen.FromHandle(native.Handle).WorkingArea
+    size, least = native.Size, native.MinimumSize
+    if size.Width <= area.Width and size.Height <= area.Height:
+        return
+    native.MinimumSize = Size(min(least.Width, area.Width), min(least.Height, area.Height))
+    native.Size = Size(min(size.Width, area.Width), min(size.Height, area.Height))
+    native.WindowState = FormWindowState.Maximized
 
 
 def start(webview: Any, debug: bool) -> None:
@@ -449,7 +489,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     shortcuts.add_argument("--desktop", action="store_true", help="the shortcut is the desktop one")
     args = parser.parse_args(argv)
     if args.command == "open":
-        return open_dashboard()
+        start = ["dashboard"]
+        return (
+            windowless.watched(open_dashboard, start)
+            if windowless.opens_dashboard(start)
+            else open_dashboard()
+        )
     if args.record:
         record_shortcuts(args.root, args.record, args.desktop)
         return 0
@@ -462,7 +507,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for text in left:
         print(f"Left {text} in place: it was changed to open something else.")
     for text in kept:
-        print(f"Could not remove {text}: delete it by hand.", file=sys.stderr)
+        print(
+            f"The shortcut {Path(text).stem} could not be removed. Right-click it on the desktop or in the "
+            "Start menu and choose Delete.",
+            file=sys.stderr,
+        )
     return 1 if kept else 0
 
 

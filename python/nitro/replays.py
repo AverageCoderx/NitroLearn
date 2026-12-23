@@ -87,14 +87,66 @@ def game_folders(base: Path) -> list[Path]:
 def newest_in_turn(folders: list[Path]) -> list[Path]:
     """The .replay files of `folders`, each folder's newest first, taken from the folders in turn, so a plan
     over several folders (one per game size) mixes them; a file name in two folders counts once."""
+    return _in_turn([newest_replays([folder]) for folder in folders])
+
+
+def _in_turn(lists: list[list[Path]]) -> list[Path]:
+    """One of each list after the other; a game (converted or not) only the first time."""
     out: list[Path] = []
     seen: set[str] = set()
-    for group in itertools.zip_longest(*(newest_replays([folder]) for folder in folders)):
+    for group in itertools.zip_longest(*lists):
         for replay in group:
-            if replay is not None and replay.stem not in seen:
-                seen.add(replay.stem)
+            if replay is not None and game_of(replay) not in seen:
+                seen.add(game_of(replay))
                 out.append(replay)
     return out
+
+
+def game_of(path: Path) -> str:
+    """A game's id: its file's name, the same for the .replay file and for its conversion."""
+    return path.name.removesuffix(STORED) if path.name.endswith(STORED) else path.stem
+
+
+# In a folder of the store that a download put games into: the published games, best first.
+DOWNLOADED = "downloaded.txt"
+
+
+def downloaded_in(folder: Path) -> list[Path]:
+    """The published converted games in `folder`, best first, once `nitro get-replays --converted` has put
+    any there: also those this PC had converted before, which the download did not fetch again."""
+    try:
+        games = (folder / DOWNLOADED).read_text(encoding="utf-8").split()
+        there = set(os.listdir(folder))
+    except OSError:
+        return []
+    return [folder / f"{game}{STORED}" for game in games if f"{game}{STORED}" in there]
+
+
+def left_out(folders: list[Path], taken: set[str]) -> int:
+    """The converted games a copy that takes the games `taken` leaves out: this PC's own ones in folders that
+    a download put games into too."""
+    return sum(
+        game_of(path) not in taken
+        for folder in folders
+        if (folder / DOWNLOADED).is_file()
+        for path in folder.glob(f"*{STORED}")
+    )
+
+
+def to_copy(folders: list[Path], in_turn: bool) -> list[Path]:
+    """The games a copy of `folders` takes, in its order: the .replay files newest first, with `in_turn` the
+    folders in turn. Where a download put converted games into one of the folders, those count too, best
+    first, in turn with everything else."""
+    ready = [downloaded_in(folder) for folder in folders]
+    if not any(ready):
+        return newest_in_turn(folders) if in_turn else newest_replays(folders)
+    newest = [newest_replays([folder]) for folder in folders]
+    return _in_turn([part for both in zip(newest, ready, strict=True) for part in both])
+
+
+def other_timing(folder: Path, fit_timing: bool) -> bool:
+    """Whether `folder` is of a store of the other timing (fitted or not) than a copy asks for."""
+    return folder.parent.name.startswith("replicar-") and _store_fitted(folder.parent) != fit_timing
 
 
 def newest_replays(folders: list[Path]) -> list[Path]:
@@ -419,7 +471,7 @@ def _our_output() -> dict[str, Any]:
 
 
 # What to do when a converter is neither ready-made nor buildable here.
-_GET_RUST = f"run the installer again (it fetches the ready-made converters), or {ADD_RUST}"
+_GET_RUST = f"repair NitroLearn (that brings the ready-made converter), or {ADD_RUST}"
 
 
 def replicar_tool() -> Path:
@@ -757,8 +809,8 @@ def convert_replays(
         import pyarrow  # noqa: F401
     except ImportError:
         raise ReplayError(
-            "reading converted replays needs pyarrow: run the installer again, or "
-            ".\\.venv\\Scripts\\python -m pip install pyarrow"
+            "reading converted replays needs pyarrow, which is missing here: repair NitroLearn, or install "
+            "it again into the same folder"
         ) from None
     report = Report(looked_in=sources)
     replays = newest_replays(sources)
@@ -766,7 +818,7 @@ def convert_replays(
     if not replays:
         return report
     if not (meshes / "soccar").is_dir():
-        raise ReplayError(f"the arena meshes were not found in {meshes} (paths.collision_meshes)")
+        raise ReplayError(f"the arena meshes were not found in {meshes}")
     out.mkdir(parents=True, exist_ok=True)
     sizes = Sizes(out)
     folder = out / f"{wanted}v{wanted}"
@@ -999,6 +1051,8 @@ def prepare(job: Job) -> Prepared:
     try:
         if job.kept.is_file() and job.kept.name.endswith(STORED):
             out.size = job.kept_size
+            if job.wanted and out.size not in job.wanted:  # a downloaded game of another size
+                return out
             arrays, players = read_stored(job.kept, job.fit_timing)
             part = _core.replay_samples(
                 *core_columns(arrays, players), "the replay", job.settings_json, job.softness
@@ -1142,10 +1196,14 @@ def _convert_one(
     return str(size), None, keep(data, replay.stem, size, store)
 
 
+CONVERTING = "replays are already being converted. Wait until that is done, or stop it on the Resources page"
+
+
 @contextlib.contextmanager
-def _one_pass(lock: Path) -> Iterator[None]:
+def _one_pass(lock: Path, busy: str = CONVERTING) -> Iterator[None]:
     """Holds `lock` for a convert-only pass: a second pass at the same time would convert the same replays
-    again and clear the first one's files. The system lets go of it if the process dies."""
+    again and clear the first one's files. The system lets go of it if the process dies. (A download holds
+    one of its own; `busy` is what is said when it is held.)"""
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a+b") as file:
         try:
@@ -1159,10 +1217,7 @@ def _one_pass(lock: Path) -> Iterator[None]:
 
                 fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined, unused-ignore]
         except OSError as err:
-            raise ReplayError(
-                "replays are already being converted into the store (another `nitro convert-replays` or the "
-                "dashboard's Converted replays card); let that pass finish or stop it first"
-            ) from err
+            raise ReplayError(busy) from err
         yield
 
 
@@ -1183,7 +1238,7 @@ def convert_to_store(
     it is unless `reconvert`, which converts it again with the fit. Refused while another pass converts
     into the same store."""
     if not (meshes / "soccar").is_dir():
-        raise ReplayError(f"the arena meshes were not found in {meshes} (paths.collision_meshes)")
+        raise ReplayError(f"the arena meshes were not found in {meshes}")
     store = store or store_folder(fit_timing)
     with _one_pass(store / "pass.lock"):
         return _convert_to_store(sources, meshes, limit, workers, store, say, live, reconvert)

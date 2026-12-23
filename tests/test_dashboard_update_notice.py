@@ -1,6 +1,6 @@
 """The dashboard's notice of a new version: asked when the page opens, GitHub at most once a day (its answer
 kept in runs/.dashboard), silent when GitHub cannot be reached, Not now remembered for one version, App
-settings' switch turning it off; and the Garage's line and App settings' dot that show it."""
+settings' switch turning it off; and the Bots page's line and App settings' dot that show it."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def release(version: str, **more: str) -> update.Release:
         "version": version,
         "tag": f"v{version}",
         "date": "20 November 2026",
-        "notes": "Faster start\n- The Garage opens at once",
+        "notes": "Faster start\n- The bots open at once",
         "page": f"https://github.com/AverageCoderx/NitroLearn/releases/tag/v{version}",
     }
     return update.Release(**{**fields, **more})
@@ -71,7 +71,7 @@ def test_github_is_asked_once_an_interval_and_the_answer_is_kept(
     assert github.asked == 1 and first["state"] == "newer" and first["not_now"] is False
     assert first["installed"] == INSTALLED and first["release"]["version"] == "1.0.2"
     assert first["git"] == update.is_git(ROOT)
-    assert kept(runs)["release"]["notes"] == "Faster start\n- The Garage opens at once"
+    assert kept(runs)["release"]["notes"] == "Faster start\n- The bots open at once"
 
     for _ in range(3):  # opened again, and the hourly asks of a window left open
         assert api.update_notice() == first
@@ -227,11 +227,11 @@ def test_the_garage_shows_a_new_version_and_not_now_hides_it(tmp_path: Path) -> 
             assert tab.evaluate(DOT)
             assert "1.0.2 is out" in tab.get_attribute(".nav [data-go=prefs]", "title")
             news, hero = tab.locator("#news").bounding_box(), tab.locator("#g-list").bounding_box()
-            assert news is not None and hero is not None and news["y"] < hero["y"], "on top of the Garage"
+            assert news is not None and hero is not None and news["y"] < hero["y"], "on top of the Bots page"
 
             tab.click("#news-notes")
             assert "What's new in NitroLearn 1.0.2" in tab.text_content(".modal")
-            assert tab.text_content("#news-text") == "Faster start\n- The Garage opens at once"
+            assert tab.text_content("#news-text") == "Faster start\n- The bots open at once"
             opened_urls: list[str] = []
             api.open_url = lambda url: opened_urls.append(url) or {"opened": True}  # type: ignore[method-assign]
             tab.click("#news-page")

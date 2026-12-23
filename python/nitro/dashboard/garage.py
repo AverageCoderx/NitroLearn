@@ -1,4 +1,4 @@
-"""What the Garage page and the new-bot wizard ask beside `home`: each bot's newest save, reward so far and
+"""What the Bots page and the new-bot wizard ask beside `home`: each bot's newest save, reward so far and
 copy progress in one cheap call; a livery picked and checked before its bot exists; and the parameters of the
 networks a new bot would get. Counting parameters builds the networks, which needs PyTorch: that runs as its
 own short process (this file, as a program), so the dashboard's own process never loads it."""
@@ -17,6 +17,7 @@ from nitro.config.loader import ConfigError, parse_toml
 from nitro.config.schema import NitroConfig
 from nitro.dashboard import bots, describe, edits, layout, livery, machine, winapp
 from nitro.dashboard.jobs import Jobs
+from nitro.dashboard.safe import problem
 from nitro.runs import (
     ATTENTION_SETTINGS,
     TRANSFORMER_SETTINGS,
@@ -122,7 +123,7 @@ def preset_cards(found: list[Path]) -> list[dict[str, Any]]:
 
 
 class GarageApi:
-    """The Garage page's and the new-bot wizard's calls; `nitro.dashboard.api.Api` inherits them."""
+    """The Bots page's and the new-bot wizard's calls; `nitro.dashboard.api.Api` inherits them."""
 
     _runs: Path
     _project: Path
@@ -140,22 +141,14 @@ class GarageApi:
         try:
             rows = {folder.root.name: _row(folder) for folder in bots.bot_folders(self._runs)}
         except OSError as err:
-            return {"error": str(err)}
+            return problem(err, "home").view()
         convert = self._jobs.get(*_CONVERT)
         return {"bots": rows, "converting": convert is not None and not convert.done}
 
     def livery_pick(self, name: str) -> dict[str, Any]:
-        """The number and colours a bot called `name` gets when none are chosen, and the colour pairs to
-        choose from."""
-        return {"livery": livery.pick(str(name)), "palette": [list(pair) for pair in livery.PALETTE]}
-
-    def livery_check(self, number: Any, main: Any, contrast: Any) -> dict[str, Any]:
-        """A livery as `set_livery` would keep it (its readable text colour included), or why it cannot be
-        taken; nothing is written."""
-        try:
-            return {"livery": livery.checked(number, main, contrast)}
-        except livery.LiveryError as err:
-            return {"error": str(err)}
+        """The emblem a new bot called `name` gets when none is chosen, and the colour pairs to choose
+        from."""
+        return {"livery": livery.pick(str(name), self._runs), "palette": [list(p) for p in livery.PALETTE]}
 
     def fixed_after_first_save(self, preset: str, values: dict[str, Any]) -> dict[str, Any]:
         """The settings of a new bot from `preset` with the form's `values` that can no longer change once
@@ -168,7 +161,7 @@ class GarageApi:
             made = edits.written(text, changes)
             config = parse_toml(made, NitroConfig, file=file, base_dir=file.resolve().parent)
         except (ConfigError, OSError, ValueError, KeyError) as err:
-            return {"error": str(err)}
+            return problem(err, "networks").view()
         used = encoder_settings(fixed_settings(config), config)
         unused = {*ATTENTION_SETTINGS, *TRANSFORMER_SETTINGS} - set(used)
         fixed = [
@@ -186,8 +179,9 @@ class GarageApi:
 
     def brain_sizes(self, preset: str, variants: dict[str, dict[str, Any]]) -> dict[str, Any]:
         """The parameters of the networks a new bot from `preset` would get with each of `variants` (a name
-        -> the form's values): {"total", "policy", "value", ...} each, or {"error": why} for values the
-        form would refuse or networks that cannot be built. Each settings text is counted once."""
+        -> the form's values): {"total", "policy", "value", ...} each, with a "caution" when they are huge, or
+        {"error": why} for values the form would refuse or networks that cannot be built. Each settings text
+        is counted once."""
         texts: dict[str, str] = {}
         sizes: dict[str, dict[str, Any]] = {}
         file = Path()
@@ -199,18 +193,20 @@ class GarageApi:
                 else:
                     texts[key] = edits.written(text, changes)
         except (ConfigError, OSError, ValueError, KeyError) as err:
-            return {"error": str(err)}
+            return problem(err, "networks").view()
         asked = {_digest(text): text for text in texts.values() if _digest(text) not in _COUNTS}
         if asked:
             try:
                 counted = count_parameters(file, asked, self._project)
             except CountError as err:
-                return {"error": str(err)}
+                return problem(err, "networks").view()
             if len(_COUNTS) > _KEPT_COUNTS:
                 _COUNTS.clear()
             _COUNTS.update(counted)
         for key, text in texts.items():
-            sizes[key] = _COUNTS.get(_digest(text), {"error": "these networks cannot be built"})
+            size = _COUNTS.get(_digest(text), {"error": "these networks cannot be built"})
+            big = size.get("total", 0) >= edits.BIG_NETWORKS
+            sizes[key] = {**size, "caution": edits.big_networks(size["total"])} if big else size
         return {"sizes": sizes}
 
 
@@ -351,7 +347,7 @@ def _count_here() -> None:
             config = parse_toml(text, NitroConfig, file=file, base_dir=file.resolve().parent)
             out[key] = parameter_counts(config)
         except Exception as err:  # one refused variant must not lose the others' counts
-            out[key] = {"error": str(err) or type(err).__name__}
+            out[key] = problem(err, "networks").view()
     print(json.dumps(out))
 
 

@@ -70,7 +70,7 @@
 .NOTES
   Run with -Parts and -NoLaunch but not by the setup wizard (as an update runs it), everything it prints is
   also added to the end of install-log.txt in this folder, so it can be read after the window closes. The
-  setup wizard writes that log itself.
+  setup wizard writes that log itself; run by hand, tools\install_steps.py does, and Fail below.
 #>
 param(
     [ValidateSet('auto', 'cpu', 'cu126', 'cu130', 'cu132')][string]$Torch = '',
@@ -94,7 +94,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'  # Windows PowerShell's progress bar makes downloads many times slower
 
-# Logged runs (.NOTES): this script runs again with its output piped, and each line is shown and added to
+# Logged runs (.NOTES): this script runs again with its output piped, its steps are shown and each line is added to
 # install-log.txt as UTF-8 (Tee-Object of Windows PowerShell 5.1 writes UTF-16). Piped, its programs write
 # UTF-8 without buffering, as for the setup wizard.
 $Logged = $NoLaunch -and -not $Progress -and $PSBoundParameters.ContainsKey('Parts')
@@ -122,9 +122,10 @@ if ($Logged -and -not $env:NITRO_INSTALL_LOGGED) {
     & $shell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @again 2>&1 | ForEach-Object {
         $line = [string]$_
         if ($line -match '^(#< CLIXML|<Objs Version=)') { return }  # Windows PowerShell's own progress records
+        # The window shows the steps and what to read; every line is in the log.
         if ($line.StartsWith('==> ')) { Write-Host $line -ForegroundColor Cyan }
         elseif ($line.StartsWith('SETUP STOPPED')) { Write-Host $line -ForegroundColor Red }
-        else { Write-Host $line }
+        elseif ($line -match '^(SETUP NOTE: |NitroLearn is installed)|: still going, |Trying again in ') { Write-Host $line }
         try { [IO.File]::AppendAllText($log, $line + $nl, $utf8) } catch { }
     }
     $code = $LASTEXITCODE
@@ -151,9 +152,18 @@ $Releases = if ($env:NITRO_RELEASES) { $env:NITRO_RELEASES } else { 'https://git
 
 function Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
 function StepState([string]$Key, [string]$State) { if ($Progress) { Write-Host "@@nitro $Key $State" } }
-function Fail([string]$Text) { Write-Host "`nSETUP STOPPED: $Text" -ForegroundColor Red; exit 1 }
+function Write-Detail([string]$Text) {
+    # What went wrong in technical words: only in install-log.txt (piped, the output is that log).
+    if ($Progress -or $env:NITRO_INSTALL_LOGGED) { Write-Host "    Details: $Text"; return }
+    try { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'install-log.txt'), "$Text`r`n", (New-Object System.Text.UTF8Encoding $false)) } catch { }
+}
+function Fail([string]$Text, [string]$Detail = '') {
+    if ($Detail) { Write-Detail "$(Get-Date -Format 'yyyy-MM-dd HH:mm') $Detail" }
+    Write-Host "`nSETUP STOPPED: $Text" -ForegroundColor Red
+    exit 1
+}
 # Said whenever a download fails or stalls (tools\install_steps.py says the same).
-$DownloadHint = 'Check the internet connection. Antivirus web shields (HTTPS scanning) and company proxies often hold back or block downloads like these: allow this folder in your antivirus (or pause its web shield for the install), then run the installer again. What was already downloaded is kept.'
+$DownloadHint = 'Check the internet connection. An antivirus or a work or school network can also block downloads like these: allow NitroLearn''s folder in your antivirus, then run the installer again. What was already downloaded is kept.'
 
 function Get-FreeGB {
     # Free space on this folder's drive in GB, or -1 when Windows cannot say (a network folder).
@@ -169,7 +179,17 @@ function Get-FailureHint {
 }
 
 # Said when uv fails for a reason other than the network or the disk (tools\install_steps.py says the same).
-$HelpHint = 'Run the installer again; what was already downloaded is kept. If it stops the same way, ask in NitroLearn''s Discord (https://discord.gg/MNGn6vKPMC) with install-log.txt from NitroLearn''s folder (the setup wizard''s log) or the text of this window.'
+$HelpHint = 'Run the installer again; what was already downloaded is kept. If it stops the same way, ask in NitroLearn''s Discord (https://discord.gg/MNGn6vKPMC) and send install-log.txt from NitroLearn''s folder.'
+$LockedHint = 'A file in NitroLearn''s folder is in use. Close NitroLearn (stop any bot that is training first: training goes on in the background) and anything else using its folder, then run the installer again. An antivirus can also hold new files while it checks them: allow NitroLearn''s folder in your antivirus. Your bots are safe.'
+
+# Any error nothing below expects (a folder that cannot be made, a file in use): said in plain words.
+trap {
+    $said = "$_ ($($_.InvocationInfo.PositionMessage))"
+    $free = Get-FreeGB
+    if ($free -ge 0 -and $free -lt 1) { Fail (Get-FailureHint) $said }
+    if ($_.Exception -is [UnauthorizedAccessException] -or $_.Exception -is [IO.IOException]) { Fail $LockedHint $said }
+    Fail "Something unexpected stopped setup. Your bots are safe. $HelpHint" $said
+}
 
 function ConvertTo-Plain([string]$Line) {
     # uv draws its error trees with letters the classic console shows as '?': plain ones instead.
@@ -213,7 +233,7 @@ function Invoke-Uv([int]$Minutes, [string]$What, [string[]]$Arguments) {
     $said = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($Minutes * 60 * 1000)) {
         try { $process.Kill() } catch {}
-        Fail "$What was stopped after $Minutes minutes without finishing. $(Get-FailureHint)"
+        Fail "$What took too long, so it was stopped. $(Get-FailureHint)" "$What was stopped after $Minutes minutes without finishing"
     }
     $lines = @(($said.Result -split "`r?`n") | ForEach-Object { ConvertTo-Plain $_ })
     foreach ($line in $lines) { if ($line) { Write-Host $line } }
@@ -222,7 +242,8 @@ function Invoke-Uv([int]$Minutes, [string]$What, [string[]]$Arguments) {
         if (-not $reason) { $reason = "uv ended with code $($process.ExitCode)" }
         $network = 'Failed to fetch|Failed to download|error sending request|timed out|timeout|connection|dns error|tunnel|certificate|server error|end of file|os error 100'
         $hint = if ($reason -match $network) { Get-FailureHint } else { $HelpHint }
-        Fail "$What failed: $reason. $hint"
+        $why = if ($reason -match $network) { 'the download failed' } else { 'something unexpected went wrong' }
+        Fail "$What did not work: $why. $hint" "$What failed: $reason"
     }
 }
 
@@ -327,19 +348,19 @@ if (Test-Path -LiteralPath $Uv) {
     $haveUv = $said -like "uv $UvVersion*"
 }
 if (-not $haveUv) {
-    Step "Getting uv $UvVersion (28 MB)"
+    Step 'Getting the download helper uv (28 MB)'
     New-Item -ItemType Directory -Force $env:TEMP -ErrorAction Stop | Out-Null
     $wheel = Join-Path $env:TEMP $UvWheel
     $got = Get-Pinned $UvWheel $UvSha256 $wheel $UvUrl
-    if ($got -eq 'mismatch') { Fail 'The uv download did not match its SHA-256 hash: nothing from it was used. Try again later.' }
-    if ($got -ne 'ok') { Fail "uv could not be downloaded from PyPI. $(Get-FailureHint)" }
+    if ($got -eq 'mismatch') { Fail 'A download arrived damaged, so it was not used. Run the installer again in a few minutes.' 'The uv download did not match its SHA-256 hash: nothing from it was used.' }
+    if ($got -ne 'ok') { Fail "A part of NitroLearn could not be downloaded. $(Get-FailureHint)" "$UvWheel could not be downloaded from NitroLearn's release or PyPI" }
     New-Item -ItemType Directory -Force (Split-Path $Uv -Parent) -ErrorAction Stop | Out-Null
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($wheel)
     try {
         $entry = $zip.Entries | Where-Object { $_.FullName -eq "uv-$UvVersion.data/scripts/uv.exe" }
-        if (-not $entry) { Fail 'The uv package does not hold uv.exe.' }
+        if (-not $entry) { Fail 'A download arrived damaged, so it was not used. Run the installer again in a few minutes.' 'The uv package does not hold uv.exe.' }
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $Uv, $true)
     } finally {
         $zip.Dispose()
@@ -348,7 +369,7 @@ if (-not $haveUv) {
 }
 
 StepState 'python' 'start'
-Step "Python $PythonVersion (kept in .tools\python)"
+Step "Python $PythonVersion, kept in NitroLearn's folder"
 # Python from NitroLearn's release's copy when uv has to download it: uv reads it from a folder laid out as
 # python-build-standalone's releases, and checks it against the hash built into uv. Without a copy, uv
 # downloads it from python-build-standalone itself.
@@ -360,7 +381,7 @@ if (@(Get-ChildItem -LiteralPath $env:UV_PYTHON_INSTALL_DIR -Filter "cpython-$Py
         $env:UV_PYTHON_INSTALL_MIRROR = ([Uri]$mirror).AbsoluteUri
     }
 }
-Invoke-Uv 15 "Installing Python $PythonVersion" @('python', 'install', $PythonVersion)
+Invoke-Uv 15 'Installing Python' @('python', 'install', $PythonVersion)
 Remove-Item Env:\UV_PYTHON_INSTALL_MIRROR -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $mirror -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -379,13 +400,13 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.venv')) {
         $works = ($LASTEXITCODE -eq 0) -and "$base".Trim().StartsWith($env:UV_PYTHON_INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase)
     }
     if (-not $works) {
-        Step "The private environment .venv does not work here, uses a Python outside this folder, or not Python ${PythonVersion}: making it again"
+        Step "Making NitroLearn's own Python folder (.venv) again"
         Remove-Item -LiteralPath (Join-Path $PSScriptRoot '.venv') -Recurse -Force -ErrorAction Stop
     }
 }
 if (-not (Test-Path -LiteralPath $venvPython)) {
-    Step 'Making the private environment .venv'
-    Invoke-Uv 10 'Making .venv' @('venv', '--seed', '--python', $PythonVersion, '.venv')
+    Step "Making NitroLearn's own Python folder (.venv)"
+    Invoke-Uv 10 'Setting up Python' @('venv', '--seed', '--python', $PythonVersion, '.venv')
 }
 StepState 'python' 'done'
 

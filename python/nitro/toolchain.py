@@ -10,7 +10,9 @@ tool uses it before NitroLearn is installed.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -41,6 +43,29 @@ def find_cargo(project: Path | None = None, env: Mapping[str, str] | None = None
             return local
     found = shutil.which("cargo", path=env.get("PATH"))
     return Path(found) if found else None
+
+
+def rust_to_download(project: Path | None = None, env: Mapping[str, str] | None = None) -> str:
+    """The version of Rust the next build downloads by itself first, or "" when it is here or nobody can say:
+    rustup is there, but not the Rust rust-toolchain.toml asks for."""
+    project = project or PROJECT
+    cargo = find_cargo(project, env)
+    rustup = cargo.with_name(f"rustup{_EXE}") if cargo else None
+    if rustup is None or not rustup.is_file():
+        return ""
+    try:
+        wanted = re.search(
+            r'^channel\s*=\s*"([^"]+)"', (project / "rust-toolchain.toml").read_text(encoding="utf-8"), re.M
+        )
+        here = subprocess.run(
+            [str(rustup), "toolchain", "list"],
+            capture_output=True, text=True, timeout=30, check=False, env=cargo_env(project, env),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if wanted is None or here.returncode != 0:
+        return ""
+    return "" if any(line.startswith(wanted[1]) for line in here.stdout.splitlines()) else wanted[1]
 
 
 def cargo_env(project: Path | None = None, env: Mapping[str, str] | None = None) -> dict[str, str]:

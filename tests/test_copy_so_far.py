@@ -74,7 +74,7 @@ def test_a_copy_made_again_drops_the_save_of_the_old_copy(
     seen: list[bool] = []
 
     def heard(line: str) -> None:
-        if "large replay mode: up to" in line:  # the copy made again from its start
+        if "Learning from replays: up to" in line:  # the copy made again from its start
             seen.append(bool(folder.complete_checkpoints()))
 
     other = large(tmp_path, demos, batch_replays=1, keep_batches=1, save_every=0)

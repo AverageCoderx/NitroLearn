@@ -45,14 +45,16 @@ import tarfile
 import threading
 import time
 import tomllib
+import traceback
 import urllib.error
 import urllib.request
 import zipfile
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import IO, Any
 
 ROOT = Path(__file__).resolve().parents[1]
 TORCH_VERSION = "2.14.1"
@@ -87,7 +89,7 @@ def folder_env(root: Path, windows: bool = WINDOWS) -> dict[str, str]:
     equal."""
     module = nitro_module("folder_env")
     if module is None:
-        raise Stop("python/nitro/folder_env.py is missing: this folder is not a complete NitroLearn")
+        raise Stop(INCOMPLETE, "python/nitro/folder_env.py is missing")
     return dict(module.variables(root, windows))
 
 
@@ -110,14 +112,37 @@ def note(text: str) -> None:
 
 
 class Stop(Exception):
-    """Setup cannot go on; the message says what to do."""
+    """Setup cannot go on; the message says what to do in plain words. `detail` (a file's name, a program's
+    own words) is only printed above it, so it is in the log."""
+
+    def __init__(self, text: str, detail: str = "") -> None:
+        super().__init__(text)
+        self.detail = detail
+
+
+def detail(text: str) -> None:
+    """What went wrong in technical words, for the log only (piped, the output is the log)."""
+    line = f"    Details: {text}"
+    if isinstance(sys.stdout, Logged):
+        sys.stdout.keep(line + "\n")
+    else:
+        print(line, flush=True)
+
+
+# Said when a file NitroLearn itself brings is not there.
+INCOMPLETE = (
+    "Some of NitroLearn's own files are missing. Download the newest NitroLearn-Setup and install it into "
+    "the same folder: your bots stay."
+)
+# Said when a download does not match the hash it should have.
+DAMAGED = "A download arrived damaged, so it was not used. Run the installer again in a few minutes."
 
 
 # Said whenever a download fails or stalls.
 DOWNLOAD_HINT = (
-    "Check the internet connection. Antivirus web shields (HTTPS scanning) and company proxies often hold "
-    "back or block downloads like these: allow this folder in your antivirus (or pause its web shield for "
-    "the install), then run the installer again. What was already downloaded is kept."
+    "Check the internet connection. An antivirus or a work or school network can also block downloads like "
+    "these: allow NitroLearn's folder in your antivirus, then run the installer again. What was already "
+    "downloaded is kept."
 )
 LOW_DISK_GB = 1.0  # less free than this after a failed step: the disk filled up, not the network
 
@@ -159,6 +184,7 @@ RUSTUP_PATH_NOTE = (
 TIMED_OUT = 124  # run()'s code for a program stopped at its time limit
 KEPT_LINES = 80  # the last lines of a program's output kept to say why it failed
 HEARTBEAT_SECONDS = 60  # a long download with no output says it is still going this often
+WIZARD_HEARTBEAT_SECONDS = 15  # the same in the setup wizard, where one line on the page changes
 UV_HTTP_TIMEOUT = "300"  # seconds uv waits for data before a download counts as stalled (uv's own: 30)
 NETWORK_TRIES = 4  # a uv step that fails on the network is tried this often in all
 NETWORK_WAITS = (15, 45, 90)  # seconds before each new try
@@ -177,15 +203,14 @@ PLAIN = (
 )
 # Said when a file in the folder could not be written (in use, or held by an antivirus scan).
 LOCKED_HINT = (
-    "Close NitroLearn (the dashboard, and any bot that is training: training goes on in the background) "
-    "and anything else using its folder, then run the installer again. Antivirus programs can also hold new "
-    "files while they scan them: allow NitroLearn's folder in your antivirus."
+    "Close NitroLearn (stop any bot that is training first: training goes on in the background) and "
+    "anything else using its folder, then run the installer again. An antivirus can also hold new files "
+    "while it checks them: allow NitroLearn's folder in your antivirus. Your bots are safe."
 )
 # Said when the reason is none of the usual ones.
 HELP_HINT = (
     "Run the installer again; what was already downloaded is kept. If it stops the same way, ask in "
-    "NitroLearn's Discord (https://discord.gg/MNGn6vKPMC) with install-log.txt from NitroLearn's folder (the "
-    "setup wizard's log) or the text of this window."
+    "NitroLearn's Discord (https://discord.gg/MNGn6vKPMC) and send install-log.txt from NitroLearn's folder."
 )
 
 
@@ -218,11 +243,12 @@ def run_output(
     minutes: float | None = None,
     env: Mapping[str, str] | None = None,
     heartbeat: str = "",
+    writes_gb: float | None = None,
 ) -> Ran:
     """Runs a program with nothing to read on its input. Its output is shown as it comes (plain, so it reads
     well in any console and in the setup wizard's log) and the last lines are kept to say why it failed. With
-    `minutes`, it is stopped once it has run that long; with `heartbeat` (what it does), a minute without
-    output says it is still going and how much it has written to the disk."""
+    `minutes`, it is stopped once it has run that long; with `heartbeat` (what it does), a while without
+    output says it is still going and how much it has written to the disk, of `writes_gb` when given."""
     try:
         process = subprocess.Popen(
             [str(part) for part in command],
@@ -252,8 +278,9 @@ def run_output(
     deadline = None if minutes is None else start + minutes * 60
     free_before = free_gb(ROOT) if heartbeat else None
     timed_out = False
+    every = WIZARD_HEARTBEAT_SECONDS if PROGRESS[0] else HEARTBEAT_SECONDS
     while True:
-        wait: float | None = HEARTBEAT_SECONDS if heartbeat else None
+        wait: float | None = every if heartbeat else None
         if deadline is not None:
             left = max(0.0, deadline - time.monotonic())
             wait = left if wait is None else min(wait, left)
@@ -266,16 +293,29 @@ def run_output(
                 process.wait()
                 code, timed_out = TIMED_OUT, True
                 break
-            if heartbeat and time.monotonic() - heard[0] >= HEARTBEAT_SECONDS:
-                note(still_going(heartbeat, time.monotonic() - start, free_before, free_gb(ROOT)))
+            if heartbeat and time.monotonic() - heard[0] >= every:
+                seconds = time.monotonic() - start
+                note(still_going(heartbeat, seconds, free_before, free_gb(ROOT), writes_gb))
     reader.join(timeout=10)
     return Ran(code, tuple(kept), timed_out)
 
 
-def still_going(what: str, seconds: float, free_before: float | None, free_now: float | None) -> str:
-    text = f"{what}: still going, {int(seconds // 60)} minutes so far"
+def still_going(
+    what: str,
+    seconds: float,
+    free_before: float | None,
+    free_now: float | None,
+    writes_gb: float | None = None,
+) -> str:
+    minutes = int(seconds // 60)
+    so_far = "less than a minute" if minutes < 1 else "1 minute" if minutes == 1 else f"{minutes} minutes"
+    text = f"{what}: still going, {so_far} so far"
     if free_before is not None and free_now is not None and free_before - free_now >= 0.05:
-        text += f", about {free_before - free_now:.1f} GB written to the disk"
+        written = free_before - free_now  # other programs write too: never more than the whole
+        if writes_gb is None:
+            text += f", about {written:.1f} GB written to the disk"
+        else:
+            text += f", about {min(written, writes_gb):.1f} of about {writes_gb:g} GB written to the disk"
     return text + "."
 
 
@@ -292,7 +332,7 @@ def uv_env() -> dict[str, str]:
 @dataclass(frozen=True)
 class Failure:
     """Why a program failed: its kind (missing, network, stalled, blocked, certificate, disk, locked or
-    other), the reason in plain words, and the whole message for the user."""
+    other), the reason as a helper reads it (it goes to the log), and the whole message for the user."""
 
     kind: str
     reason: str
@@ -396,12 +436,30 @@ def explain(ran: Ran, what: str, folder: Path | None = None) -> Failure:
     return Failure("other", f"it ended with code {ran.code} and gave no reason", "")
 
 
+# Why a step failed, in the message for the user; the exact reason is in the log.
+WHY = {
+    "missing": "a part it needs is not on the download site",
+    "network": "the internet connection failed or was cut off",
+    "stalled": "it took too long, so it was stopped",
+    "blocked": "the download site refused the download",
+    "certificate": "something between this PC and the download site blocked the secure connection",
+    "disk": "the disk is full",
+    "locked": "a file in NitroLearn's folder is in use",
+    "other": "something unexpected went wrong",
+}
+
+
+def plain_step(what: str) -> str:
+    """A step's name without version numbers ("Installing PyTorch 2.14.1+cu126": "Installing PyTorch")."""
+    return re.sub(r"\s+v?\d+(?:\.\d+)+\S*", "", what)
+
+
 def failure(ran: Ran, what: str, minutes: float | None) -> Failure:
     """explain()'s Failure with its whole message: what failed, why, and what to do about it."""
     found = explain(ran, what)
     if ran.timed_out:
-        stopped = f"{what} was stopped after {minutes} minutes without finishing. {failure_hint()}"
-        return Failure(found.kind, found.reason, stopped)
+        text = f"{plain_step(what)} did not work: {WHY['stalled']}. {failure_hint()}"
+        return Failure(found.kind, f"stopped after {minutes} minutes without finishing", text)
     advice = found.text
     if not advice:
         if found.kind in RETRIED:
@@ -409,22 +467,26 @@ def failure(ran: Ran, what: str, minutes: float | None) -> Failure:
         else:
             free = free_gb(ROOT)
             advice = disk_full(ROOT) if free is not None and free < LOW_DISK_GB else HELP_HINT
-    return Failure(found.kind, found.reason, f"{what} failed: {found.reason.rstrip('.')}. {advice}")
+    return Failure(found.kind, found.reason, f"{plain_step(what)} did not work: {WHY[found.kind]}. {advice}")
 
 
 def attempt(
-    command: Sequence[str | Path], what: str = "", minutes: float | None = None, heartbeat: str = ""
+    command: Sequence[str | Path],
+    what: str = "",
+    minutes: float | None = None,
+    heartbeat: str = "",
+    writes_gb: float | None = None,
 ) -> Failure | None:
     """Runs a program (run_output); None when it worked, else why not. A uv step that fails on the network is
     tried again a few times, after a pause, within its time limit: uv keeps every package it downloaded in
     full in its cache, so a new try does not download those again."""
-    what = what or _what(command)
+    what = what or "This step"
     uv = is_uv(command)
     deadline = None if minutes is None else time.monotonic() + minutes * 60
     tries = NETWORK_TRIES if uv else 1
     for number in range(1, tries + 1):
         left = None if deadline is None else max(0.1, (deadline - time.monotonic()) / 60)
-        ran = run_output(command, left, uv_env() if uv else None, heartbeat)
+        ran = run_output(command, left, uv_env() if uv else None, heartbeat, writes_gb)
         if ran.code == 0:
             return None
         found = failure(ran, what, minutes)
@@ -441,20 +503,30 @@ def attempt(
 
 
 def _what(command: Sequence[str | Path]) -> str:
+    if len(command) > 2 and command[1] == "-m":  # one of our own commands: its name, not python's
+        return " ".join(str(part) for part in command[2:4])
     return f"{Path(str(command[0])).name} {command[1] if len(command) > 1 else ''}".strip()
 
 
 def run(
-    command: Sequence[str | Path], check: bool = True, minutes: float | None = None, what: str = ""
+    command: Sequence[str | Path],
+    check: bool = True,
+    minutes: float | None = None,
+    what: str = "",
+    explained: bool = False,
 ) -> int:
     """Runs a program (attempt). A failure stops setup when `check`, with why it failed and what to do;
-    otherwise it is said and its code returned (TIMED_OUT for one stopped at its time limit)."""
-    found = attempt(command, what, minutes)
+    otherwise it is said (unless `explained`: the program says itself what is wrong) and its code returned
+    (TIMED_OUT for one stopped at its time limit)."""
+    found = attempt(command, what, minutes, heartbeat=what if PROGRESS[0] else "")  # the wizard's one line
     if found is None:
         return 0
+    reason = f"{what or _what(command)}: {found.reason}"
     if check:
-        raise Stop(found.text)
-    note(found.text)
+        raise Stop(found.text, reason)
+    if not explained:
+        detail(reason)
+        note(found.text)
     return TIMED_OUT if found.kind == "stalled" else 1
 
 
@@ -553,6 +625,7 @@ GPU_BUILDS = (
 )
 TORCH_VARIANTS = ("cpu", *(build.name for build in GPU_BUILDS))
 DRIVERS = "https://www.nvidia.com/drivers"
+TRY_LATER = "To try again later, run the installer again into the same folder. Your bots stay."
 
 
 def runs_build(driver: tuple[int, int] | None, build: Build) -> bool:
@@ -571,10 +644,11 @@ class TorchPlan:
     notes: tuple[str, ...] = ()
     no_card: str = ""
     later: str = ""
+    detail: str = ""  # for the log
 
 
 def torch_reinstall(variant: str) -> str:
-    """How to install a PyTorch build later, from a terminal in NitroLearn's folder."""
+    """How to install one PyTorch build, typed in NitroLearn's folder (for the log)."""
     if WINDOWS:
         return f'& ".\\Install NitroLearn.cmd" -Torch {variant}'
     return f"bash install.sh --torch {variant}"
@@ -589,8 +663,8 @@ def plan_torch(facts: NvidiaFacts | None) -> TorchPlan:
         return TorchPlan(
             (),
             (
-                "No NVIDIA graphics card found: installing PyTorch for the processor (training is many times "
-                "slower). If this PC has an NVIDIA card, install its driver from "
+                "No NVIDIA graphics card was found, so bots train on the processor, many times slower. If "
+                "this PC has an NVIDIA card, install its driver from "
                 f"{DRIVERS}, restart, and run the installer again.",
             ),
             "no NVIDIA card was found",
@@ -602,9 +676,9 @@ def plan_torch(facts: NvidiaFacts | None) -> TorchPlan:
             (),
             (
                 f"This PC has an NVIDIA graphics card ({card}), but its driver is missing or does not "
-                "answer, so PyTorch for the processor is installed for now (training is many times slower). "
+                "answer, so bots train on the processor for now, many times slower. "
                 f"Install or update the NVIDIA driver ({DRIVERS}, or the NVIDIA app), restart the PC, then "
-                "run the installer again: it then installs PyTorch for the graphics card.",
+                "run the installer again: bots then train on the graphics card.",
             ),
             "the NVIDIA card's driver is missing or does not answer",
         )
@@ -612,8 +686,8 @@ def plan_torch(facts: NvidiaFacts | None) -> TorchPlan:
     if caps and max(caps) < (5, 0):
         return TorchPlan(
             (),
-            ("This NVIDIA card is too old for PyTorch: installing PyTorch for the processor.",),
-            "this NVIDIA card is too old for PyTorch",
+            ("This PC's NVIDIA card is too old to train on, so bots train on the processor (slower).",),
+            "this NVIDIA card is too old",
         )
     newest = max(caps) if caps else None
     fits = [
@@ -630,32 +704,27 @@ def plan_torch(facts: NvidiaFacts | None) -> TorchPlan:
         return TorchPlan(
             (),
             (
-                f"The NVIDIA driver runs CUDA {have}: too old for PyTorch's builds for this card, which need "
-                f"CUDA {need.cuda[0]}.{need.cuda[1]} or newer ({need.name}). So PyTorch for "
-                "the processor is installed for now (training is many times slower). To train on the "
-                f"graphics card, {update}, then run the installer again: it then installs PyTorch for the "
-                "graphics card.",
+                "The driver of this PC's NVIDIA graphics card is too old, so bots train on the processor for "
+                f"now, many times slower. To train on the graphics card, {update}, then run the installer "
+                "again.",
             ),
-            "the NVIDIA driver is too old for PyTorch's graphics-card builds",
+            "the NVIDIA driver is too old",
+            detail=f"the NVIDIA driver runs CUDA {have}; PyTorch's {need.name} build needs CUDA "
+            f"{need.cuda[0]}.{need.cuda[1]} or newer",
         )
     notes = []
     best = runs[0]
     if driver is not None and driver < best.cuda:
         notes.append(
-            f"The NVIDIA driver runs CUDA {have}; PyTorch's {best.name} build is made for CUDA "
-            f"{best.cuda[0]}.{best.cuda[1]}. It runs, but for best results {update}; nothing needs "
-            "installing again."
+            "The driver of this PC's NVIDIA graphics card is a little old. Training works, but for best "
+            f"results {update}. Nothing needs installing again."
         )
     if caps and min(caps) < best.lowest:
         notes.append(
-            f"This PC also has an older card that PyTorch's {best.name} build has no code for: train on the "
-            "newer card."
+            "This PC also has an older graphics card that cannot train bots: they train on the newer card."
         )
-    later = (
-        f"To try again later: run the installer again, or {torch_reinstall(best.name)} from a terminal in "
-        "NitroLearn's folder."
-    )
-    return TorchPlan(tuple(build.name for build in runs), tuple(notes), "", later)
+    by_hand = f"by hand: {torch_reinstall(best.name)}"
+    return TorchPlan(tuple(build.name for build in runs), tuple(notes), "", TRY_LATER, by_hand)
 
 
 def choose_torch(facts: NvidiaFacts | None) -> tuple[str, list[str]]:
@@ -716,26 +785,35 @@ def install_torch(uv: Path, builds: Sequence[str], forced: str | None = None) ->
             note(f"PyTorch {wanted} is already installed.")
             return variant
         size = "about 200 MB" if variant == "cpu" else "about 3 GB"
-        say(f"Installing PyTorch {wanted} ({size} to download the first time)")
+        say(f"Installing PyTorch ({size} to download the first time)")
+        detail(f"PyTorch {wanted}")
         found = attempt(
-            torch_command(uv, variant), f"Installing PyTorch {wanted}", TORCH_MINUTES, heartbeat="PyTorch"
+            torch_command(uv, variant),
+            f"Installing PyTorch {wanted}",
+            TORCH_MINUTES,
+            heartbeat="PyTorch",
+            writes_gb=1.5 if variant == "cpu" else 9,  # its download included
         )
         if found is None:
             return variant
         if found.kind != "missing":
-            raise Stop(found.text)
+            raise Stop(found.text, f"Installing PyTorch {wanted}: {found.reason}")
         tried.append(variant)
         if variant == forced:
             known = site_builds()
             listed = f"; the builds it has for this PC: {', '.join(known)}" if known else ""
+            detail(f"PyTorch {TORCH_VERSION} has no {variant} build on PyTorch's site{listed}")
             tell(
-                f"PyTorch {TORCH_VERSION} has no {variant} build on PyTorch's site{listed}. The installer "
-                "picks one for this PC instead (the -Torch choice is forgotten)."
+                "The PyTorch version chosen earlier for this PC does not exist any more, so setup picks the "
+                "right one by itself. There is nothing to do."
             )
         else:
             note(f"PyTorch's site has no {wanted} build; trying the next one.")
     none = ", ".join(tried)
-    raise Stop(f"Installing PyTorch failed: PyTorch's site has none of these builds: {none}. {HELP_HINT}")
+    raise Stop(
+        f"Installing PyTorch did not work: {WHY['missing']}. {HELP_HINT}",
+        f"PyTorch's site has none of these builds: {none}",
+    )
 
 
 def keep_torch(uv: Path, variant: str) -> None:
@@ -743,7 +821,7 @@ def keep_torch(uv: Path, variant: str) -> None:
     if installed_version("torch") != f"{TORCH_VERSION}+{variant}":
         note("PyTorch was changed by another package: installing the right build again.")
         again = torch_command(uv, variant, reinstall=True)
-        run(again, minutes=TORCH_MINUTES, what="Installing PyTorch again")
+        run(again, minutes=TORCH_MINUTES, what="Installing PyTorch")
 
 
 # ---------- NitroLearn itself ----------
@@ -756,7 +834,7 @@ def project_version(root: Path) -> str:
         r'^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"', text, re.MULTILINE | re.DOTALL
     )
     if found is None:
-        raise Stop("Cargo.toml names no version")
+        raise Stop(INCOMPLETE, "Cargo.toml names no version")
     return found[1]
 
 
@@ -822,9 +900,11 @@ def fetch_checked(url: str, sha256: str, target: Path) -> Path:
     try:
         data = fetch(url)
     except (urllib.error.URLError, OSError) as err:
-        raise Stop(f"{url} could not be downloaded ({err}). {DOWNLOAD_HINT}") from None
+        raise Stop(
+            f"A part of NitroLearn could not be downloaded. {DOWNLOAD_HINT}", f"{url}: {err}"
+        ) from None
     if hashlib.sha256(data).hexdigest() != sha256:
-        raise Stop(f"{url} did not match its SHA-256 hash: nothing from it was used. Try again later.")
+        raise Stop(DAMAGED, f"{url} did not match its SHA-256 hash: nothing from it was used")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
     return target
@@ -842,7 +922,7 @@ def use_source_folder(site: Path, root: Path) -> Path:
     installed = site / "nitro"
     cores = sorted(installed.glob("_core.*"))
     if not cores:
-        raise Stop(f"the ready-made core is not in {installed}")
+        raise Stop(DAMAGED, f"the ready-made core is not in {installed}")
     target = root / "python" / "nitro"
     for old in target.glob("_core.*"):
         if old.suffix in (".pyd", ".so"):
@@ -850,8 +930,8 @@ def use_source_folder(site: Path, root: Path) -> Path:
                 old.unlink()
             except OSError:
                 raise Stop(
-                    "NitroLearn is running (the dashboard or a training run): close it, then run the "
-                    "installer again."
+                    "NitroLearn is still running, or a bot is training: stop the bot, close NitroLearn, then "
+                    "run the installer again."
                 ) from None
     placed = target / cores[0].name
     shutil.copy2(cores[0], placed)
@@ -939,7 +1019,7 @@ def bundles() -> ModuleType:
     """tools/bundles.py: the names of the release's own copies of what an install downloads."""
     module = _load(ROOT / "tools" / "bundles.py", "nitro_bundles_for_installer")
     if module is None:
-        raise Stop("tools/bundles.py is missing: this folder is not a complete NitroLearn")
+        raise Stop(INCOMPLETE, "tools/bundles.py is missing")
     return module
 
 
@@ -968,7 +1048,9 @@ class Release:
         if local is not None and local.is_file():
             if sha256_of(local) != wanted:
                 raise Stop(
-                    f"{local} does not match the release's SHA-256 hash for it: nothing from it was used."
+                    f"{local.name} beside the installer is damaged, so it was not used. Download it again, "
+                    "or delete it: setup then downloads it by itself. Then run the installer again.",
+                    f"{local} does not match the release's SHA-256 hash for it",
                 )
             return local
         return fetch_checked(self.url + name, wanted, target)
@@ -1069,7 +1151,7 @@ def unpack_wheels(root: Path, release: Release | None) -> Path | None:
             if plain and (base.endswith(".whl") or base in (names.REQUIREMENTS, names.WHEELS_LIST)):
                 (folder / base).write_bytes(zipped.read(info))
     if not (folder / names.REQUIREMENTS).is_file():
-        raise Stop(f"{name} holds no {names.REQUIREMENTS}: it is not one of NitroLearn's release files.")
+        raise Stop(DAMAGED, f"{name} holds no {names.REQUIREMENTS}: not one of NitroLearn's release files")
     return folder
 
 
@@ -1077,7 +1159,11 @@ def install_wheels(uv: Path, wheels: Path) -> None:
     """Every package the release's copy holds, each checked against the hash its requirements.txt pins."""
     requirements = wheels / str(bundles().REQUIREMENTS)
     command: list[str | Path] = [uv, "pip", "install", "--python", sys.executable, *from_wheels(wheels)]
-    run([*command, "--require-hashes", "-r", requirements], minutes=PACKAGES_MINUTES)
+    run(
+        [*command, "--require-hashes", "-r", requirements],
+        minutes=PACKAGES_MINUTES,
+        what="Installing NitroLearn's packages",
+    )
 
 
 PACKAGES_RECORD = Path(".tools") / "release-packages.json"  # the release's copy last installed: hash, pins
@@ -1257,6 +1343,7 @@ def install_ready_made(
             f"nitrolearn[{extras}] @ {wheel.resolve().as_uri()}",
         ],
         minutes=PACKAGES_MINUTES,
+        what="Installing NitroLearn",
     )
     use_source_folder(site_packages(), root)
     taken = unpack_programs(archive, root / ".tools" / "prebuilt")
@@ -1305,10 +1392,10 @@ def compiler_problem() -> str | None:
         if msvc_found():
             return None
         return (
-            "Building NitroLearn from its code needs Microsoft's C++ build tools, which this installer never "
-            "installs (they change Windows itself). Install 'Build Tools for Visual Studio 2022' from "
+            "This needs Microsoft's C++ build tools, which this installer never installs (they change "
+            "Windows itself). Install 'Build Tools for Visual Studio 2022' from "
             f"{BUILD_TOOLS_URL} (under 'Tools for Visual Studio'), tick 'Desktop development with C++', then "
-            "run the installer again. Only building from the code and your own Rust rewards need them."
+            "run the installer again. Only your own Rust rewards and developers need them."
         )
     if any(shutil.which(name) for name in ("cc", "gcc", "clang")):
         return None
@@ -1341,6 +1428,9 @@ def rust_toolchains(rustup: Path) -> list[str]:
     ]
 
 
+RUST_STEP = "Installing the tools to build your own Rust rewards"
+
+
 def ensure_rust(root: Path) -> None:
     """The pinned Rust (rust-toolchain.toml) in NitroLearn's folder (.tools; RUSTUP_HOME and CARGO_HOME point
     there, PATH is not changed), as rustup's default there too, so builds outside the folder use it as well.
@@ -1370,28 +1460,32 @@ def _ensure_rust(root: Path) -> None:
                     *with_components,
                 ],
                 minutes=RUST_MINUTES,
+                what=RUST_STEP,
             )
         else:
             note(f"Rust {channel} is in this folder.")
-        run([rustup, "default", channel])
+        run([rustup, "default", channel], what=RUST_STEP)
         for name in installed:
             if not name.startswith(f"{channel}-"):
                 note(f"Removing {name} from this folder: NitroLearn builds with Rust {channel}.")
                 run([rustup, "toolchain", "uninstall", name], check=False)
         return
-    say(f"Installing Rust {channel} into this folder (about 1.5 GB)")
+    say("Installing the tools to build your own Rust rewards (about 1.5 GB)")
     triple = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
     url = RUSTUP.format(triple=triple, exe=".exe" if WINDOWS else "")
     try:
         expected = fetch(url + ".sha256").decode("utf-8").split()[0].lower()
     except (urllib.error.URLError, OSError) as err:
-        raise Stop(f"Rust's installer could not be downloaded ({err}). {DOWNLOAD_HINT}") from None
+        raise Stop(
+            f"The tools to build your own Rust rewards could not be downloaded. {DOWNLOAD_HINT}",
+            f"{url}.sha256: {err}",
+        ) from None
     installer = fetch_checked(
         url, expected, root / ".tmp" / ("rustup-init.exe" if WINDOWS else "rustup-init")
     )
     installer.chmod(0o755)
     options = ["-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", channel]
-    run([installer, *options, *with_components], minutes=RUST_MINUTES)
+    run([installer, *options, *with_components], minutes=RUST_MINUTES, what=RUST_STEP)
     installer.unlink()
     note(RUSTUP_PATH_NOTE)
 
@@ -1500,6 +1594,7 @@ def install_from_code(
             f"{root}[{extras}]",
         ],
         minutes=BUILD_MINUTES,
+        what="Building NitroLearn",
     )
     ascii_pth_files(site_packages())  # the editable install's .pth names the folder, maybe with é or Ł
     write_core_notices(root)
@@ -1524,23 +1619,22 @@ def rebuild_own_rewards(rust: bool, nitro: Callable[..., int] | None = None) -> 
     the build tools on the PC, they are built in again (`nitro rebuild`); otherwise it says how. True when
     they were built in."""
     if not rust:
-        note(
-            "This is the release's core, without your own Rust rewards. To build them in again, run the "
-            'installer again with its part "Tools to build your own Rust rewards" ticked (or with -Rust); '
-            "it then builds them in by itself."
+        tell(
+            "Your own Rust rewards are not built in any more; your files are kept. To build them in, run the "
+            'installer again with "Tools to build your own Rust rewards" ticked: it does it by itself.'
         )
         return False
     problem = compiler_problem()
     if problem is not None:
-        note(f"Your own Rust rewards were not built in again. {problem}")
+        tell(f"Your own Rust rewards were not built in again; your files are kept. {problem}")
         return False
     say("Building your own Rust rewards into NitroLearn again (a few minutes)")
     command = [sys.executable, "-m", "nitro", "rebuild"]
     code = nitro("rebuild") if nitro is not None else run(command, check=False, minutes=BUILD_MINUTES)
     if code != 0:
-        note(
-            "Your own Rust rewards could not be built in (see above). NitroLearn works without them: fix "
-            "what is named above, then press Build on the dashboard's Resources page."
+        tell(
+            "Your own Rust rewards could not be built in. NitroLearn works without them, and your files are "
+            "kept. Open NitroLearn and press Build on the Resources page: it says what is wrong."
         )
         return False
     return True
@@ -1959,7 +2053,7 @@ def tidy_module() -> ModuleType:
     """tools/install_tidy.py: removes what an older version installed that this one no longer uses."""
     module = _load(ROOT / "tools" / "install_tidy.py", "nitro_install_tidy_for_installer")
     if module is None:
-        raise Stop("tools/install_tidy.py is missing: this folder is not a complete NitroLearn")
+        raise Stop(INCOMPLETE, "tools/install_tidy.py is missing")
     return module
 
 
@@ -2083,16 +2177,20 @@ def setup(
 ) -> Done:
     PROGRESS[0] = bool(getattr(args, "progress", False))
     step("pc", "start")
-    say(f"Python {sys.version.split()[0]} in {Path(sys.prefix)}")
+    say("Setting up NitroLearn")
+    detail(f"Python {sys.version.split()[0]} in {Path(sys.prefix)}")
     if WINDOWS:
         windowless = windowless_python(Path(sys.prefix), Path(sys.base_prefix))
         if windowless not in ("fine", "fixed"):
-            note(f"The dashboard may open with an empty console window behind it: {windowless}.")
+            note("NitroLearn may open with an empty black window behind it; leave that open.")
+            detail(windowless)
     say("Looking at this PC")
     nvidia = facts()
     plan = plan_torch(nvidia)
     for text in plan.notes:
         (note if nvidia is None else tell)(text)
+    if plan.detail:
+        detail(plan.detail)
     remembered = torch_choice(root, args.torch)
     forced = remembered if remembered not in (None, "cpu") else None
     gpu_builds = list(dict.fromkeys([forced, *plan.builds])) if forced else list(plan.builds)
@@ -2130,10 +2228,10 @@ def setup(
         (root / ".tools" / "torch-choice.txt").unlink(missing_ok=True)  # PyTorch has no such build
     if choices["gpu"] and variant == "cpu":
         tell(
-            f"PyTorch's site has none of the graphics-card builds that fit this card and driver "
-            f"({', '.join(gpu_builds)}), so PyTorch for the processor was installed: NitroLearn works, but "
-            f"trains many times slower. {plan.later or 'Run the installer again later to try again.'}"
+            "The files to train on this graphics card could not be found, so bots train on the processor for "
+            f"now: NitroLearn works, but trains many times slower. {plan.later or TRY_LATER}"
         )
+        detail(f"PyTorch's site has none of these builds: {', '.join(gpu_builds)}; {plan.detail}")
         step("torch", "fail")
     else:
         step("torch", "done")
@@ -2175,27 +2273,24 @@ def setup(
         run(
             [args.uv, "pip", "install", "--python", sys.executable, "maturin>=1.15,<2"],
             minutes=PACKAGES_MINUTES,
+            what="Installing NitroLearn's packages",
         )
     if sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         # The dashboard's window on a Linux desktop: Qt is GPL/LGPL software, so it always comes from PyPI.
         qt = [args.uv, "pip", "install", "--python", sys.executable, "pywebview[qt]>=5.3"]
         if run(qt, check=not packaged, minutes=PACKAGES_MINUTES) != 0:
-            note(
-                "The dashboard's window (pywebview's Qt part) could not be installed from PyPI: run the "
-                "installer again once online."
-            )
+            tell("A part that draws NitroLearn's window could not be downloaded: run the installer again.")
     if ready and (root / OWN_REWARDS).is_file():
         rebuild_own_rewards(choices["rust"])
     step("core", "done")
 
     step("meshes", "start")
-    say("Arena meshes")
-    if run([sys.executable, "-m", "nitro", "fetch-meshes"], check=False, minutes=MESHES_MINUTES) != 0:
-        later = ".\\nitro fetch-meshes" if WINDOWS else "./nitro.sh fetch-meshes"
-        note(f"The meshes could not be fetched now: run {later} later (see the message above).")
-        step("meshes", "fail")
-    else:
+    say("The arena files")
+    if fetch_arena():
         step("meshes", "done")
+    else:
+        tell(NO_ARENA)
+        step("meshes", "fail")
     if choices["recordings"] and not found.has.get("recordings"):
         step("recordings", "start")
         say("RocketSim's game recordings")
@@ -2216,10 +2311,45 @@ def setup(
     tidy_up(args.uv, root, wanted_packages(extras, wheels, pinned), before)
     clear_temporary(root / ".tmp")
     step("check", "start")
-    say('Checking everything with "nitro doctor"')
-    code = run([sys.executable, "-m", "nitro", "doctor"], check=False)
+    say("Checking that everything works")
+    code = run([sys.executable, "-m", "nitro", "doctor"], check=False, explained=True)
+    if missing := missing_webview2():
+        tell(f"{missing} When NitroLearn opens, it offers to open that page: press Yes.")
     step("check", "done" if code == 0 else "fail")
     return Done(code, found, choices)
+
+
+# Said when the arena files could not be downloaded; the names of NitroLearn's own buttons.
+NO_ARENA = (
+    "The arena files (the stadium bots play in) could not be downloaded, so bots cannot train yet. Once the "
+    'internet works, open NitroLearn, press "Check this PC" at the top, then "Get the arena files".'
+)
+ARENA_WAITS = (5, 20)  # seconds before each new try
+
+
+def fetch_arena() -> bool:
+    """The arena files, tried a few times: a small download, without which nothing trains."""
+    command = [sys.executable, "-m", "nitro", "fetch-meshes"]
+    for pause in (*ARENA_WAITS, None):
+        if run(command, check=False, minutes=MESHES_MINUTES, explained=pause is not None) == 0:
+            return True
+        if pause is not None:
+            note(f"The arena files did not come through. Trying again in {pause} seconds.")
+            time.sleep(pause)
+    return False
+
+
+def missing_webview2() -> str:
+    """Windows: what to do when this PC lacks WebView2, which draws NitroLearn's window (in nitro.doctor's
+    words); "" when it is there. Asked of the Python NitroLearn is installed for by now."""
+    if not WINDOWS:
+        return ""
+    code = "from nitro.doctor import missing_webview2; print(missing_webview2())"
+    try:
+        asked = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        return asked.stdout.strip() if asked.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 # ---------- after a successful install ----------
@@ -2269,7 +2399,8 @@ def after_install(
     run_script: Callable[..., int] = powershell,
     nitro: Callable[..., int] = nitro_command,
 ) -> None:
-    """Windows, once NitroLearn is installed (also when the final check found something to fix): the
+    """Windows, once NitroLearn is installed (also when the final check found something to fix, which the
+    window's Check this PC shows with its buttons): the
     shortcuts as chosen (tools/app_shortcuts.ps1 makes or removes them, only when that changed), RLBot v5
     with its own installer when chosen and not installed (`nitro install-rlbot`), then, with a person at
     the console and unless `no_launch`, the dashboard opens as its in-folder shortcut does. Off Windows,
@@ -2286,9 +2417,9 @@ def after_install(
         made = ("-Desktop",) if choices["desktop"] else () if choices["start_menu"] else ("-Remove",)
         if run_script(root, "tools/app_shortcuts.ps1", *made) != 0:
             shortcuts = "fail"
-            note(
-                "The shortcuts could not be changed (see above); the Shortcuts folder opens the dashboard "
-                "too."
+            tell(
+                'The shortcuts could not be changed. "Open the dashboard" in the Shortcuts folder of '
+                "NitroLearn's folder opens it too."
             )
     step("shortcuts", shortcuts)
     if choices["rlbot"] and not found.has.get("rlbot"):
@@ -2296,40 +2427,106 @@ def after_install(
         say("RLBot v5")
         if nitro("install-rlbot") != 0:
             step("rlbot", "fail")
-            note(f"RLBot is not installed: run .\\nitro install-rlbot later, or get it from {RLBOT_SITE}.")
+            tell(
+                "RLBot was not installed; it is only needed to play your bots in Rocket League. You can add "
+                'it later: in NitroLearn, press "Check this PC" at the top, then "Install RLBot v5".'
+            )
         else:
             step("rlbot", "done")
     if found.person and not no_launch:
-        print("\nOpening the dashboard.", flush=True)
+        print("\nOpening NitroLearn.", flush=True)
         if run_script(root, "Shortcuts/shortcuts.ps1", "dashboard") != 0:
-            note('The dashboard did not open: double-click "Open the dashboard" in the Shortcuts folder.')
+            note('NitroLearn did not open: double-click "Open the dashboard" in the Shortcuts folder.')
+
+
+LOG = "install-log.txt"  # in NitroLearn's folder, as the setup wizard and an update write it
+
+
+class Logged:
+    """The console, with everything printed also added to the log: a run by hand can then be read later."""
+
+    def __init__(self, stream: Any, log: IO[str]) -> None:
+        self._stream, self._log = stream, log
+
+    def write(self, text: str) -> int:
+        self.keep(text)
+        return int(self._stream.write(text))
+
+    def keep(self, text: str) -> None:
+        """`text` in the log only."""
+        with contextlib.suppress(OSError, ValueError):
+            self._log.write(text)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+@contextlib.contextmanager
+def logged(root: Path, by_hand: bool) -> Iterator[None]:
+    """A run by hand keeps its log too; the setup wizard and an update write it themselves."""
+    log: IO[str] | None = None
+    if by_hand:
+        with contextlib.suppress(OSError):
+            log = (root / LOG).open("a", encoding="utf-8", errors="backslashreplace", buffering=1)
+    if log is None:
+        yield
+        return
+    log.write(f"\n---- installer, {time.strftime('%Y-%m-%d %H:%M')} ----\n")
+    screen = sys.stdout
+    sys.stdout = Logged(screen, log)  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        sys.stdout = screen
+        log.close()
+
+
+# Said when something nobody foresaw stops setup; what it was is in the log.
+UNEXPECTED = f"Something unexpected stopped setup. Your bots are safe. {HELP_HINT}"
+
+
+def stop_for(err: Exception) -> Stop:
+    """Any error that ends setup, in plain words."""
+    if isinstance(err, Stop):
+        return err
+    said = "".join(traceback.format_exception(err)).rstrip()
+    if isinstance(err, OSError) and out_of_space(err):
+        return Stop(disk_full(ROOT), said)
+    if isinstance(err, PermissionError):
+        return Stop(f"A file in NitroLearn's folder is in use. {LOCKED_HINT}", said)
+    return Stop(UNEXPECTED, said)
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
+    by_hand = not args.progress and "NITRO_INSTALL_LOGGED" not in os.environ and interactive()
+    with logged(ROOT, by_hand):
+        return install(args, env)
+
+
+def install(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> int:
+    """The whole setup with its last words; the exit code (0, 1 stopped, CHECK_FAILED)."""
     for stream in (sys.stdout, sys.stderr):
         # Output to a file is in the system's code page: a folder name it has no letter for must not stop
         # the install.
         with contextlib.suppress(AttributeError, ValueError):
             stream.reconfigure(errors="backslashreplace")  # type: ignore[union-attr]
-    os.environ.update(folder_env(ROOT) if env is None else env)
-    module = nitro_module("folder_env")
-    if module is not None:
-        module.native_safe(os.environ)  # a cache path NVIDIA's driver can read, for the final check
-    os.chdir(ROOT)
     try:
-        try:
-            done = setup(args, releases=os.environ.get("NITRO_RELEASES") or RELEASES, person=interactive())
-        except OSError as err:
-            if not out_of_space(err):
-                raise
-            raise Stop(disk_full(ROOT)) from None
-    except Stop as err:
-        print(f"\nSETUP STOPPED: {err}", flush=True)
+        os.environ.update(folder_env(ROOT) if env is None else env)
+        module = nitro_module("folder_env")
+        if module is not None:
+            module.native_safe(os.environ)  # a cache path NVIDIA's driver can read, for the final check
+        os.chdir(ROOT)
+        done = setup(args, releases=os.environ.get("NITRO_RELEASES") or RELEASES, person=interactive())
+        write_record(ROOT, done.choices)
+    except Exception as err:
+        stop = stop_for(err)
+        if stop.detail:
+            detail(stop.detail)
+        print(f"\nSETUP STOPPED: {stop}", flush=True)
         return 1
-    write_record(ROOT, done.choices)
     start = (
-        'double-click "Open the dashboard" in the Shortcuts folder (or run .\\nitro dashboard)'
+        'open NitroLearn from the Start menu, or double-click "Open the dashboard" in the Shortcuts folder'
         if WINDOWS
         else "run ./nitro.sh dashboard (./nitro.sh --help lists every command)"
     )
@@ -2337,13 +2534,13 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         print(f"\nNitroLearn is installed. To start: {start}.", flush=True)
         after_install(ROOT, args.no_launch, done, args.rlbot)
         return 0
-    # The shortcuts and RLBot as chosen all the same; only the dashboard does not open by itself.
-    after_install(ROOT, True, done, args.rlbot)
+    # The first words are how the setup wizard knows this from a setup that stopped.
     print(
-        '\nNitroLearn is installed, but its final check ("nitro doctor") found problems: follow its "fix:" '
-        f"lines above. Then, to start: {start}.",
+        "\nNitroLearn is installed, but its final check found something to fix. In NitroLearn, press "
+        f'"Check this PC" at the top: it says what, with the button that fixes it. To start: {start}.',
         flush=True,
     )
+    after_install(ROOT, args.no_launch, done, args.rlbot)
     return CHECK_FAILED
 
 

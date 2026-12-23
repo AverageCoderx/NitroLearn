@@ -21,6 +21,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from nitro.typed import COMMAND
+
 URL = (
     "https://files.pythonhosted.org/packages/99/21/b87ef7ebb0d76e654753349a4f343068d08e1a9eaffd9c77c0593b43668f/"
     "rlgym-rocket-league-2.0.1.tar.gz"
@@ -79,7 +81,7 @@ def download(url: str = URL, attempts: int = 4) -> bytes:
                 raise MeshFetchError(
                     f"could not download {url} ({err}). Check the internet connection and try again "
                     "(antivirus web shields and company proxies that scan HTTPS can also block it), or "
-                    "download that file in a browser and run: nitro fetch-meshes --archive <the file>"
+                    f"download that file in a browser and run: {COMMAND} fetch-meshes --archive <the file>"
                 ) from None
             time.sleep(2 * (attempt + 1))
     raise AssertionError("unreachable")

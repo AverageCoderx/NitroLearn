@@ -23,7 +23,9 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from nitro import ending, problems
 from nitro.runs import RunFolder
+from nitro.typed import in_window
 
 STATE = "keep_going.json"  # in the run folder: armed or not, crashes in a row, what happened
 KEEPER = "keeper.json"  # in the run folder while a keeper runs: its process id
@@ -104,10 +106,13 @@ def _newest_save(folder: RunFolder) -> int:
 
 
 def _last_words(folder: RunFolder, since: float) -> str:
-    """The last line the trainer wrote about why it stopped: the dashboard's console file when it was written
-    during this start, else train.log."""
+    """Why the trainer stopped: what it noted as it ended, else the last line it wrote (the dashboard's
+    console file when it was written during this start, else train.log)."""
     from nitro.dashboard.jobs import CONSOLE
 
+    noted = ending.read(folder.root)
+    if noted is not None and noted["at"] >= since and noted["why"]:
+        return " ".join(problems.from_words(noted["why"]).text.split())[:300].rstrip(".")
     for file in (folder.root / CONSOLE, folder.log):
         try:
             if file.stat().st_mtime < since:
@@ -141,17 +146,16 @@ def _child_command(folder: RunFolder, steps: int | None, then_train: bool) -> li
 
 def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> int:
     """Runs the trainer of `folder` until it ends well or is stopped, starting it again after each crash."""
-    from nitro.dashboard.bots import STOP_REQUEST
+    from nitro.dashboard.bots import STOP_REQUEST, take_request
     from nitro.dashboard.jobs import AFTER_PID
 
     if not _claim(folder):
         print(
-            f"'{folder.root.name}' is already kept training by another process (run.auto_restart). Stop it "
-            "first (the dashboard's Stop, or Ctrl+C in its window).",
+            f"'{folder.root.name}' is already training, and starts again by itself. Stop it first.",
             file=sys.stderr,
         )
         return 1
-    (folder.root / STOP_REQUEST).unlink(missing_ok=True)  # older than this keeper; one from now on stops it
+    take_request(folder.root / STOP_REQUEST)  # older than this keeper; one from now on stops it
     asked = {"stop": False}
 
     def on_ctrl_c(signum: int, frame: FrameType | None) -> None:
@@ -176,16 +180,13 @@ def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> 
                 state,
                 "gave_up",
                 "stopped starting again by itself: the computer restarted (or its window was closed) "
-                f"{crashes} times in a row while it trained, without a new save (run.auto_restart_limit = "
-                f"{limit}). "
-                "Fix that, then start it",
+                f"{crashes} times in a row while it trained, without a new save. Its last save is safe. Fix "
+                "that, then start it",
             )
             print(f"Not starting again by itself: {state['events'][-1]['text']}.", file=sys.stderr)
             return 1
         if reboot:
-            print(
-                "Training starts again by itself: the computer restarted while it trained (run.auto_restart)."
-            )
+            print("Training starts again by itself: the computer restarted while it trained.")
         _write_state(folder, state)
         entry = add_startup_entry(folder.root.parent)
         if entry:
@@ -214,7 +215,8 @@ def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> 
             progressed = saved > int(state.get("last_save", -1))
             state["crashes"] = 0 if progressed else int(state.get("crashes", 0)) + 1
             state["last_save"] = saved
-            why = f"training stopped unexpectedly (exit code {code})"
+            state["exit_code"] = code
+            why = "training stopped unexpectedly"
             if words := _last_words(folder, began):
                 why += f": {words}"
             if state["crashes"] > limit:
@@ -222,9 +224,12 @@ def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> 
                     state,
                     "gave_up",
                     f"stopped starting again by itself: {state['crashes']} crashes in a row without a new "
-                    f"save (run.auto_restart_limit = {limit}). The last: {why}. Fix that, then start it",
+                    f"save. Its last save is safe. The last: {why}. Fix that, then start it",
                 )
-                print(f"\nNot starting again by itself: {state['events'][-1]['text']}.", file=sys.stderr)
+                more = "" if in_window() else f" (exit code {code}; run.auto_restart_limit = {limit})"
+                print(
+                    f"\nNot starting again by itself: {state['events'][-1]['text']}{more}.", file=sys.stderr
+                )
                 break
             delay = _delay()
             again = time.time() + delay
@@ -239,10 +244,12 @@ def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> 
                 ),
             )
             _write_state(folder, state)
-            print(f"\nAuto restart: {why}. Starting again in {delay:.0f} s from the newest save.", flush=True)
+            told = why if in_window() else f"{why} (exit code {code})"
+            print(
+                f"\nAuto restart: {told}. Starting again in {delay:.0f} s from the newest save.", flush=True
+            )
             while time.time() < again and not asked["stop"]:
-                if (folder.root / STOP_REQUEST).exists():
-                    (folder.root / STOP_REQUEST).unlink(missing_ok=True)
+                if take_request(folder.root / STOP_REQUEST) is not None:
                     asked["stop"] = True
                 time.sleep(min(0.5, max(0.0, again - time.time())))
             if asked["stop"]:
@@ -282,7 +289,10 @@ def banner(folder: RunFolder) -> dict[str, Any] | None:
     last = shown[-1]
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last["at"])))
     text = str(last["text"])
-    return {"text": f"{text[:1].upper()}{text[1:]} ({when}).", "bad": last["kind"] == "gave_up"}
+    out = {"text": f"{text[:1].upper()}{text[1:]} ({when}).", "bad": last["kind"] == "gave_up"}
+    if last["kind"] != "reboot" and state.get("exit_code") is not None:
+        out["details"] = f"The training program ended with exit code {state['exit_code']}."
+    return out
 
 
 def _still_on(folder: RunFolder) -> bool:

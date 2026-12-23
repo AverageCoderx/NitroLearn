@@ -25,6 +25,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nitro.typed import COMMAND, in_window
+
 if TYPE_CHECKING:
     from nitro.config.state_setters import Replay
 
@@ -224,20 +226,23 @@ def fetch_recordings(
                     if attempt == ATTEMPTS - 1:
                         raise RecordingFetchError(
                             f"could not download {URL + name} ({err}). Check the internet connection and "
-                            "try again with `nitro fetch-recordings` (antivirus web shields and company "
-                            "proxies that scan HTTPS can also block it)"
+                            f"try again{_again()} (an antivirus or a company network can also block it)"
                         ) from None
                     time.sleep(2 * (attempt + 1))
             if got != wanted or part.stat().st_size != size:
                 raise RecordingFetchError(
                     f"the downloaded {name} is not the expected file (its SHA-256 hash differs), so it was "
-                    "not kept. Try again later with `nitro fetch-recordings`"
+                    f"not kept. Try again later{_again()}"
                 )
             os.replace(part, folder / name)
         finally:
             part.unlink(missing_ok=True)
     say(f"Put RocketSim's five recordings in {folder} (hashes checked).")
     return [folder / name for name in RECORDINGS]
+
+
+def _again() -> str:
+    return "" if in_window() else f" with `{COMMAND} fetch-recordings`"
 
 
 def needed_recordings(say: Callable[[str], None] = print) -> list[Path]:

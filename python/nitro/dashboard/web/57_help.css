@@ -1,10 +1,12 @@
 /* ---------- the Help page: the handbook's list and reader, and the coach tab ---------- */
 .help-split { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 18px; margin: 14px 0 22px; align-items: start; }
-.guide-list { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 8px; }
+.guide-list { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 80px; max-height: calc(100vh - 96px); overflow: auto; }
 .guide-nav { text-align: left; padding: 7px 10px; border: 0; border-left: 4px solid transparent; background: transparent; color: var(--dim); font-size: 13px; font-weight: 600; }
 .guide-nav:hover { color: var(--text); background: var(--panel); }
 .guide-nav.on { color: var(--text); border-left-color: var(--yellow); background: var(--panel); }
-.md { padding: 18px 24px 24px; max-height: 70vh; overflow: auto; font-size: 14px; line-height: 1.55; }
+.md { padding: 18px 24px 24px; font-size: 14px; line-height: 1.55; }
+/* What is scrolled to stops under the top band. */
+#guide-reader, #ask-help, .md [id] { scroll-margin-top: 80px; }
 .md > :first-child { margin-top: 0; }
 .md p, .md ul, .md ol { margin: 0 0 10px; max-width: 80ch; }
 .md ul, .md ol { padding-left: 22px; }
@@ -29,6 +31,6 @@
 .coach-hint { padding: 12px 16px; display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 @media (max-width: 900px) {
   .help-split { grid-template-columns: minmax(0, 1fr); }
-  .guide-list { position: static; flex-direction: row; flex-wrap: wrap; }
+  .guide-list { position: static; max-height: none; flex-direction: row; flex-wrap: wrap; }
   .coach-stages { grid-template-columns: minmax(0, 1fr); }
 }

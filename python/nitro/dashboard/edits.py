@@ -3,18 +3,22 @@ when). The file keeps its comments and layout: only the changed lines change."""
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import tomlkit
 from tomlkit.items import Table
 
+from nitro import problems as nitro_problems
 from nitro.config.loader import ConfigError, ConfigIssue, parse_toml
 from nitro.config.schema import NitroConfig
+from nitro.dashboard import describe
 
 
 class EditError(ValueError):
@@ -69,7 +73,7 @@ def convert(item: dict[str, Any], raw: Any) -> Any:
         if isinstance(err, EditError):
             raise
         raise EditError(f"'{raw}' is not {_kind_words(kind)}") from err
-    raise EditError("this setting is changed in the settings file itself for now")
+    raise EditError("this one cannot be changed on this page")
 
 
 # A number written with commas between groups of three digits (1,000,000 or 1,000.5).
@@ -173,8 +177,81 @@ def issues(text: str, file: Path, base_dir: Path) -> list[ConfigIssue]:
     except ConfigError as err:
         return list(err.issues)
     except Exception as err:  # a file tomlkit wrote but the reader refuses: say it, never crash the window
-        return [ConfigIssue("", str(err))]
+        return [ConfigIssue("", nitro_problems.from_error(err).text)]
     return []
+
+
+def said(issue: ConfigIssue, path: str) -> str:
+    """A problem met while changing the setting at `path`, in the page's words: the settings by their titles,
+    without the file's line numbers."""
+    section = issue.path.partition(".")[0]
+
+    def named(match: re.Match[str]) -> str:
+        word = match.group()
+        title = describe.title(word) or describe.title(f"{section}.{word}")
+        return f'"{title}"' if title else word
+
+    text = re.sub(r"\b[a-z]\w*(?:\.\w+)+\b|\b[a-z]+_\w+\b", named, issue.message)
+    about = re.sub(r"\[\d+\]$", "", issue.path)
+    if about == path or not about:
+        return text[:1].upper() + text[1:]
+    return f"{describe.title(about) or about}{' ' if text.startswith('must ') else ': '}{text}"
+
+
+# Where a value many times the one before is more often a slip of the decimal point than meant.
+_SLIPS = frozenset(
+    {
+        *("ppo.policy_lr", "ppo.value_lr", "pretrain.lr", "replay_mix.lr", "ppo.entropy"),
+        *("env.num_arenas", "ppo.steps_per_iteration"),
+    }
+)
+SLIP = 10  # times
+BIG_NETWORKS = 100_000_000  # parameters
+
+
+def cautions(
+    now: NitroConfig, then: NitroConfig, paths: Iterable[str], saves: int, card: bool | None
+) -> dict[str, str]:
+    """What to look at twice in the waiting changes to `paths`, which take a bot with `saves` saves from the
+    settings `now` to `then` (setting path -> one line). They warn and never block: only facts are said.
+    `card`: whether training here can use a graphics card, None when not known."""
+    out = {}
+    for path in paths:
+        old, new = _value(now, path), _value(then, path)
+        if path in _SLIPS and old and new and old > 0 and new > 0:
+            times = max(new / old, old / new)
+            if times >= SLIP * 0.999:  # 10 times, whatever the rounding
+                than = "the value it has now" if new > old else "smaller than the value it has now"
+                out[path] = f"{times:,.0f} times {than}. Is that a typing slip?"
+        elif path == "paths.collision_meshes" and new != old and not Path(new).is_dir():
+            out[path] = "There is no such folder on this PC, so training will not start."
+        elif path == "run.device" and new == "cuda" and card is False:
+            out[path] = "This PC has no graphics card training can use, so it will not start. Pick auto."
+        elif path == "run.keep_checkpoints" and new < min(old, saves):
+            stay = "the newest save stays" if new == 1 else f"the newest {new} saves stay"
+            every = then.run.milestone_steps
+            but = f", except one per {_steps(every)} steps" if every else ""
+            out[path] = f"From its next save on, only {stay}: older saves are deleted for good{but}."
+    sized = [p for p in paths if p.startswith("model.") and not isinstance(_value(then, p), str | bool)]
+    if sized:
+        from nitro.model import parameter_counts  # loads PyTorch
+
+        size = parameter_counts(then)["total"]
+        if size >= BIG_NETWORKS > parameter_counts(now)["total"]:
+            out[sized[-1]] = big_networks(size)
+    return out
+
+
+def big_networks(size: int) -> str:
+    return f"These networks would have {round(size / 1e6):,} million parameters. Is that a typing slip?"
+
+
+def _steps(count: int) -> str:
+    return "billion" if count == 10**9 else f"{count:,}"
+
+
+def _value(config: NitroConfig, path: str) -> Any:
+    return functools.reduce(getattr, path.split("."), config)
 
 
 def save(file: Path, text: str) -> None:

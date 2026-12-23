@@ -12,7 +12,10 @@ import pytest
 from nitro.cli import main
 from nitro.config import load_config
 from nitro.config.loader import ConfigError
+from nitro.config.schema import STARTER_LAYERS, ModelConfig
+from nitro.dashboard import garage
 from nitro.runs import RunFolder
+from nitro.tasks import TASKS
 from nitro.training import TrainingRun
 
 ROOT = Path(__file__).parents[1]
@@ -55,6 +58,23 @@ def test_preset_loads_without_problems(preset: Path) -> None:
     assert config.env.team_size == team_size and config.env.opponents
     assert config.env.num_arenas * 2 * team_size >= 2000, "about the 1v1 preset's number of cars"
     assert not config.selfplay.enabled and config.run.precision == "fp32"
+    assert config.model.policy == config.model.value == STARTER_LAYERS == (512, 512, 512)
+    assert config.model.shared == () and config.model.encoder == "mlp"
+
+
+def test_the_built_in_layer_sizes_and_the_practice_tasks_stay_as_they_were() -> None:
+    """The starters write their size. Built in instead, it would keep every bot whose file leaves the size out
+    from resuming, and change every practice task's past results. The size is written out here on purpose."""
+    assert ModelConfig().policy == ModelConfig().value == (256, 256, 256)
+    for name, task in TASKS.items():
+        model = task.settings().model
+        assert (model.shared, model.policy, model.value) == ((), (256, 256, 256), (256, 256, 256)), name
+
+
+def test_the_wizards_medium_brain_is_the_starters_own() -> None:
+    page = Path(garage.__file__).parent / "web" / "40_wizard.js"
+    medium = re.search(r'key: "medium",.*?layers: \[([\d, ]+)\]', page.read_text(encoding="utf-8"))
+    assert medium and tuple(int(n) for n in medium[1].split(",")) == STARTER_LAYERS
 
 
 def test_the_presets_exist() -> None:
@@ -149,6 +169,50 @@ def test_every_commented_example_loads_once_uncommented(preset: Path, tmp_path: 
         load_config(file)  # raises ConfigError, naming the setting, when an example is wrong
         tried += 1
     assert tried >= 9
+
+
+@pytest.mark.skipif(not (MESHES / "soccar").is_dir(), reason=f"no collision meshes in {MESHES}")
+def test_a_starter_started_from_an_older_smaller_bot_trains_on_at_its_size(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As typed: a bot from the starter as it was (3 layers of 256), then `nitro train <today's starter>
+    --from` it. Real training on the processor, with few games and steps."""
+    text = STARTERS[0].read_text(encoding="utf-8")
+    for line, small in {
+        r"team_size = .*": "team_size = 1\nnum_arenas = 8\nthreads = 2",
+        r"steps_per_iteration = .*": "steps_per_iteration = 640",
+        r"seed = .*": 'seed = 0\ndevice = "cpu"',
+        r"\[paths\]": f'[paths]\ncollision_meshes = "{MESHES.as_posix()}"',
+    }.items():
+        text, found = re.subn(f"^{line}$", small, text, count=1, flags=re.MULTILINE)
+        assert found, line
+    today, before = tmp_path / "today.toml", tmp_path / "before.toml"
+    today.write_text(text, encoding="utf-8")
+    before.write_text(text.replace("[512, 512, 512]", "[256, 256, 256]"), encoding="utf-8")
+    where = ["--runs", str(tmp_path / "runs"), "--steps", "640"]
+    assert main(["train", str(before), "--name", "older", *where]) == 0
+    capsys.readouterr()
+    assert main(["train", str(today), "--name", "newer", "--from", "older", *where]) == 0
+    said = capsys.readouterr().out
+    assert "model.policy = [256, 256, 256], model.value = [256, 256, 256]: older's own size" in said
+    newer = RunFolder(tmp_path / "runs" / "newer")
+    assert newer.load_settings().model.policy == newer.load_settings().model.value == (256, 256, 256)
+    assert newer.complete_checkpoints() and "Starting from older" in newer.log.read_text(encoding="utf-8")
+    # A wrong path is refused before anything is made.
+    wrong = tmp_path / "wrong.toml"
+    wrong.write_text(text.replace(MESHES.as_posix(), (tmp_path / "none").as_posix()), encoding="utf-8")
+    assert main(["train", str(wrong), "--name", "fixed", "--from", "older", *where]) == 1
+    assert "Nothing was made." in capsys.readouterr().err and not (tmp_path / "runs" / "fixed").exists()
+    # A bot such a start left behind (as older versions did), then the file corrected, as the refusal says.
+    RunFolder.create(tmp_path / "runs", "fixed", wrong, {"run": "older", "at": None})
+    assert main(["resume", "fixed", *where]) == 1
+    assert "it reads the file it was started from again if that changed" in capsys.readouterr().err
+    wrong.write_text(text, encoding="utf-8")
+    assert main(["resume", "fixed", *where]) == 0
+    said = capsys.readouterr().out
+    assert "it starts with the new settings, but with model.policy = [256, 256, 256]" in said
+    fixed = RunFolder(tmp_path / "runs" / "fixed")
+    assert fixed.complete_checkpoints() and "Starting from older" in fixed.log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("preset", PRESETS, ids=[p.stem for p in PRESETS])

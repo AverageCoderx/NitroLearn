@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>html, body { background: #141413; color: #F3F1EC; }</style>
+<style>html, body { background: #080A0D; color: #F8F9FA; }</style>
 <!--NOTICES-->
 <title></title>
+<!--FAVICON-->
 <script>
 /*GUARD*/
 </script>
@@ -44,7 +45,7 @@
     // ready some time after the page has loaded.
     const poll = () => window.pywebview && window.pywebview.api && window.pywebview.api.viewer_poll;
     for (let waited = 0; !poll() && waited < 10000; waited += 100) await new Promise((done) => setTimeout(done, 100));
-    if (!poll()) return notice("This page shows a live game only in the window that “nitro watch NAME --live” opens. Run that command to watch live.");
+    if (!poll()) return notice("This game can only be watched live in NitroLearn. Open NitroLearn, then press Watch it play and Watch live.");
     options.live = (cursor) => window.pywebview.api.viewer_poll(cursor);
     // A live game's scene is built once its first frames are here: the first picture is due from then.
     NV.on("building", () => guard.arm());

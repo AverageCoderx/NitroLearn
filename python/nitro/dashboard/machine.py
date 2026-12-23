@@ -7,10 +7,15 @@ import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
+from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any
+
+from nitro import nvidia_smi
+from nitro.config import NitroConfig
 
 _CUDA = re.compile(r"""^cuda\s*(?::[^=]*)?=\s*['"]([\d.]+)['"]""", re.MULTILINE)
 
@@ -51,6 +56,39 @@ def graphics_card() -> bool | None:
     if built is None:
         return None
     return built and nvidia_driver()
+
+
+@cache
+def rtx_card() -> bool:
+    """Whether training here runs on an NVIDIA RTX card (the 20 series or newer), whose half precision (FP16)
+    is fast. With several cards, all of them: training may take any."""
+    smi = nvidia_smi.find() if graphics_card() else None
+    if smi is None:
+        return False
+    try:
+        done = subprocess.run(
+            [smi, "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True, text=True, errors="replace", timeout=10, check=False,
+            stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return False
+    names = [line for line in done.stdout.splitlines() if line.strip()] if done.returncode == 0 else []
+    return bool(names) and all(re.search(r"\bRTX\b", name) for name in names)
+
+
+def new_bot_precision(
+    config: NitroConfig, sizes: Sequence[Sequence[int]] = (), other: bool = False
+) -> str | None:
+    """The precision a new bot from one of NitroLearn's own settings files gets on this PC in place of the
+    file's: fp16 with an RTX card and layers of 512 or more, else None (the file's own). `sizes`: the layers
+    asked for, when not the file's; `other`: it starts from another bot, whose precision it keeps. Measured on
+    two RTX cards with the 1v1 starter: 1.2 and 1.5 times as fast, no difference seen in what it learned."""
+    model = config.model
+    layers = [size for part in sizes or (model.shared, model.policy, model.value) for size in part]
+    if config.run.precision != "fp32" or config.run.device == "cpu" or other or max(layers, default=0) < 512:
+        return None
+    return "fp16" if rtx_card() else None
 
 
 def facts() -> dict[str, Any]:

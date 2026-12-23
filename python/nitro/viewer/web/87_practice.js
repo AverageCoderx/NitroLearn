@@ -102,10 +102,7 @@ NV.practice = (() => {
     el.editor.append(el.field, inputs, el.saveStart);
     el.result = make("div", "nv-practice-result");
     el.result.hidden = true;
-    el.command = make("code", "nv-practice-command");
-    el.copy = make("button", "nv-menu-action", "Copy command");
-    el.copy.type = "button";
-    el.result.append(make("p", "nv-practice-text"), el.command, el.copy);
+    el.result.append(make("p", "nv-practice-text"));
     el.panel.append(head, el.intro, el.moment, el.editorOpen, el.editor, el.result);
     NV.host.append(el.panel);
     on(el.open, "click", () => toggle(el.panel.hidden));
@@ -113,7 +110,6 @@ NV.practice = (() => {
     on(el.moment, "click", practiseMoment);
     on(el.editorOpen, "click", () => openEditor(!el.editor.hidden ? false : true));
     on(el.saveStart, "click", saveEdited);
-    on(el.copy, "click", () => navigator.clipboard && navigator.clipboard.writeText(el.command.textContent));
     fieldEvents();
     if (data.moments && data.moments.values) {
       floats(data.moments.values).then((values) => {
@@ -129,13 +125,35 @@ NV.practice = (() => {
     el.intro.textContent = moments
       ? "Pause where the bot should do better, follow its car, and press Practice this moment: its games can " +
         "start from there. Or place the car and the ball yourself."
-      : "This recording keeps no exact moments (record it with nitro watch --moments to practise moments " +
-        "of the game). You can still place a start by hand.";
+      : `${withoutMoments()} You can still place a start by hand.`;
+  }
+
+  // Why the game's own moments cannot be used, and what to do instead (the dashboard has buttons for it).
+  function withoutMoments() {
+    const inApp = NV.options && NV.options.embedded;
+    if (NV.recData && NV.recData.live) {
+      return `A live game can't do this yet. ${inApp ? "Close it, choose Record and watch, then open Practice there."
+        : "In NitroLearn, choose Record and watch instead."}`;
+    }
+    return inApp ? "This game was saved without its exact moments. Close it, choose Record and watch, then open Practice there."
+      : "This game was saved without its exact moments. In NitroLearn, choose Record and watch to make one that has them.";
   }
 
   function toggle(open) {
-    el.panel.hidden = !open;
-    if (open) NV.player.playing = false;
+    if (!open) {
+      const inside = el.panel.contains(document.activeElement);
+      el.panel.hidden = true;
+      if (inside) NV.host.focus({ preventScroll: true });
+      return;
+    }
+    NV.ui.toggleMenu(false);
+    NV.ui.closeCamSettings();
+    NV.ui.closeHelp();
+    el.panel.hidden = false;
+    // A live game stops at this moment too; Go live returns to the newest one.
+    NV.player.atLive = false;
+    NV.player.playing = false;
+    NV.emit("play", { playing: false });
   }
 
   function followed() {
@@ -143,7 +161,7 @@ NV.practice = (() => {
     return Math.min(Math.max(car, 0), rec.cars - 1);
   }
 
-  // Hands the file over: to the host page when it takes it, else as a download with the command to add it.
+  // Hands the file over: to the host page when it takes it, else as a download, saying where one button does it all.
   function hand(text, what) {
     last = text;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
@@ -151,8 +169,6 @@ NV.practice = (() => {
     el.result.hidden = false;
     const said = el.result.querySelector("p");
     if (NV.options && typeof NV.options.practice === "function") {
-      el.command.textContent = "";
-      el.copy.hidden = true;
       said.textContent = "Adding\u2026";
       Promise.resolve()
         .then(() => NV.options.practice(text, { run, name }))
@@ -167,11 +183,9 @@ NV.practice = (() => {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
-    said.textContent = `${what} saved as ${name} (in your downloads). To add it to the bot's training starts, ` +
-      "run this in NitroLearn's folder (it is used from the bot's next start):";
-    const nitro = /Windows/.test(navigator.userAgent) ? ".\\nitro" : "./nitro.sh";
-    el.command.textContent = `${nitro} practice ${run || "<bot>"} "${name}" --weight 0.2`;
-    el.copy.hidden = false;
+    said.textContent = `${what} saved as ${name} (in your downloads). To add it to the bot's practice starts with one ` +
+      `button, open this game in NitroLearn instead: ${run || "the bot"}'s page, Watch it play, The last recording. ` +
+      "Then press Practice there.";
   }
 
   function practiseMoment() {
@@ -254,7 +268,7 @@ NV.practice = (() => {
       ctx.fillRect(gx, sign > 0 ? gy - FIELD.depth * SCALE : gy, 2 * FIELD.goal * SCALE, FIELD.depth * SCALE);
     }
     const [bx, by] = toCanvas(edit.ball);
-    ctx.fillStyle = "#F3F1EC";
+    ctx.fillStyle = "#F8F9FA";
     ctx.beginPath();
     ctx.arc(bx, by, Math.max(4, 93 * SCALE * 2.5), 0, 2 * Math.PI);
     ctx.fill();
@@ -322,5 +336,6 @@ NV.practice = (() => {
     csv,
     get last() { return last; },
     get ready() { return !!moments; },
+    get isOpen() { return !!el.panel && !el.panel.hidden; },
   };
 })();

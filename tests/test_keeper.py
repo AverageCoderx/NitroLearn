@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from nitro import keeper
+from nitro import ending, keeper
 from nitro.dashboard import winapp
 from nitro.dashboard.bots import RUNNING, STOP_REQUEST
 from nitro.runs import RunFolder
@@ -81,8 +81,21 @@ def test_a_crash_loop_stops_after_the_limit_and_says_why(setup: tuple[RunFolder,
     shown = keeper.banner(folder)
     assert shown is not None and shown["bad"]
     assert "3 crashes in a row without a new save" in shown["text"]
-    assert "exit code 3" in shown["text"]
+    assert "exit code" not in shown["text"] and state["exit_code"] == 3
     assert not (folder.root / keeper.KEEPER).exists()
+
+
+def test_the_noted_reason_comes_before_the_last_line(setup: tuple[RunFolder, Path]) -> None:
+    folder, _ = setup
+    ending.note(folder.root, "problem", "the losses are NaN.\nLower the learning rate.")
+    folder.log.write_text("press Carry on training on its page.\n", encoding="utf-8")
+    now = time.time()
+    assert "Lower the learning rate" in keeper._last_words(folder, now - 60)
+    folder.log.touch()
+    (folder.root / ending.FILE).write_text(
+        json.dumps({"how": "problem", "at": now - 90, "why": "older"}), encoding="utf-8"
+    )
+    assert keeper._last_words(folder, now - 60) == "press Carry on training on its page."
 
 
 def test_a_new_save_resets_the_count(setup: tuple[RunFolder, Path]) -> None:
@@ -300,7 +313,7 @@ def test_a_trainer_killed_mid_iteration_starts_again_and_ends_as_if_never_stoppe
     out, _ = kept.communicate(timeout=900)
     text = out.decode()
     assert kept.returncode == 0, text
-    assert "Auto restart: training stopped unexpectedly (exit code" in text
+    assert "Auto restart: training stopped unexpectedly" in text
     state = keeper.read_state(folder)
     assert not state["armed"]
     assert [e["kind"] for e in state["events"]] == ["crash"]

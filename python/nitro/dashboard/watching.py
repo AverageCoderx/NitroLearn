@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import dataclasses
 import functools
 import gzip
 import json
@@ -27,10 +28,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from nitro import viewer
+from nitro import problems, viewer
 from nitro.config.loader import ConfigError
-from nitro.dashboard import bots, winapp
-from nitro.dashboard.jobs import CONSOLE, Jobs, read_console
+from nitro.dashboard import bots, describe, winapp
+from nitro.dashboard.jobs import CONSOLE, JOB_TOKEN, Jobs, read_console
+from nitro.dashboard.safe import safe as _safe
 from nitro.runs import RunFolder
 
 if TYPE_CHECKING:
@@ -44,6 +46,7 @@ SCORED = "scored"  # a real game scored with the bot's rewards (`nitro score-rep
 KEPT = "recordings"
 KEEP_RECORDINGS = 5
 KEEP_BYTES = 48 * 1024 * 1024
+WATCHED = "watched.json"  # in the bot's folder: when a live game of it last began to play
 SUFFIX = ".nlrec"  # nitro.viewer.recording.SUFFIX (that module loads numpy, which this process may not need)
 SECONDS = (5, 600)  # the shortest and the longest game recorded from here
 # A page that asks late gets at most this many chunks in one answer (about 20 seconds of play).
@@ -57,19 +60,6 @@ _ASSETS: dict[str, Callable[[], str]] = {
 _IDENT = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,63}$")
 _STEPS = re.compile(r" at ([0-9][0-9,]*) agent steps$")
 _arenas: dict[str, str] = {}  # meshes folder -> its arena as the viewer reads it
-
-
-def _safe(method: Callable[..., Any]) -> Callable[..., Any]:
-    """`nitro.dashboard.api._safe` (a problem comes back as {"error": ...}), found when called: that module
-    imports this one."""
-
-    @functools.wraps(method)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        from nitro.dashboard import api
-
-        return api._safe(method)(*args, **kwargs)
-
-    return wrapped
 
 
 def pieces(text: str, piece: int) -> dict[str, Any]:
@@ -96,6 +86,7 @@ class Live:
     reader: feed.Reader
     console_from: int  # where this game's notices begin in the bot's console file
     checked: float = field(default_factory=time.monotonic)  # when the bot's folder was last seen
+    seen: bool = False  # whether WATCHED was written for this game
     notices: threading.Thread | None = None  # copies the process's notices into the console file
 
     def __post_init__(self) -> None:
@@ -255,7 +246,8 @@ class Watching:
             moments = practice.read_moments(text)
             practice.add(folder, moments, None if weight is None else float(weight))
         except (practice.PracticeError, ConfigError) as err:
-            return {"error": f"nothing was added: {err}"}
+            found = problems.from_error(err)
+            return dataclasses.replace(found, text=f"Nothing was added. {found.text}").view()
         total = practice.count(folder)
         return {
             "added": len(moments),
@@ -424,7 +416,12 @@ class Watching:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+                env={
+                    **os.environ,
+                    "PYTHONUNBUFFERED": "1",
+                    "PYTHONIOENCODING": "utf-8",
+                    JOB_TOKEN: "",  # its notices are for the window
+                },
                 creationflags=flags,
             )
             assert process.stdout is not None
@@ -448,11 +445,17 @@ class Watching:
         if live.reader.closed:
             live.noticed(2.0)  # its last notices, which say why it stopped
             text, _ = read_console(live.folder, live.console_from)
-            lines = [line for line in text.split("\n$ nitro ", 1)[0].splitlines() if line.strip()]
-            why = "\n".join(lines[-6:]) or "it stopped; the Console tab may say why"
-            return {"state": "ended", "bot": live.bot, "why": why}
+            said = text.split("\n$ nitro ", 1)[0]
+            problem = problems.from_output(said, live.process.poll(), live.bot)
+            if other := _other_networks(text):
+                problem = dataclasses.replace(problem, text=other)
+            return {"state": "ended", "bot": live.bot, **problem.view("why")}
         if header is None:
             return {"state": "starting", "bot": live.bot}
+        if not live.seen:
+            live.seen = True
+            with contextlib.suppress(OSError):  # only the page's Watch it play sector reads it
+                (live.folder / WATCHED).write_text(json.dumps({"at": time.time()}), encoding="utf-8")
         return {"state": "playing", "bot": live.bot, "data": header}
 
     def viewer_poll(self, cursor: int = 0) -> dict[str, Any]:
@@ -495,6 +498,19 @@ class Watching:
     def _window_closed(self) -> None:
         """The dashboard's window has closed: the live game ends with it."""
         self._end_live()
+
+
+def _other_networks(text: str) -> str:
+    """For a game that did not start because settings its saved networks depend on were changed: that, in
+    plain words ("" for any other reason). The whole lines are in the Console tab."""
+    found = re.findall(r"(\w+\.\w+): was (.+?) when the run was saved, and its saved networks only fit", text)
+    if not found:
+        return ""
+    names = "; ".join(f"{describe.title(path) or path} (it was {was})" for path, was in dict(found).items())
+    return (
+        "Its settings file was changed where its trained networks cannot follow. Its saves are safe. Put "
+        f"this back, then watch it again: {names}."
+    )
 
 
 def _seed() -> int:

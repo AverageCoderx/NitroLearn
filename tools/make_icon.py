@@ -1,11 +1,12 @@
-"""Makes NitroLearn's app icon from the logo: `python/nitro/brand/icon.ico` (Windows: the window, the taskbar
-and the shortcuts) and `python/nitro/brand/icon.png` (256 px, for the other systems).
+"""Makes NitroLearn's app icon from `python/nitro/brand/icon.svg`: `icon.ico` beside it (Windows: the window,
+the taskbar and the shortcuts) and `icon.png` (256 px, for the other systems).
 
     python tools/make_icon.py
 
-Each size is drawn from the vector logo by Playwright's Chromium (so small sizes stay sharp), then packed
-here with the standard library: the sizes under 256 px as 32-bit bitmaps with an alpha channel (what every
-Windows component reads), 256 px as PNG (as Windows' own icons do).
+Each size is drawn from the vector icon by Playwright's Chromium (so small sizes stay sharp), up to 32 px from
+`icon-small.svg`, whose N fills more of its plate. They are packed here with the standard library: the sizes
+under 256 px as 32-bit bitmaps with an alpha channel (what every Windows component reads), 256 px as PNG (as
+Windows' own icons do).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BRAND = ROOT / "python" / "nitro" / "brand"
 SIZES = (16, 24, 32, 48, 64, 128, 256)
+SMALL_TO = 32  # this size and smaller are drawn from icon-small.svg
 PNG_FROM = 256  # this size and larger are stored as PNG inside the .ico
 
 # Draws the SVG at n x n pixels and returns its RGBA bytes (not premultiplied), row by row from the top.
@@ -36,7 +38,7 @@ _DRAW = """async ([svg, n]) => {
 
 
 def render(svg: str, sizes: tuple[int, ...] = SIZES) -> dict[int, bytes]:
-    """The logo drawn at each size, as RGBA bytes."""
+    """The drawing at each size, as RGBA bytes."""
     from playwright.sync_api import sync_playwright
 
     drawn: dict[int, bytes] = {}
@@ -107,8 +109,12 @@ def ico(images: dict[int, bytes]) -> bytes:
 
 
 def main() -> int:
-    svg = (BRAND / "logo.svg").read_text(encoding="utf-8").strip()
-    images = render(svg)
+    images = {}
+    for name, sizes in (
+        ("icon-small.svg", tuple(n for n in SIZES if n <= SMALL_TO)),
+        ("icon.svg", tuple(n for n in SIZES if n > SMALL_TO)),
+    ):
+        images |= render((BRAND / name).read_text(encoding="utf-8").strip(), sizes)
     (BRAND / "icon.ico").write_bytes(ico(images))
     (BRAND / "icon.png").write_bytes(png(images[256], 256))
     print(f"wrote {BRAND / 'icon.ico'} ({', '.join(map(str, SIZES))} px) and {BRAND / 'icon.png'}")

@@ -100,6 +100,20 @@ def write(path: Path, data: dict[str, Any]) -> None:
     partial.replace(path)
 
 
+def truncate(path: Path, agent_steps: int) -> None:
+    """Drops the ratings and anchors made after `agent_steps`: a run that went back to an earlier save trains
+    those steps anew."""
+    data = read(path)
+    kept = {key: [e for e in entries if not _after(e, agent_steps)] for key, entries in data.items()}
+    if kept != data:
+        write(path, kept)
+
+
+def _after(entry: Any, agent_steps: int) -> bool:
+    steps = entry.get("agent_steps") if isinstance(entry, dict) else None
+    return isinstance(steps, int) and steps > agent_steps
+
+
 def rate(
     data: dict[str, Any],
     agent_steps: int,
@@ -130,9 +144,29 @@ def rate(
     return entry
 
 
+def one_scale(data: dict[str, Any]) -> dict[str, Any]:
+    """The part of `data` on the newest rating's scale. Ratings share a scale when their matches lead to the
+    same first anchor; a bot whose old anchors are all gone (deleted saves) starts a new scale at 0, which the
+    older ratings are not on."""
+    if not data["ratings"]:
+        return data
+    links: dict[int, set[int]] = {}
+    for rating in data["ratings"]:
+        for match in rating.get("matches", []):
+            links.setdefault(rating["agent_steps"], set()).add(match["anchor"])
+            links.setdefault(match["anchor"], set()).add(rating["agent_steps"])
+    newest = max(r["agent_steps"] for r in data["ratings"])
+    seen, todo = {newest}, [newest]
+    while todo:
+        new = links.get(todo.pop(), set()) - seen
+        seen |= new
+        todo += new
+    return {key: [e for e in data[key] if e["agent_steps"] in seen] for key in ("anchors", "ratings")}
+
+
 def chart(path: Path) -> dict[str, Any] | None:
     """The dashboard's strength chart: rating against agent steps, with the 95% band and the anchors."""
-    data = read(path)
+    data = one_scale(read(path))
     if not data["ratings"]:
         return None
     return {
@@ -191,6 +225,9 @@ def lines(data: dict[str, Any]) -> list[str]:
     """The anchors and ratings in words (`nitro strength`)."""
     if not data["anchors"]:
         return ["No anchors yet: switch strength.anchors on; the first save after that is the first anchor."]
+    older = len(data["ratings"])
+    data = one_scale(data)
+    older -= len(data["ratings"])
     out = ["Anchors (fixed points of the scale):"]
     out += [f"  {a['agent_steps']:,} agent steps: {a['rating']:.0f}" for a in data["anchors"]]
     if data["ratings"]:
@@ -199,5 +236,10 @@ def lines(data: dict[str, Any]) -> list[str]:
             f"  {r['agent_steps']:,} agent steps: {r['rating']:.0f} ({r['low']:.0f} to {r['high']:.0f})"
             for r in data["ratings"]
         ]
+    if older:
+        out.append(
+            f"{older} rating(s) on another scale are left out: the saves they were measured against are "
+            "gone. They stay in strength.json."
+        )
     out.append("400 more means about ten goals for every one against. For your own reading of the run.")
     return out

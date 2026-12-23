@@ -10,7 +10,6 @@ again."""
 from __future__ import annotations
 
 import contextlib
-import functools
 import http.client
 import json
 import os
@@ -23,9 +22,10 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
-from nitro import update
+from nitro import problems, update
 from nitro.dashboard import edits, winapp
 from nitro.dashboard.jobs import CONSOLE, Jobs, read_console
+from nitro.dashboard.safe import safe as _safe
 
 UPDATE = ".update"  # the jobs list's name for an update
 RESULT = "result.json"
@@ -34,7 +34,11 @@ NOTICE = "update_check.json"  # in runs/.dashboard: when GitHub was asked, its a
 EVERY = 20 * 3600  # the check when the dashboard opens asks GitHub at most this often (seconds)
 CHECK_PREF = "check_updates"  # App settings' switch for that check (on unless set to false)
 _ASKING = threading.Lock()  # one check at a time, however many asks come
-_WHAT = {".build": "the build of NitroLearn", ".convert": "the replay conversion"}
+_WHAT = {
+    ".build": "the build of NitroLearn",
+    ".convert": "the replay conversion",
+    ".ladder": "the ladder's round of matches",
+}
 
 
 def core_stale(project: Path) -> bool:
@@ -53,18 +57,6 @@ def core_stale(project: Path) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode != 0
-
-
-def _safe(method: Callable[..., Any]) -> Callable[..., Any]:
-    """`nitro.dashboard.api._safe`, looked up when called: that module loads this one."""
-
-    @functools.wraps(method)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        from nitro.dashboard.api import _safe as safe
-
-        return safe(method)(*args, **kwargs)
-
-    return wrapped
 
 
 def ask_github() -> update.Release:
@@ -93,6 +85,7 @@ class Updating:
     _jobs: Jobs
     _window: Any
     _prefs: Callable[[], dict[str, Any]]
+    _runs_gone: Callable[[], bool]
 
     def _update_folder(self) -> Path:
         return self._runs / ".dashboard" / "update"
@@ -100,11 +93,11 @@ class Updating:
     @_safe
     def update_check(self) -> dict[str, Any]:
         """Asks GitHub whether a newer NitroLearn is out (App settings' button); the answer is kept for the
-        Garage's notice too."""
+        Bots page's notice too."""
         try:
             found = update.check(self._project)
         except update.UpdateError as err:
-            return {"error": str(err)}
+            return problems.Problem(str(err), err.details).view()
         self._keep_notice({**self._kept_notice(), "checked": time.time(), "release": asdict(found.release)})
         return {**found.view(), "finish_on_close": update.WINDOWS, "busy": self._update_busy()}
 
@@ -120,6 +113,8 @@ class Updating:
         return data if isinstance(data, dict) else {}
 
     def _keep_notice(self, data: dict[str, Any]) -> None:
+        if self._runs_gone():  # an empty folder in its place would look like a first start
+            return
         try:
             self._notice_file().parent.mkdir(parents=True, exist_ok=True)
             edits.save(self._notice_file(), json.dumps(data, indent=1))
@@ -128,7 +123,7 @@ class Updating:
 
     @_safe
     def update_notice(self) -> dict[str, Any]:
-        """Whether a newer NitroLearn is out, for the Garage's notice and App settings' dot. The page asks
+        """Whether a newer NitroLearn is out, for the Bots page's notice and App settings' dot. The page asks
         when it opens and every hour; GitHub is asked only when the last ask is EVERY seconds old (or its time
         is in the future), and a failed ask says nothing: the answer kept from before stands. "state" is
         "off" (App settings turned the check off), "unknown" (no answer yet), or the release's "newer",
@@ -165,9 +160,14 @@ class Updating:
 
     @_safe
     def update_not_now(self, version: str) -> dict[str, Any]:
-        """Not now on the Garage's notice: no notice for `version` again, only for a later one."""
+        """Not now on the Bots page's notice: no notice for `version` again, only for a later one."""
         self._keep_notice({**self._kept_notice(), "not_now": str(version)})
         return {"not_now": str(version)}
+
+    @_safe
+    def update_busy(self) -> dict[str, Any]:
+        """Why an update cannot start now, "" when it can: asked again while App settings shows a reason."""
+        return {"busy": self._update_busy()}
 
     def _update_busy(self) -> str:
         """Why an update cannot start now: a bot trains, or a command started here still runs."""
@@ -214,10 +214,26 @@ class Updating:
             return {"state": "running", "text": text, "next": end}
         result = self._update_result()
         if job.code != 0 and not result.get("error"):
-            lines = [line for line in text.splitlines() if line.strip()]
-            result["error"] = lines[-1] if lines else f"It stopped with code {job.code}."
+            whole = read_console(self._update_folder(), 0)[0]
+            found = problems.from_output(whole, job.code)
+            if found.text in (problems.FAULT, problems.CLOSED):
+                text_said = (
+                    "The update stopped. Your bots are safe. Try again, or install the newest NitroLearn "
+                    "into the same folder."
+                )
+                found = problems.Problem(text_said, found.details, [problems.REPAIR])
+            result |= found.view()
         failed = bool(result.get("error")) or result.get("installer") == "failed"
-        return {"state": "failed" if failed else "done", "text": text, "next": end, "result": result}
+        out = {"state": "failed" if failed else "done", "text": text, "next": end, "result": result}
+        if failed:
+            if result.get("installer") == "failed":
+                result.setdefault(
+                    "error", "The update is in, but its last step did not finish. Your bots are safe."
+                )
+                result.setdefault("actions", [problems.REPAIR])
+            out |= {"why": result["error"], "details": result.get("details", "")}
+            out["actions"] = result.get("actions", [])
+        return out
 
     def _update_result(self) -> dict[str, Any]:
         """What the last update wrote of itself (`nitro update --result`), or {}."""

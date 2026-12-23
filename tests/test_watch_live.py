@@ -230,6 +230,7 @@ def test_the_live_command_plays_into_its_window_until_it_is_closed(
     data = layouts.from_page(seen["text"])
     assert data["live"] is True and data["title"] == "my-bot at 500 agent steps" and data["cars"] == 2
     assert "played live" in data["subtitle"] and "Each new save takes over" in data["subtitle"]
+    assert data["short"] == "1v1, against itself"
     assert frames_of(seen["chunks"][0]).shape == (1, WIDTH)
     assert [chunk["title"] for chunk in seen["chunks"] if "title" in chunk] == ["my-bot at 900 agent steps"]
     assert not [thread for thread in threading.enumerate() if thread.name == "nitro-live-game"], (
@@ -371,7 +372,7 @@ def test_a_live_page_opened_without_its_window_says_so(tmp_path: Path) -> None:
             tab = open_tab(browser, problems)
             tab.goto(file.as_uri())
             notice = tab.wait_for_selector(".nv-notice", timeout=60_000)
-            assert "nitro watch NAME --live" in notice.inner_text()
+            assert "Open NitroLearn, then press Watch it play" in notice.inner_text()
             assert tab.evaluate("NV.frames === undefined"), "the viewer was not started"
         finally:
             browser.close()

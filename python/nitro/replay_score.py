@@ -20,6 +20,7 @@ from nitro import _core, replays
 from nitro.config import NitroConfig
 from nitro.envs import core_settings, probe_config
 from nitro.runs import numbered
+from nitro.typed import COMMAND, in_window
 from nitro.viewer import recording as layouts
 
 RECORDINGS = (".rlpr", ".rlpr.zst")
@@ -36,8 +37,8 @@ def _store_file(source: Path) -> Path:
     if found is not None:
         return found[0]
     raise ScoreError(
-        f"{source.name} has not been converted yet: convert its folder first with  nitro convert-replays "
-        f'"{source.parent}"'
+        f'{source.name} has not been converted yet: convert its folder first: "{source.parent}"'
+        + ("" if in_window() else f'\nThe command: {COMMAND} convert-replays "{source.parent}"')
     )
 
 

@@ -94,7 +94,7 @@ def test_both_save_layouts_are_read(tmp_path: Path) -> None:
     assert learn.kind == "rlgym-learn" and learn.steps == 654321 and learn.iterations == 12
     assert [w.shape for w, _ in learn.policy] == [(32, 89), (24, 32), (90, 24)]
     assert learn.returns == (0.1, 3200.0, 801) and learn.critic_optim is not None
-    with pytest.raises(ri.RlgymImportError, match="no RLGym-PPO save"):
+    with pytest.raises(ri.RlgymImportError, match=r"is not there\. Choose the folder your bot saves into"):
         ri.read_save(tmp_path / "project")
 
 
@@ -267,6 +267,14 @@ def test_a_refused_import_writes_nothing(tmp_path: Path) -> None:
     report = ri.import_bot(checkpoint, source, "ported", tmp_path / "runs", meshes=MESHES)
     assert report.run is None and report.plan.refused
     assert not (tmp_path / "runs").exists()
+
+
+def test_a_wrong_project_folder_or_name_is_said_plainly(tmp_path: Path) -> None:
+    checkpoint = fixture.write(tmp_path / "save", 89)
+    with pytest.raises(ri.RlgymImportError, match="project folder nothere is not there"):
+        ri.import_bot(checkpoint, tmp_path / "nothere", "ported", tmp_path / "runs")
+    with pytest.raises(ri.RlgymImportError, match="letters, digits"):
+        ri.import_bot(checkpoint, tmp_path, "my bot", tmp_path / "runs")
 
 
 def test_the_command_prints_why_it_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

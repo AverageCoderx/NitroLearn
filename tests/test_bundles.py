@@ -305,7 +305,7 @@ class Recorder:
         self.site = site
         self.torch: str | None = None
 
-    def __call__(self, command: Any, check: bool = True, minutes: float | None = None, what: str = "") -> int:
+    def __call__(self, command: Any, check: bool = True, minutes: float | None = None, **_: Any) -> int:
         command = [str(part) for part in command]
         self.commands.append(command)
         for part in command:
@@ -316,7 +316,14 @@ class Recorder:
                 (self.site / "nitro" / "_core.abi3.so").write_bytes(b"core")
         return 0
 
-    def output(self, command: Any, minutes: float | None = None, env: Any = None, heartbeat: str = "") -> Any:
+    def output(
+        self,
+        command: Any,
+        minutes: float | None = None,
+        env: Any = None,
+        heartbeat: str = "",
+        writes_gb: float | None = None,
+    ) -> Any:
         """Stands in for run_output (the PyTorch install)."""
         return steps.Ran(self(command, minutes=minutes))
 
@@ -430,8 +437,9 @@ def test_the_release_files_beside_the_setup_are_used_and_another_versions_are_no
 def test_a_release_file_that_does_not_match_its_hash_is_refused(tmp_path: Path) -> None:
     (tmp_path / "a.zip").write_bytes(b"changed")
     release = steps.Release("1.2.0", "file:///nowhere/", tmp_path, {"a.zip": "0" * 64})
-    with pytest.raises(steps.Stop, match="does not match the release's SHA-256 hash"):
+    with pytest.raises(steps.Stop, match=r"a\.zip beside the installer is damaged") as stopped:
         release.get("a.zip", tmp_path / "out" / "a.zip")
+    assert "SHA-256" in stopped.value.detail
     assert steps.release_folder(tmp_path, None) is None
     (tmp_path / "release-files").mkdir()
     assert steps.release_folder(tmp_path, None) == tmp_path / "release-files"

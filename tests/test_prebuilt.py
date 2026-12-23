@@ -78,7 +78,7 @@ def test_export_copies_the_ready_made_bot_program_without_cargo(
     monkeypatch.undo()
     monkeypatch.setattr(export, "_cargo", lambda: None)
     exe, message = export._bot_program(root)
-    assert exe is None and "Run the installer again" in message
+    assert exe is None and "Repair NitroLearn" in message
     assert "Tools to build your own Rust rewards" in message
 
 
@@ -95,7 +95,7 @@ def test_the_replay_converters_use_the_ready_made_ones_without_cargo(
     monkeypatch.setattr(replays, "NITRO_REPLICAR_ROOT", root / ".scratch" / "nitro-replicar")
     monkeypatch.setattr(replays, "find_cargo", lambda: None)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("nothing is built"))
-    with pytest.raises(replays.ReplayError, match=r"cargo is needed.*run the installer again"):
+    with pytest.raises(replays.ReplayError, match=r"cargo is needed.*repair NitroLearn"):
         replays.replicar_tool()
     with pytest.raises(replays.ReplayError, match="cargo is needed"):
         replays.nitro_replicar_tool()

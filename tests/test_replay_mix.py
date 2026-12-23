@@ -215,7 +215,7 @@ def test_a_replay_folder_that_is_not_here_is_named_and_copies_nothing(
     assert refusal and mix._pool is None and not mix.notices, "found without starting anything"
     assert refusal == (
         f"replay_mix: no converted 1v1 replays: {shown(gone)} is not here (packs do not carry replay "
-        "folders). Copy the replays there (or point replay_mix.replays at where they are)."
+        "folders). Copy the replays there, or choose the folder they are in."
     )
     with caplog.at_level(logging.WARNING, logger="nitro"):
         assert mix.learn(update(8)) is None and mix.learn(update(8)) is None
@@ -225,15 +225,15 @@ def test_a_replay_folder_that_is_not_here_is_named_and_copies_nothing(
     assert shown(gone) in why and shown(gone).endswith(str(Path("runs", "replays", "kickoffs-1v1")))
     assert why == (
         f"replay_mix: no converted 1v1 replays: {shown(gone)} is not here (packs do not carry replay "
-        "folders); training goes on without copying replays. Copy the replays there (or point "
-        "replay_mix.replays at where they are) and start the bot again."
+        "folders); training goes on without copying replays. Copy the replays there, or "
+        "choose the folder they are in and start the bot again."
     ), "the folder named once"
     assert str(tmp_path) not in why, "no folder of this PC in the message"
     mix.close()
     here = ReplayMix(config, model, OBS, torch.device("cpu"), fp16=False)
     assert here.missing() == (
-        f"replay_mix: no converted 1v1 replays: {shown(gone)} is not here. Copy the replays there (or point "
-        "replay_mix.replays at where they are)."
+        f"replay_mix: no converted 1v1 replays: {shown(gone)} is not here. Copy the replays there, or choose "
+        "the folder they are in."
     )
     # One folder here without replays and one gone: each named once.
     empty = tmp_path / "empty"

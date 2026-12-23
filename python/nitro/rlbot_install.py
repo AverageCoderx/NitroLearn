@@ -41,11 +41,10 @@ MIN_BYTES = 100_000
 MAX_BYTES = 200_000_000
 DOWNLOAD_MINUTES = 10
 TMP = PROJECT / ".tmp" / "rlbot"  # the download waits here while RLBot's installer runs
-# Said whenever a download fails or stalls; the same words as the installer's (tools/install_steps.py).
+# Said whenever a download fails or stalls: in setup, in the window and in a terminal alike.
 DOWNLOAD_HINT = (
-    "Check the internet connection. Antivirus web shields (HTTPS scanning) and company proxies often hold "
-    "back or block downloads like these: allow this folder in your antivirus (or pause its web shield for "
-    "the install), then run the installer again. What was already downloaded is kept."
+    "Check the internet connection, then try again. An antivirus or a work or school network can also block "
+    "downloads like these: allow NitroLearn's folder in your antivirus."
 )
 NOT_WINDOWS = (
     f"RLBot v5's installer is for Windows. To play bots in Rocket League, see {SITE} for how to run RLBot "
@@ -58,8 +57,17 @@ MSI_CANCELLED = 1602
 MSI_ALREADY = 1638  # another version is installed already
 
 
+# Said when what was downloaded is something else.
+NOT_IT = f"The download was not RLBot's installer, so nothing from it was run. Get RLBot from {SITE}."
+
+
 class RLBotInstallError(RuntimeError):
-    """The installer could not be fetched, or is not what was expected; the message says what to do."""
+    """The installer could not be fetched, or is not what was expected; the message says what to do, `details`
+    what exactly went wrong."""
+
+    def __init__(self, text: str, details: str = "") -> None:
+        super().__init__(text)
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -119,14 +127,16 @@ def download(
                 parts.append(chunk)
                 received += len(chunk)
                 if received > MAX_BYTES:
-                    raise RLBotInstallError(f"{url} is far bigger than RLBot's installer: nothing was run.")
+                    raise RLBotInstallError(NOT_IT, f"{url} is far bigger than RLBot's installer")
                 if time.monotonic() > deadline:
                     raise RLBotInstallError(
-                        f"The download of RLBot's installer was stopped after {minutes:g} minutes without "
-                        f"finishing. {DOWNLOAD_HINT}"
+                        f"The download took too long, so it was stopped. {DOWNLOAD_HINT}",
+                        f"{url}: stopped after {minutes:g} minutes",
                     )
     except (urllib.error.URLError, OSError) as err:
-        raise RLBotInstallError(f"{url} could not be downloaded ({err}). {DOWNLOAD_HINT}") from None
+        raise RLBotInstallError(
+            f"Its installer could not be downloaded. {DOWNLOAD_HINT}", f"{url}: {err}"
+        ) from None
     return b"".join(parts)
 
 
@@ -211,15 +221,14 @@ def install(
     try:
         data = fetch(found.url)
     except RLBotInstallError as err:
-        print(f"RLBot was not installed: {err}", flush=True)
+        if err.details:
+            print(f"Details: {err.details}", flush=True)
+        print(f"RLBot was not installed. {err}", flush=True)
         return 1
     problem = msi_problem(data, found)
     if problem is not None:
-        print(
-            f"RLBot was not installed: the download is not RLBot's installer ({problem}). Nothing from it "
-            f"was run. Try again later, or get RLBot from {SITE}.",
-            flush=True,
-        )
+        print(f"Details: {problem}", flush=True)
+        print(f"RLBot was not installed. {NOT_IT}", flush=True)
         return 1
     tmp.mkdir(parents=True, exist_ok=True)
     msi = tmp / "rlbot-v5-installer.msi"
@@ -229,25 +238,27 @@ def install(
         code = run(msi)
     except OSError as err:
         code = -1
-        print(f"Windows Installer could not be started ({err}).", flush=True)
+        print(f"Details: Windows Installer could not be started: {err}", flush=True)
     finally:
         msi.unlink(missing_ok=True)
     if code == MSI_CANCELLED:
-        print("RLBot's installer was cancelled.", flush=True)
+        print("RLBot's installer was cancelled, so RLBot is not installed. Nothing else changed.", flush=True)
     elif code not in (*MSI_DONE, MSI_ALREADY, -1):  # -1: said above
-        print(f"RLBot's installer ended with code {code} (see its message).", flush=True)
+        print(f"Details: RLBot's installer ended with code {code}", flush=True)
     program = find_rlbot([runs], local)
     if program is None:
-        print(
-            f"RLBot was not found after its installer. Get it from {SITE} if it did not install.", flush=True
-        )
+        if code != MSI_CANCELLED:
+            print(
+                f"RLBot's installer closed before RLBot was installed. Try again, or get RLBot from {SITE}.",
+                flush=True,
+            )
         return 1
     print(f"RLBot v5 is installed: {program}", flush=True)
     if code == 3010:
         print("Windows asks for a restart to finish RLBot's install.", flush=True)
     found_launchers = launchers(local)
     if len(found_launchers) == 1 and remember_program(runs, found_launchers[0]):
-        print("The dashboard's Open RLBot now opens it.", flush=True)
+        print("Open RLBot at the top of NitroLearn's window opens it.", flush=True)
     print(REMOVING, flush=True)
     return 0
 

@@ -24,6 +24,7 @@ def bots(runs: Path) -> None:
     make_bot(runs, "duo", BIG, saves=1)
     make_bot(runs, "slow", SLOW, saves=1)
     make_bot(runs, "new", TINY)
+    make_bot(runs, "broken", TINY + "\n[run]\nno_such_setting = 1\n", saves=1)
 
 
 def test_the_form_lists_each_bot_with_its_kind_size_and_problems_in_plain_words(tmp_path: Path) -> None:
@@ -36,6 +37,7 @@ def test_the_form_lists_each_bot_with_its_kind_size_and_problems_in_plain_words(
     assert "2v2" in found["duo"]["problems"][0]
     assert "tick_skip must match" in found["slow"]["problems"][0]
     assert found["new"]["problems"] == ["it has no save yet: train it first"]
+    assert found["broken"]["problems"] == ["its settings file has a mistake: its own page says where"]
     unchosen = {b["name"]: b for b in multimodel.candidates(runs)["bots"]}
     assert unchosen["duo"]["problems"] == [], "no game chosen yet: only a bot's own problems"
     labels = {f["path"]: f for f in multimodel.fields()}
@@ -106,6 +108,9 @@ def test_the_page_makes_a_multi_model_bot_and_its_overview_shows_the_shares(tmp_
             tab.click("#wz-kind-multi")  # the new-bot page's way in
             tab.wait_for_selector("[data-mmpick=full]")
             assert tab.is_disabled("[data-act=mm-make]"), "nothing picked yet"
+            assert (
+                tab.evaluate("getComputedStyle(document.querySelector('.mm-page .f')).display") == "flex"
+            ), "a label stands above its help"
             tab.check("[data-mmpick=full]")
             tab.check("[data-mmpick=aerial]")
             tab.wait_for_selector("[data-mmshare=aerial]")
@@ -122,6 +127,8 @@ def test_the_page_makes_a_multi_model_bot_and_its_overview_shows_the_shares(tmp_
             tab.wait_for_function("!document.querySelector('[data-act=mm-make]').disabled")
             tab.click("[data-act=mm-make]")
             tab.wait_for_selector("[role=tab][data-tab=overview]")
+            assert tab.text_content("[data-start-chip]") == "Starts from its 2 models"
+            assert tab.text_content("#bothead [data-act=start]").strip() == "Start training"
             config = RunFolder(runs / "combo").load_settings()
             assert config.selector.specialists == ("full", "aerial") and config.selector.min_share == (
                 0.0,

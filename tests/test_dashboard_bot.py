@@ -1,5 +1,5 @@
-"""A bot's page: its sectors and "next" board in each state, the number-and-colours dialog, the charts' ranges
-and pointer reading, the Console's command line, and the Tools: each command's plan, the rule of one heavy job
+"""A bot's page: its four steps and "next" board in each state, the emblem dialog, the charts' ranges and
+pointer reading, the Console's command line, and the Tools: each command's plan, the rule of one heavy job
 at a time, what is read from a command's output, and real runs on a tiny bot whose results reach the page."""
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from typing import Any
 import pytest
 
 from browser import open_bot, open_chromium, playwright_or_skip
-from nitro.dashboard import app, bots, tools
+from nitro.dashboard import app, bots, livery, tools
 from nitro.dashboard.api import Api
 from nitro.dashboard.jobs import CONSOLE, Job
+from nitro.dashboard.watching import WATCHED
 from nitro.runs import RunFolder
+from nitro.typed import COMMAND
 from test_dashboard import NEEDS_MESHES, ROOT, TINY, make_bot, wait_for
 
 BOT_TOML = """[settings]
@@ -43,6 +45,21 @@ def opened(browser: Any, api: Api, errors: list[str], source: str = "", **page_o
     return tab
 
 
+def planned(tab: Any, api: Api) -> str:
+    """The command Python would run for the open tool's dialog as it stands (the dialog itself shows none)."""
+    tool = tab.evaluate("({ bot: S.tool.bot, id: S.tool.id, options: S.tool.options })")
+    plan = api.tool_command(tool["bot"], tool["id"], tool["options"])
+    return str(plan.get("command") or plan["error"])
+
+
+def until_planned(tab: Any, api: Api, words: str) -> None:
+    for _ in range(200):
+        if tab.evaluate("!!S.tool && S.tool.ready") and words in planned(tab, api):
+            return
+        tab.wait_for_timeout(50)
+    raise AssertionError(f"not {words!r} but {planned(tab, api)!r}")
+
+
 def train(folder: RunFolder) -> None:
     """Marks the bot as training: a marker naming a live Python process (this one)."""
     marker = {"pid": os.getpid(), "started": time.time() - 100}
@@ -56,11 +73,13 @@ def minutes_of_metrics(folder: RunFolder, minutes: int) -> None:
     folder.metrics.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
 
-def rlbot_bot(project: Path, name: str) -> None:
+def rlbot_bot(project: Path, name: str, program: bool = True) -> None:
     out = project / "bots" / name
     out.mkdir(parents=True)
     (out / "bot.toml").write_text(BOT_TOML.format(name=name), encoding="utf-8")
     (out / "policy.nwt").write_bytes(b"")
+    if program:
+        (out / "nitro_bot").write_bytes(b"")
 
 
 def real_saves(folder: RunFolder, steps: tuple[int, ...] = (1000, 2000)) -> None:
@@ -88,19 +107,21 @@ def real_saves(folder: RunFolder, steps: tuple[int, ...] = (1000, 2000)) -> None
         folder.save_checkpoint(state, agent_steps, keep=5, milestone_steps=0)
 
 
-def test_the_sectors_facts_come_from_the_bots_folder(tmp_path: Path) -> None:
+def test_the_steps_facts_come_from_the_bots_folder(tmp_path: Path) -> None:
     project, runs = tmp_path / "project", tmp_path / "runs"
     folder = make_bot(runs, "racer", saves=2)
     api = Api(project, runs)
     facts = api.bot_tools("racer")
     assert facts["recorded"] is None and facts["rlbot"] is None and facts["trend"] is None
+    assert facts["watched"] is None
     assert facts["saves"] == [2000, 1000] and facts["jobs"] == {} and facts["heavy"] is None
     assert facts["network"] == {"shared": [], "policy": [16], "value": [16], "problem": ""}
 
     (folder.root / "watch.nlrec").write_bytes(b"")
-    rlbot_bot(project, "racer")
+    rlbot_bot(project, "racer", program=False)
     facts = api.bot_tools("racer")
     assert facts["recorded"]["at"] > 0, "a recorded game: the recording `nitro watch` leaves in the folder"
+    assert facts["watched"] == facts["recorded"], "a recorded game counts as watched"
     assert facts["rlbot"]["name"] == "Shown Name" and facts["rlbot"]["steps"] == 1000
     assert facts["rlbot"]["folder"] == str(project / "bots" / "racer") and not facts["rlbot"]["program"]
     (project / "bots" / "racer" / "nitro_bot").write_bytes(b"")
@@ -132,7 +153,7 @@ def test_the_trend_and_the_ranges_count_training_time(tmp_path: Path) -> None:
     assert list(everything["series"]) == ["reward_per_step"], "only the charts asked for"
 
 
-def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
+def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
     project, runs = tmp_path / "project", tmp_path / "runs"
     make_bot(runs, "fresh")
@@ -140,6 +161,25 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     train(training)
     first_minutes = make_bot(runs, "first-minutes")
     train(first_minutes)
+    first_minutes.metrics.write_text("agent_steps,iteration,steps_per_second\n", encoding="utf-8")
+    counted = make_bot(runs, "counted")
+    train(counted)
+    minutes_of_metrics(counted, 2)
+    by_steps = make_bot(runs, "by-steps")
+    text = by_steps.settings.read_text(encoding="utf-8")
+    text = text.replace("[run]\n", "[run]\ncheckpoint_steps = 200_000_000\n")
+    by_steps.settings.write_text(text, encoding="utf-8")
+    train(by_steps)
+    minutes_of_metrics(by_steps, 2)
+    mistyped = make_bot(runs, "mistyped")
+    train(mistyped)
+    minutes_of_metrics(mistyped, 2)
+    mistyped.settings.write_text('[run]\nseed = "three"\n', encoding="utf-8")
+    young = make_bot(runs, "young", saves=1)
+    train(young)
+    young.metrics.write_text("agent_steps,iteration,touches_per_minute\n9000,1,0.4\n", encoding="utf-8")
+    seen_live = make_bot(runs, "seen-live", saves=1)
+    (seen_live.root / WATCHED).write_text("{}", encoding="utf-8")
     make_bot(runs, "pending", saves=1)
     make_bot(runs, "broken").settings.write_text('[run]\nseed = "three"\n', encoding="utf-8")
     recorded = make_bot(runs, "recorded", saves=1)
@@ -147,6 +187,9 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     exported = make_bot(runs, "exported", saves=1)
     (exported.root / "watch.html").write_text("a game", encoding="utf-8")
     rlbot_bot(project, "exported")
+    unbuilt = make_bot(runs, "unbuilt", saves=1)
+    (unbuilt.root / "watch.html").write_text("a game", encoding="utf-8")
+    rlbot_bot(project, "unbuilt", program=False)
     steady = make_bot(runs, "steady", saves=1)
     (steady.root / "watch.html").write_text("a game", encoding="utf-8")
     rlbot_bot(project, "steady")
@@ -160,7 +203,8 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     def shown(tab: Any, name: str) -> tuple[list[str | None], str, str]:
         open_bot(tab, name)
         tab.wait_for_selector(f"#bothead h1:has-text('{name}')")
-        states = [tab.get_attribute(f"[data-sector='{n}']", "data-state") for n in (1, 2, 3, 4)]
+        tab.wait_for_selector("[data-botstep='3']:not([data-state=wait])")
+        states = [tab.get_attribute(f"[data-botstep='{n}']", "data-state") for n in (1, 2, 3, 4)]
         button = tab.locator("#bothead .board .btn")
         return states, tab.text_content("#bothead .board p"), button.text_content() if button.count() else ""
 
@@ -169,10 +213,11 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
         try:
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             states, text, button = shown(tab, "fresh")
-            assert states == ["done", "todo", "todo", "todo"] and "has not trained yet" in text
-            assert button == "Start training from scratch"
+            assert states == ["done", "todo", "todo", "todo"]
+            assert text.startswith("Start training. It drives at random at first; touching the ball takes")
+            assert button == "Start training"
             assert tab.get_attribute("#bothead .board .btn", "data-act") == "start"
-            assert "not started yet" in tab.text_content("[data-sector='2']")
+            assert "not started yet" in tab.text_content("[data-botstep='2']")
             assert tab.text_content("#bothead .fact") == "No save yet"
 
             states, text, button = shown(tab, "training")
@@ -182,8 +227,35 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             assert tab.locator("#bothead .actions [data-act=stop]").count() == 1
 
             states, text, button = shown(tab, "first-minutes")
-            assert states[1] == "now" and "first save comes 15 minutes into training by default" in text
-            assert button == "", "nothing to press yet"
+            assert states[1] == "now" and text.startswith("Playing its first games, 1 min so far.")
+            assert "This is normal" in text and button == "", "nothing to press yet"
+
+            states, text, button = shown(tab, "counted")
+            assert "First save in about 58 minutes, then you can watch it play." in text
+            assert "Stop and save makes one now." in text and "drives at random at first" in text
+            why = tab.get_attribute("#bothead .actions [data-act=watch]", "title")
+            assert why == (
+                "It needs a save first. First save in about 58 minutes. Stop and save makes one now."
+            )
+            assert (
+                tab.text_content("[data-why-off]")
+                == "Watch it play and Make RLBot bot come with its first save."
+            )
+
+            states, text, button = shown(tab, "by-steps")
+            assert "First save after 200M steps" in text and "minutes" not in text, "its saves go by steps"
+
+            after = "You can watch it play after its first save. Stop and save makes one now."
+            states, text, button = shown(tab, "mistyped")
+            assert states[1] == "now" and text.startswith(after), "when it saves is not known"
+            why = tab.get_attribute("#bothead .actions [data-act=watch]", "title")
+            assert why == "It needs a save first. Stop and save makes one now."
+
+            states, text, button = shown(tab, "young")
+            assert "still drives at random" in text and button == "Watch it play"
+
+            states, text, button = shown(tab, "seen-live")
+            assert states[2] == "done" and button == "Make RLBot bot", "watching live counts as watching"
 
             states, text, button = shown(tab, "pending")
             assert button == "Apply your 1 change" and text == "1 change waits until you apply it."
@@ -192,21 +264,26 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             tab.click(".modal [data-close]")
 
             states, text, button = shown(tab, "broken")
-            assert button == "Fix its settings" and "mistake" in text
+            assert button.startswith("Use the usual value") and "mistake" in text
             assert tab.locator("#bothead .board.waits").count() == 1, "hazard-marked: it waits for the user"
             tab.click("#bothead .board .btn")
-            tab.wait_for_selector("[data-tab=settings][aria-selected=true]")
+            tab.wait_for_selector(".toast >> text=That mistake is put right.")
 
             states, text, button = shown(tab, "recorded")
             assert states == ["done", "stopped", "done", "todo"] and button == "Make RLBot bot"
-            assert "Sector 2 · stopped" in tab.text_content("[data-sector='2']")
+            assert "2 · stopped" in tab.text_content("[data-botstep='2']")
             assert text == "Make its RLBot bot to play it in a real match."
-            assert "last recorded just now" in tab.text_content("[data-sector='3']")
+            assert "last watched just now" in tab.text_content("[data-botstep='3']")
 
             states, text, button = shown(tab, "exported")
             assert states == ["done", "stopped", "done", "done"] and button == "Carry on training"
-            assert "holds 1.0K steps" in tab.text_content("[data-sector='4']")
+            assert "holds 1.0K steps" in tab.text_content("[data-botstep='4']")
             assert "It is stopped at 1.0K steps" in text
+
+            states, text, button = shown(tab, "unbuilt")
+            assert states[3] == "todo" and button == "Make RLBot bot", "a folder with no program cannot play"
+            assert "bot program missing" in tab.text_content("[data-botstep='4']")
+            assert "the bot program is missing" in text
 
             states, text, button = shown(tab, "steady")
             assert states == ["done", "now", "done", "done"] and button == "", (
@@ -220,6 +297,9 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             figures = tab.locator("#bothead .figures dt").all_text_contents()
             assert figures[:5] == ["Game size", "Network", "Observation", "Tick skip", "Start"]
             assert {"Agent steps", "Speed", "This session", "Saves"} <= set(figures)
+            skip = tab.locator("#bothead .figures div:has(dt:text-is('Tick skip'))")
+            assert "times a second" in skip.get_attribute("title")
+            assert tab.get_attribute("#bothead .figures-help", "data-page") == "glossary.md"
             assert tab.text_content("[data-start-chip]") == "Started from scratch"
 
             api._rlbot_ready = lambda: False  # type: ignore[method-assign]
@@ -227,54 +307,240 @@ def test_the_sectors_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             states, text, button = shown(tab, "exported")
             assert states[3] == "now", "made, but there is no RLBot to play it in yet"
-            assert "RLBot is not found yet" in tab.text_content("[data-sector='4']")
+            assert "RLBot is not found yet" in tab.text_content("[data-botstep='4']")
             assert button == "Open RLBot" and "needs RLBot v5" in text
         finally:
             browser.close()
     assert errors == []
 
 
-def test_the_number_and_colours_are_changed_in_a_dialog_with_a_preview(tmp_path: Path) -> None:
+def test_the_emblem_and_its_colours_are_changed_in_a_dialog_with_a_preview(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
     runs = tmp_path / "runs"
     make_bot(runs, "racer")
     api = Api(tmp_path / "project", runs)
-    assert api.check_livery("7", "#C8321F", "#F3F1EC")["livery"]["ink"] == "#F3F1EC"
-    assert "too alike" in api.check_livery("7", "#C8321F", "#C8321F")["error"]
-    # Two letters or digits: digits read as a race number (7 is 07), letters are shown in capitals.
-    assert api.check_livery("ab", "#C8321F", "#F3F1EC")["livery"]["number"] == "AB"
-    assert api.check_livery("7", "#C8321F", "#F3F1EC")["livery"]["number"] == "07"
-    assert api.check_livery("R2", "#C8321F", "#F3F1EC")["livery"]["number"] == "R2"
-    assert "letters or digits" in api.check_livery("X!", "#C8321F", "#F3F1EC")["error"]
-    assert "letters or digits" in api.check_livery("XMR", "#C8321F", "#F3F1EC")["error"]
+    third = livery.marks()[3]
+    assert api.check_livery(third, "#c8321f", "#F3F1EC")["livery"]["main"] == "#C8321F"
+    assert "too alike" in api.check_livery(third, "#C8321F", "#C8321F")["error"]
+    assert "not one of NitroLearn's" in api.check_livery("7", "#C8321F", "#F3F1EC")["error"]
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
+            open_bot(tab, "racer")
+            before = api.bot("racer")["livery"]
+            assert tab.evaluate("Object.keys(EMBLEM_COLOURS)") == list(livery.COLOURS)
+            tab.click("#bh-emblem")
+            mark = livery.marks().index(before["mark"])
+            on = ".ep-grid [aria-checked=true]"
+            assert tab.locator("[data-emblem]").count() == len(livery.marks())
+            assert (
+                tab.get_attribute(on, "data-emblem") == before["mark"] and not tab.locator("#ep-auto").count()
+            )
+            assert tab.evaluate("document.activeElement.dataset.emblem") == before["mark"]
+            tab.click("#ep-save")
+            tab.wait_for_selector("#modal", state="hidden")
+            assert api.bot("racer")["livery"] == before, "nothing chosen: it stays the automatic one"
+
+            tab.click("#bh-emblem")
+            tab.keyboard.press("ArrowRight")
+            tab.keyboard.press("ArrowDown")
+            chosen = livery.marks()[mark + 8]
+            assert tab.get_attribute(on, "data-emblem") == chosen
+            assert tab.evaluate("document.activeElement.dataset.emblem") == chosen
+            assert tab.locator(".ep-grid [tabindex='0']").count() == 1
+            tab.keyboard.press("Shift+Tab")
+            assert tab.evaluate("document.activeElement.id") == "ep-save", "the keyboard stays in the dialog"
+            tab.fill("#ep-main", "#22b8a6")
+            tab.fill("#ep-second", "#22b8a6")
+            tab.wait_for_selector("#ep-error >> text=too alike")
+            tab.click("#ep-save")
+            tab.wait_for_selector("#ep-error >> text=too alike")
+            assert api.bot("racer")["livery"] == before, "refused: nothing is kept"
+
+            tab.fill("#ep-second", "#ffffff")
+            tab.click("[data-emblem-colour='#FF5FA8']")
+            tab.wait_for_function("document.querySelector('#ep-error').textContent === ''")
+            assert tab.input_value("#ep-main") == "#ff5fa8" and tab.input_value("#ep-second") == "#ffffff"
+            shown = (
+                "[...document.querySelectorAll('.ep-own input')]"
+                ".map(el => getComputedStyle(el).getPropertyValue('--shown'))"
+            )
+            assert tab.evaluate(shown) == ["#FF5FA8", "#FFFFFF"]
+            theme = "theme => { document.documentElement.dataset.theme = theme; }"
+            tab.evaluate(theme, "light")
+            assert tab.evaluate(shown) == ["#DB2777", "#080A0D"], "each box as the emblem is on this page"
+            tab.evaluate(theme, "dark")
+            assert tab.locator("#ep-show .arena").get_attribute("data-mark") == chosen
+            tab.click("#ep-save")
+            tab.wait_for_selector("#modal", state="hidden")
+            kept = {**before, "mark": chosen, "main": "#FF5FA8", "contrast": "#FFFFFF", "chosen": True}
+            assert api.bot("racer")["livery"] == kept
+            assert tab.locator("#bothead .arena").get_attribute("data-mark") == chosen
+
+            tab.click("#bh-emblem")
+            tab.click("#ep-auto")
+            tab.wait_for_selector("#modal", state="hidden")
+            assert api.bot("racer")["livery"] == before
+            tab.click("#toasts >> text=Undo")
+            tab.wait_for_function(f"S.data.livery.mark === '{chosen}'")
+            assert api.bot("racer")["livery"] == kept
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_an_emblem_shown_turned_round_keeps_its_look_when_only_the_mark_changes(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    pick = {"mark": livery.marks()[0], "main": "#22D3C5", "contrast": "#FFFFFF", "flip": True}
+    folder = make_bot(runs, "racer")
+    (folder.root / livery.AUTO).write_text(json.dumps({**pick, "bot": "racer", "id": "a"}), encoding="utf-8")
+    api = Api(tmp_path / "project", runs)
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 900, "height": 640})
+            open_bot(tab, "racer")
+            tab.click("#bh-emblem")
+            assert tab.input_value("#ep-main") == "#ffffff" and tab.input_value("#ep-second") == "#22d3c5"
+            assert tab.get_attribute(".ep-swatches [aria-checked=true]", "aria-label") == "Teal"
+            save = tab.locator("#ep-save").bounding_box()
+            assert save is not None and save["y"] + save["height"] <= 640, "Save stays on the screen"
+            tab.click(f"[data-emblem='{livery.marks()[5]}']")
+            tab.click("#ep-save")
+            tab.wait_for_selector("#modal", state="hidden")
+            now = api.bot("racer")["livery"]
+            assert (now["mark"], now["main"], now["contrast"]) == (livery.marks()[5], "#FFFFFF", "#22D3C5")
+            assert now["flip"] is False
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_the_page_shows_before_the_slow_tools_data_and_the_keyboard_keeps_its_place(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    racer = make_bot(runs, "racer", saves=1)
+    minutes_of_metrics(racer, 5)
+    train(racer)
+    api = Api(tmp_path / "project", runs)
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 1366, "height": 650})
+            tab.evaluate(
+                "() => { const real = window.__testApi; window.__testApi = new Proxy({}, {"
+                " get: (t, m) => (...a) => m === 'bot_tools' && !window.go"
+                " ? new Promise(r => { window.let = r; }).then(() => real[m](...a)) : real[m](...a)}); }"
+            )
+            open_bot(tab, "racer")
+            tab.wait_for_selector("#bh-stop")
+            assert tab.get_attribute("[data-botstep='3']", "data-state") == "wait"
+            assert "to do" not in tab.text_content("[data-botstep='4']")
+            assert tab.text_content("#bothead .board p").startswith("Training: ")
+            tab.click("#bh-emblem")  # needs nothing of what is slow
+            tab.evaluate("() => { window.go = true; window.let(); }")
+            tab.wait_for_selector(".modal .ep-grid")
+            tab.keyboard.press("Escape")
+            assert tab.get_attribute("[data-botstep='3']", "data-state") == "todo"
+
+            # New numbers redraw the head: the keyboard stays on its button, and the page where it was.
+            focused = "document.activeElement.id"
+            tab.focus("#bh-stop")
+            tab.evaluate("() => { document.querySelector('#bh-stop').old = true; window.scrollTo(0, 400); }")
+            at = tab.evaluate("window.scrollY")
+            minutes_of_metrics(racer, 9)
+            tab.evaluate("refreshBot()")
+            tab.wait_for_function("!document.querySelector('#bh-stop').old")
+            assert tab.evaluate(focused) == "bh-stop" and tab.evaluate("window.scrollY") == at > 0
+            (racer.root / bots.RUNNING).unlink()
+            tab.evaluate("refreshBot()")
+            tab.wait_for_selector("#bh-start")
+            assert tab.evaluate(focused) != "bh-start", "a second Enter never starts what it just stopped"
+
+            tab.focus("#tab-overview")
+            tab.keyboard.press("ArrowRight")
+            assert tab.evaluate(focused) == "tab-coach" and tab.evaluate("S.tab") == "overview"
+            tab.keyboard.press("Enter")
+            tab.wait_for_selector("#tab[role=tabpanel][aria-labelledby=tab-coach]")
+            assert tab.evaluate(focused) == "tab-coach"
+            tab.keyboard.press("End")
+            assert tab.evaluate(focused) == "tab-notes"
+            tab.keyboard.press("ArrowRight")
+            assert tab.evaluate(focused) == "tab-overview"
+            assert tab.locator(".tabs [tabindex='0']").get_attribute("id") == "tab-coach"
+
+            # In a short window every tab opens from the Overview with its content in view, short ones too.
+            for name in ("rewards", "starts", "notes"):
+                tab.click("#tab-overview")
+                assert tab.evaluate("window.scrollY") == 0
+                tab.click(f"#tab-{name}")
+                assert tab.locator(".tabs").bounding_box()["y"] < 100, name
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_start_with_changes_waiting_asks_to_apply_them_and_next_follows_an_edit(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    make_bot(runs, "racer")
+    make_bot(runs, "other")
+    api = Api(tmp_path / "project", runs)
+    started: list[str] = []
+    api.start = lambda name: started.append(name) or {"started": True}  # type: ignore[method-assign, func-returns-value]
     errors: list[str] = []
     with sync_api.sync_playwright() as p:
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
             open_bot(tab, "racer")
-            before = api.bot("racer")["livery"]
-            tab.click("#bothead [data-act=livery]")
-            assert tab.text_content("#lv-show .plate") == before["number"]
-            tab.fill("#lv-number", "7")
-            tab.wait_for_function("document.querySelector('#lv-show .plate').textContent === '7'")
-            tab.fill("#lv-main", "#22B8A6")
-            tab.fill("#lv-contrast", "#22B8A6")
-            tab.wait_for_selector("#lv-error >> text=too alike")
-            tab.click("[data-act=livery-save]")
-            tab.wait_for_selector("#lv-error >> text=too alike")
-            assert api.bot("racer")["livery"] == before, "refused: nothing is kept"
+            tab.wait_for_selector("#bh-start")
+            tab.evaluate("window.refreshBot = async () => {}")  # Next follows the edit itself, not a refresh
+            tab.evaluate("stage('ppo.policy_lr', '0.0002')")
+            tab.wait_for_selector("#bh-next-apply")
+            tab.click("#bh-start")
+            tab.wait_for_selector(".modal h2:has-text('Apply 1 change?')")
+            assert started == []
+            tab.click(".modal [data-close]")
 
-            tab.click(".swatch >> nth=1")  # the ready-made red on chalk
-            tab.wait_for_function("document.querySelector('#lv-error').textContent === ''")
-            assert tab.input_value("#lv-main") == "#C8321F" and tab.input_value("#lv-contrast") == "#F3F1EC"
-            plate = tab.locator("#lv-show .plate")
-            assert plate.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(200, 50, 31)"
-            tab.click("[data-act=livery-save]")
-            tab.wait_for_selector("#modal", state="hidden")
-            kept = {"number": "07", "main": "#C8321F", "contrast": "#F3F1EC", "ink": "#F3F1EC"}
-            assert api.bot("racer")["livery"] == kept
-            assert tab.text_content("#bothead .plate") == "07"
+            tab.click("#tab-settings")
+            tab.fill("#settings-search", "tick skip")
+            open_bot(tab, "racer")
+            tab.click("#tab-settings")
+            assert tab.input_value("#settings-search") == "tick skip", "the same bot: as it was left"
+            open_bot(tab, "other")
+            tab.click("#tab-settings")
+            assert tab.input_value("#settings-search") == "", "another bot's settings all show"
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_a_bot_brought_over_from_another_trainer_says_so(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    own = make_bot(runs, "own", saves=1)
+    came = make_bot(runs, "came", saves=1)
+    (came.root / "imported.txt").write_text("the report", encoding="utf-8")
+    api = Api(tmp_path / "project", runs)
+    assert bots.summary(own)["start"]["kind"] == "scratch"
+    start = api.bot("came")["start"]
+    assert (start["kind"], start["chip"], start["word"]) == ("imported", "Brought over", "Carry on training")
+    assert "imported.txt" in start["line"] and bots.summary(came)["warmup"] is None
+    sync_api = playwright_or_skip()
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors)
+            open_bot(tab, "came")
+            tab.wait_for_selector("[data-imported] >> text=Brought over from another trainer")
+            assert tab.text_content("[data-start-chip]") == "Brought over"
+            assert tab.locator("[data-imported] [data-act=folder]").count() == 1
         finally:
             browser.close()
     assert errors == []
@@ -298,7 +564,8 @@ def test_pointing_at_a_chart_reads_its_value_and_the_range_switches(tmp_path: Pa
             assert titles == ["All rewards together", "Training speed", "Ball touches"], "Your charts"
             card = ".chart[data-chart-id=reward_per_step]"
             assert tab.text_content(f"{card} .note").startswith("What the bot is paid per step")
-            tab.wait_for_function(f"document.querySelector('{card} .last').textContent === '0.800'")
+            # The big number: the mean of the newest 8 of 80 rounds (0.73 to 0.80).
+            tab.wait_for_function(f"document.querySelector('{card} .last').textContent === '0.765'")
             read = f"{card} [data-read]"
             assert tab.text_content(read) == "agent steps"
             box = tab.locator("canvas[data-chart=reward_per_step]").bounding_box()
@@ -307,7 +574,7 @@ def test_pointing_at_a_chart_reads_its_value_and_the_range_switches(tmp_path: Pa
             value, steps = re.fullmatch(r"([\d.]+) at ([\d.]+)M steps", tab.text_content(read)).groups()
             assert 1.8 <= float(steps) <= 2.6 and float(value) == pytest.approx(float(steps) / 6, abs=0.01)
             tab.mouse.move(box["x"] + box["width"] - 2, box["y"] + 10)
-            tab.wait_for_function(f"document.querySelector('{read}').textContent === '0.800 at 4.8M steps'")
+            tab.wait_for_function(f"document.querySelector('{read}').textContent === '0.765 at 4.8M steps'")
             tab.mouse.move(5, 5)
             tab.wait_for_function(f"document.querySelector('{read}').textContent === 'agent steps'")
 
@@ -329,7 +596,7 @@ def test_pointing_at_a_chart_reads_its_value_and_the_range_switches(tmp_path: Pa
     assert errors == []
 
 
-def test_the_console_names_its_command_and_copies_its_text(tmp_path: Path) -> None:
+def test_the_console_names_what_ran_and_copies_its_text(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
     runs = tmp_path / "runs"
     folder = make_bot(runs, "racer")
@@ -351,14 +618,15 @@ def test_the_console_names_its_command_and_copies_its_text(tmp_path: Path) -> No
             tab.evaluate(f"window.copied = null; document.execCommand = {keep}")
             open_bot(tab, "racer")
             tab.click("[data-tab=console]")
-            tab.wait_for_selector("#consoleFrom >> text=nitro eval racer")
-            assert "started 2026-01-02 11:00:00" in tab.text_content("#consoleFrom")
+            tab.wait_for_selector("#consoleFrom >> text=A test against older saves")
+            head = tab.text_content("#consoleFrom")
+            assert head.startswith("A test against older saves") and "started 2026-01-02 11:00:00" in head
             commands = tab.locator("#consoleText .cmd").all_text_contents()
             assert commands == [
-                "$ nitro resume racer   (2026-01-02 10:00:00)",
-                "$ nitro eval racer   (2026-01-02 11:00:00)",
+                "Training, started 2026-01-02 10:00:00",
+                "A test against older saves, started 2026-01-02 11:00:00",
             ]
-            assert tab.text_content("#consoleText") == text
+            assert "nitro" not in tab.text_content("#consoleText")
             tab.click("[data-act=console-copy]")
             tab.wait_for_selector(".toast >> text=Copied the console's text.")
             copied = tab.evaluate("window.copied")
@@ -384,9 +652,9 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
         return str(out.get("command") or out["error"])
 
     # nitro eval
-    assert command("racer", "eval") == f"nitro eval racer {runs_flag} --games 512 --both-ways --log"
+    assert command("racer", "eval") == f"{COMMAND} eval racer {runs_flag} --games 512 --both-ways --log"
     assert command("racer", "eval", save="2000", points=128, as_bot=True) == (
-        f"nitro eval racer {runs_flag} --games 128 --vs-at 2000 --as-bot"
+        f"{COMMAND} eval racer {runs_flag} --games 128 --vs-at 2000 --as-bot"
     )
     assert command("racer", "eval", opponent="rival").endswith("--games 512 --vs rival --both-ways --log")
     sides = api.tool_command("racer", "eval", {})
@@ -400,15 +668,15 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
     )
     assert "between 8 and 100,000" in command("racer", "eval", points=2)
     # nitro skills
-    assert command("racer", "skills") == f"nitro skills racer {runs_flag} --games 512"
+    assert command("racer", "skills") == f"{COMMAND} skills racer {runs_flag} --games 512"
     assert command("racer", "skills", save=1000, situations=128, as_bot=True) == (
-        f"nitro skills racer {runs_flag} --games 128 --at 1000 --temperature 0"
+        f"{COMMAND} skills racer {runs_flag} --games 128 --at 1000 --temperature 0"
     )
     assert "no save at 5,000 steps" in command("racer", "skills", save=5000)
     # nitro surgery
-    assert command("racer", "surgery") == f"nitro surgery racer --widen 2 --as racer-x2 {runs_flag}"
+    assert command("racer", "surgery") == f"{COMMAND} surgery racer --widen 2 --as racer-x2 {runs_flag}"
     assert command("racer", "surgery", widen=3, new_name="big").startswith(
-        "nitro surgery racer --widen 3 --as big"
+        f"{COMMAND} surgery racer --widen 3 --as big"
     )
     assert "already a bot called rival" in command("racer", "surgery", new_name="rival")
     assert "only plain networks can be widened" in command("seer", "surgery")
@@ -420,12 +688,12 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
     copy = runs / ".dashboard" / "compare"
     on_task = command("racer", "ab", a="bot:racer", b="bot:rival", on="ball_touch")
     assert on_task == (
-        f"nitro ab {copy / 'racer.toml'} {copy / 'rival.toml'} --task ball_touch --seeds 10 --folder ab "
+        f"{COMMAND} ab {copy / 'racer.toml'} {copy / 'rival.toml'} --task ball_touch --seeds 10 --folder ab "
         "--name racer-vs-rival-ball_touch"
     )
     by_speed = command("racer", "ab", a="bot:racer", b="starter", on="speed", repeats=4, name="quick")
     assert by_speed == (
-        f"nitro ab {copy / 'racer.toml'} configs/presets/starter.toml --speed --repeats 4 --folder ab "
+        f"{COMMAND} ab {copy / 'racer.toml'} configs/presets/starter.toml --speed --repeats 4 --folder ab "
         "--name quick"
     )
     assert "--with-rewards" in command(
@@ -440,19 +708,22 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
     assert "name uses letters" in command("racer", "ab", a="bot:racer", b="bot:rival", on="speed", name="a b")
     assert not copy.exists(), "asking for a command writes nothing"
     # nitro check-settings, export, pack
-    assert command("racer", "settings") == f"nitro check-settings {copy / 'racer.toml'}"
-    assert command("racer", "settings", file="starter") == "nitro check-settings configs/presets/starter.toml"
-    assert command("racer", "export") == f"nitro export racer {runs_flag}"
+    assert command("racer", "settings") == f"{COMMAND} check-settings {copy / 'racer.toml'}"
+    assert (
+        command("racer", "settings", file="starter")
+        == f"{COMMAND} check-settings configs/presets/starter.toml"
+    )
+    assert command("racer", "export") == f"{COMMAND} export racer {runs_flag}"
     assert (
         command("racer", "export", bot_name="Sky Rocket")
-        == f'nitro export racer {runs_flag} --bot-name "Sky Rocket"'
+        == f'{COMMAND} export racer {runs_flag} --bot-name "Sky Rocket"'
     )
     assert "without quotes" in command("racer", "export", bot_name='Sky "Rocket"')
     assert "no save yet" in command("fresh", "export")
     assert api.tool_command("racer", "export", {})["folder"] == str(project / "bots" / "racer")
     packed = command("racer", "pack", all_saves=True, meshes=False)
     assert re.fullmatch(
-        rf"nitro pack racer {re.escape(runs_flag)} --to packs/racer-[\d-]+\.nitropack\.zip"
+        rf"{re.escape(COMMAND)} pack racer {re.escape(runs_flag)} --to packs/racer-[\d-]+\.nitropack\.zip"
         + r" --all-saves --no-meshes",
         packed,
     )
@@ -460,7 +731,7 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
 
     usual = Api(project, project / "runs")
     make_bot(project / "runs", "racer", saves=2)
-    assert usual.tool_command("racer", "skills", {})["command"] == "nitro skills racer --games 512", (
+    assert usual.tool_command("racer", "skills", {})["command"] == f"{COMMAND} skills racer --games 512", (
         "the usual runs folder is not named"
     )
 
@@ -474,14 +745,18 @@ def test_each_tools_command_is_worked_out_from_its_options(tmp_path: Path) -> No
     wrong.write_text('[run]\nseed = "three"\n', encoding="utf-8")
     listed = api.tool_choices("racer")["files"][-1]
     assert listed["broken"] and listed["id"] == f"file:{wrong}" and listed["group"] == "my-settings"
-    assert command("racer", "settings", file=listed["id"]) == "nitro check-settings my-settings/wrong.toml"
-    assert "run.seed" in command("racer", "ab", a="bot:racer", b=listed["id"], on="speed"), (
+    assert (
+        command("racer", "settings", file=listed["id"]) == f"{COMMAND} check-settings my-settings/wrong.toml"
+    )
+    assert "Random seed" in command("racer", "ab", a="bot:racer", b=listed["id"], on="speed"), (
         "said before it starts"
     )
     tasks = {t["name"]: t["about"] for t in choices["tasks"]}
     assert (
-        tasks["ball_touch"] == "touch a ball at rest" and "kickoff" in tasks and choices["comparisons"] == []
+        tasks["ball_touch"] == "Touch a ball at rest" and "kickoff" in tasks and choices["comparisons"] == []
     )
+    assert not any("DECISIONS" in about or about == name for name, about in tasks.items())
+    assert tasks["fifty_fifty"] == "Win a 50/50 against a scripted chaser"
 
 
 def test_a_bots_settings_go_to_a_command_reading_the_same_from_anywhere(tmp_path: Path) -> None:
@@ -572,10 +847,10 @@ A point lasted 31.0 s on average.
   Reading: Orange is clearly better: even allowing for luck, it takes more than half the goals.
 """
 SKILLS = """Scoring racer at 2,000 agent steps on 4 skills, 512 situations each...
-ball_touch    time_to_touch 1.9s (bar 3s; under the bar: has the skill); touch_rate 0.98
-boost_pickup  boost_collected 6 (bar 40; below the bar: not yet)
-aerial_touch  time_to_touch 6s (bar 5.6s; over the bar: not yet); touch_rate 0
-shot          goal_rate 0.6 (bar 0.45; above the bar: has the skill)
+Touch a ball at rest: has it - seconds until it touches 1.9s (bar: at most 3s); touched it in 98%
+Collect boost: not yet - boost collected in 20 seconds 6 (bar: at least 40)
+Touch a ball in the air: not yet - seconds until it touches 6s (bar: at most 5.6s); touched it in 0%
+Score in an empty net: has it - share of tries scored 60% (bar: at least 45%)
 Saved to runs/racer/skills.csv. The bar is what a fresh bot trained on that one skill alone reaches; it says \
 whether the skill is there, not how good the bot is.
 """
@@ -623,18 +898,13 @@ def test_results_are_read_from_what_the_commands_print() -> None:
     assert tools.read_eval("Traceback (most recent call last):", first, second) is None
 
     skills = tools.read_skills(SKILLS)
-    assert skills is not None and skills["headline"] == "It has 2 of the 4 skills."
+    assert skills is not None and skills["headline"] == "It reaches the bar in 2 of the 4 skills."
     assert [(r["skill"], r["value"], r["unit"], r["bar"], r["has"]) for r in skills["rows"]] == [
         ("Touch a ball at rest", "1.9", "s", "3", True),
         ("Collect boost", "6", "", "40", False),
         ("Touch a ball in the air", "6", "s", "5.6", False),
-        ("Score in an empty net", "0.6", "", "0.45", True),
+        ("Score in an empty net", "60", "%", "45", True),
     ]
-    # Each of the four words is read: above and under have the skill, below and over not yet.
-    for side, has in (("above", True), ("under", True), ("below", False), ("over", False)):
-        line = f"ball_touch    time_to_touch 1.9s (bar 3s; {side} the bar: has it or not)\n"
-        found = tools.read_skills(line)
-        assert found is not None and found["rows"][0]["has"] is has, side
     assert skills["rows"][0]["lower_is_better"] and not skills["rows"][1]["lower_is_better"]
     assert skills["who"] == "racer at 2,000 agent steps" and skills["situations"] == 512
     assert skills["note"].startswith("The bar is what a fresh bot") and tools.read_skills("nothing") is None
@@ -653,8 +923,11 @@ def test_results_are_read_from_what_the_commands_print() -> None:
     assert tools.read_progress("A: a.toml\n") is None
 
     bad = tools.read_check(CHECK_BAD)
-    assert not bad["fine"] and bad["headline"] == "2 mistakes to fix." and len(bad["problems"]) == 3
-    assert bad["problems"][2] == "hint: did you mean 'epochs'?", "its own lines only, not another command's"
+    assert not bad["fine"] and bad["headline"] == "2 mistakes to fix." and len(bad["problems"]) == 2
+    assert bad["problems"][1].endswith(". Did you mean 'epochs'?"), (
+        "its own lines only, not another command's"
+    )
+    assert "line 4" in bad["details"]
     fine = tools.read_check(
         "x.toml: no problems found.\nNetworks: 5,227 parameters.\nNote: tick skip 8 is rare.\n"
     )
@@ -668,11 +941,12 @@ def test_results_are_read_from_what_the_commands_print() -> None:
     built = tools.read_export(
         "Exported to bots/racer:\n  policy.nwt\nAdd this folder to RLBot v5.\n", "bots/racer"
     )
-    assert built == {"folder": "bots/racer", "written": True, "program": True, "missing": ""}
+    assert built["written"] and built["program"] and not built["missing"] and not built["actions"]
     unbuilt = tools.read_export(
         "Exported to bots/racer:\nThe bot program is missing: cargo not found\n", "bots/racer"
     )
-    assert unbuilt["written"] and not unbuilt["program"] and unbuilt["missing"] == "cargo not found"
+    assert unbuilt["written"] and not unbuilt["program"] and "Repair NitroLearn" in unbuilt["missing"]
+    assert "cargo not found" in unbuilt["details"] and unbuilt["actions"][0]["do"] == "repair"
 
 
 def finished(api: Api, name: str, kind: str, seconds: float) -> dict[str, Any]:
@@ -693,12 +967,11 @@ def test_a_settings_check_runs_and_its_result_reaches_the_page(tmp_path: Path) -
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             open_bot(tab, "racer")
             tab.click("#ov-tools [data-tool=settings]")
-            tab.wait_for_selector("#tool-command >> text=nitro check-settings")
+            until_planned(tab, api, "check-settings")
             assert "racer's settings" in tab.text_content("#opt-file option:checked")
             tab.click("[data-act=tool-go]")
             tab.wait_for_selector("#tool-result .verdict >> text=No problems found.", timeout=120_000)
             assert "Networks: " in tab.text_content("#tool-result")
-            assert "nitro check-settings" in tab.text_content("#tool-command")
             # Run again with the dialog closed: a note on the bot's page says when it is done.
             tab.click("[data-act=tool-again]")
             tab.wait_for_selector("[data-act=tool-go]:not([disabled])")
@@ -716,7 +989,7 @@ def test_a_settings_check_runs_and_its_result_reaches_the_page(tmp_path: Path) -
             assert tab.locator("#ov-tools [data-tool=settings] .tag").count() == 0
             tab.click("#tool-foot [data-close]")
             tab.click("[data-tab=console]")
-            tab.wait_for_selector("#consoleText .cmd >> text=nitro check-settings")
+            tab.wait_for_selector("#consoleText .cmd >> text=Checking a settings file")
             assert "no problems found." in tab.text_content("#consoleText")
             tab.click("[data-tab=tools]")
             assert tab.locator("#tools-page .tool").count() >= 10
@@ -731,7 +1004,7 @@ def test_a_settings_check_runs_and_its_result_reaches_the_page(tmp_path: Path) -
     assert api.tool_start("racer", "settings", {})["started"], "a file with a mistake is checked as it is"
     state = finished(api, "racer", "settings", 120)
     assert state["state"] == "failed" and state["result"]["headline"] == "1 mistake to fix."
-    assert "run.seed: must be a whole number" in state["result"]["problems"][0]
+    assert "Random seed must be a whole number" in state["result"]["problems"][0]
 
 
 @NEEDS_MESHES
@@ -769,9 +1042,9 @@ def test_the_newest_save_plays_an_older_one_and_the_result_reaches_the_page(tmp_
             tab.click("[data-act=tool-again]")
             tab.wait_for_selector("#opt-opponent")
             assert tab.locator("#opt-save option").all_text_contents() == ["Its oldest save (1,000 steps)"]
-            tab.wait_for_selector("#tool-command >> text=--games 512 --both-ways --log")
+            until_planned(tab, api, "--games 512 --both-ways --log")
             tab.click("[data-seg=opt-points] [data-v='128']")
-            tab.wait_for_selector("#tool-command >> text=--games 128 --both-ways --log")
+            until_planned(tab, api, "--games 128 --both-ways --log")
         finally:
             browser.close()
     assert errors == []
@@ -820,8 +1093,8 @@ def test_the_tools_are_commands_for_the_search_box_when_the_page_has_one(tmp_pat
             tab = opened(browser, api, errors, source)
             tab.wait_for_function("COMMANDS.length > 0")
             tab.wait_for_function("COMMANDS.some(c => c.id === 'tool-eval')")
-            listed = tab.evaluate("COMMANDS.map(c => [c.id, c.label, c.command, c.when ? c.when() : true])")
-            assert ["tool-eval", "Test against older saves", "nitro eval", False] in listed, "no bot is open"
+            listed = tab.evaluate("COMMANDS.map(c => [c.id, c.label, c.about, c.when ? c.when() : true])")
+            assert "tool-eval" in {e[0] for e in listed if not e[3]}, "no bot is open"
             assert {
                 "tool-skills",
                 "tool-ab",
@@ -834,20 +1107,20 @@ def test_the_tools_are_commands_for_the_search_box_when_the_page_has_one(tmp_pat
             assert tab.evaluate("COMMANDS.find(c => c.id === 'tool-surgery').when()")
             assert not tab.evaluate("COMMANDS.find(c => c.id === 'wandb').when()"), "it has no W&B page"
             tab.evaluate("COMMANDS.find(c => c.id === 'tool-surgery').run()")
-            tab.wait_for_selector("#tool-command >> text=nitro surgery racer --widen 2 --as racer-x2")
+            until_planned(tab, api, "surgery racer --widen 2 --as racer-x2")
             assert "racer itself is not changed" in tab.text_content("#tool-body")
             tab.click("[data-seg=opt-widen] [data-v='3']")
-            tab.wait_for_selector("#tool-command >> text=--widen 3 --as racer-x3")
+            until_planned(tab, api, "--widen 3 --as racer-x3")
             assert "16 becomes 48" in re.sub(r"\s+", " ", tab.text_content("#tool-body .sizes"))
             tab.click("#opt-new_name")
             tab.keyboard.type("big-one")
-            tab.wait_for_selector("#tool-command >> text=--widen 3 --as big-one")
+            until_planned(tab, api, "--widen 3 --as big-one")
             assert tab.evaluate("document.activeElement.id") == "opt-new_name", "typing is never cut short"
             assert tab.input_value("#opt-new_name") == "big-one" and "big-one" in tab.text_content(
                 ".tool-about"
             )
             tab.fill("#opt-new_name", "")
-            tab.wait_for_selector("#tool-command >> text=--widen 3 --as racer-x3")
+            until_planned(tab, api, "--widen 3 --as racer-x3")
             # Another bot's heavy tool is running: the page says who waits for what, and Start stays off.
             waits = "rival is busy with a skill check: wait until it is done, or stop it (one heavy job at a "
             waits += "time)."
@@ -885,7 +1158,7 @@ def test_the_bots_page_fits_a_small_window(tmp_path: Path) -> None:
                 open_bot(tab, "a-bot-with-quite-a-long-name")
                 tab.wait_for_selector("#telemetry canvas[data-chart]")
                 assert tab.evaluate(fits), "no sideways scrolling"
-                for part in ("#bothead .actions .btn", "#bothead .figures > div", "#bothead .sector"):
+                for part in ("#bothead .actions .btn", "#bothead .figures > div", "#bothead .botstep"):
                     assert tab.evaluate(inside, part), part
                 assert tab.evaluate(inside, "#bothead .board, .chart, #ov-tools .tool")
                 actions = [tab.locator("#bothead .actions .btn").nth(i).bounding_box() for i in range(3)]
@@ -903,13 +1176,14 @@ def test_the_bots_page_fits_a_small_window(tmp_path: Path) -> None:
                 for tool in ("eval", "skills", "ab", "surgery", "settings", "export", "pack"):
                     tab.click(f"#tools-page [data-tool={tool}]")
                     tab.wait_for_selector("#tool-foot .btn.primary")
-                    tab.wait_for_function("document.querySelector('#tool-command, #tool-cannot') !== null")
+                    tab.wait_for_function("S.tool.ready || document.querySelector('#tool-cannot') !== null")
                     assert tab.evaluate(fits) and tab.evaluate(inside, ".modal"), tool
                     modal = tab.locator(".modal").bounding_box()
                     assert modal["y"] >= 0 and modal["y"] + modal["height"] <= 640, tool
                     tab.click("#tool-foot [data-close]")
-                tab.click("#bothead [data-act=livery]")
-                assert tab.evaluate(fits) and tab.evaluate(inside, ".modal, .swatch")
+                tab.click("#bothead [data-act=emblem]")
+                assert tab.evaluate(fits)
+                assert tab.evaluate(inside, ".modal, .ep-swatches button, .ep-grid button, #ep-save")
                 tab.close()
         finally:
             browser.close()
@@ -966,7 +1240,7 @@ def test_the_overview_shows_the_report_card_and_the_strength_chart(tmp_path: Pat
             tab.wait_for_selector(f"{chart} canvas")
             assert tab.text_content(f"{chart} h3") == "Strength against the pinned anchors"
             card = tab.text_content("[aria-label='Report card against the scripted opponents']") or ""
-            assert "beats chaser 97% (92-99)" in card and "nitro gauntlet racer" in card
+            assert "beats chaser: scored 97 of 100 goals (97%" in card and "nitro " not in card
         finally:
             browser.close()
     assert errors == []

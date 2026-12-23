@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from browser import playwright_or_skip
+from browser import open_chromium, playwright_or_skip
 from nitro import viewer
 from nitro.dashboard import app, watching
 from nitro.dashboard.api import Api
@@ -152,6 +152,35 @@ def freed(tab: Any, name: str) -> bool:
         tools.detach()
 
 
+def test_the_page_fits_the_window_with_many_bots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first page holds the bots' list while that fits what the window takes; else the list follows."""
+    api = Api(ROOT, tmp_path / "runs")
+    for n in range(120):
+        make_bot(tmp_path / "runs", f"a-bot-with-a-rather-long-name-number-{n:02d}")
+    page = app.page(api)
+    assert "number-119" in page and len(page) < app.PAGE_LIMIT == 1_000_000, "120 fit inside"
+    monkeypatch.setattr(app, "PAGE_LIMIT", len(page) - 1)
+    page = app.page(api)
+    assert "number-119" not in page and len(page) < app.PAGE_LIMIT
+    errors: list[str] = []
+    with playwright_or_skip().sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page()
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+            tab.set_content(page)  # Python does not answer yet
+            tab.wait_for_selector("text=Loading your bots")
+            assert "Make your first bot" not in tab.inner_text("#main"), "never the welcome of an empty app"
+            tab.expose_function("__py", lambda method, args: getattr(api, method)(*args))
+            tab.evaluate(
+                "void (window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)}))"
+            )
+            tab.wait_for_function("document.querySelectorAll('#g-list .bay').length === 120")
+        finally:
+            browser.close()
+    assert errors == []
+
+
 def test_the_viewers_files_cross_the_bridge_in_pieces_and_are_never_in_the_page(tmp_path: Path) -> None:
     (tmp_path / "collision_meshes" / "soccar").mkdir(parents=True)
     for k in range(3):
@@ -166,6 +195,9 @@ def test_the_viewers_files_cross_the_bridge_in_pieces_and_are_never_in_the_page(
     page = app.page(api)
     # The window (WebView2) takes a page of at most 2 MB, and holds it at two bytes a character.
     assert len(page) < 1_000_000 and len(page.encode()) < 1_200_000
+    assert "\n// " in app._joined("js") and "\n// " not in page, (
+        "the script's own comments take no room in it"
+    )
     assert "var THREE=" not in page and "three.js 0." not in page, "three.js is not in the page"
     assert "const NV = {" not in page and "NV_MAKE() {" not in page, "nor is the viewer's script"
     assert "nv-scoreboard" not in page and "data-nv=" not in page, "nor its markup and style"
@@ -339,9 +371,11 @@ def test_a_live_game_is_played_by_a_process_of_its_own_that_ends_with_it(
         assert asked[3:6] == ["nitro", "watch", "my-bot"] and asked[8:10] == ["--feed", "--seed"]
         assert asked[11:] == ["--team-size", "1", "--follow"], "each new save takes over unless switched off"
         assert api.watch_live_state() == {"state": "starting", "bot": "my-bot"}
+        assert api.bot_tools("my-bot")["watched"] is None, "not before it plays"
         wait_for(lambda: api.watch_live_state()["state"] != "starting", 120, "the game's first line")
         state = api.watch_live_state()
         assert state["state"] == "playing" and state["bot"] == "my-bot"
+        assert api.bot_tools("my-bot")["watched"]["at"] > 0 and api.bot_tools("my-bot")["recorded"] is None
         data = state["data"]
         assert data["live"] is True and data["cars"] == 2 and data["title"] == "my-bot at 500 agent steps"
         assert "played live on this computer" in data["subtitle"] and data["frames"] == ""
@@ -393,6 +427,16 @@ def test_a_live_game_is_played_by_a_process_of_its_own_that_ends_with_it(
         ended_and_let_go(fourth, moved)
     finally:
         api._end_live()  # waits for the game's process, so the temporary folder can be removed
+
+
+def test_a_brain_size_changed_after_the_first_save_is_said_plainly() -> None:
+    said = (
+        "1 problem in C:\\bots\\one\\settings.toml:\n  - line 4, model.policy: was [256, 256, 256] when the "
+        "run was saved, and its saved networks only fit that\n      hint: put it back, or start a new run"
+    )
+    why = watching._other_networks(said)
+    assert "(it was [256, 256, 256])" in why and "settings.toml" not in why and "model.policy" not in why
+    assert watching._other_networks("Traceback: something else") == ""
 
 
 def test_a_live_game_that_cannot_start_says_why(tmp_path: Path) -> None:
@@ -452,6 +496,14 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
             assert [option.get_attribute("value") for option in saves.all()] == ["", "2000", "1000"]
             assert saves.all_text_contents()[0].startswith("Newest: 3.0K steps")
             assert saves.all_text_contents()[2].startswith("1.0K steps")
+            # The box is longer than this window: its title and Close stay in sight at both ends of it.
+            for end in ("0", "node.scrollHeight"):
+                assert tab.evaluate(
+                    "() => { const node = document.querySelector('.modal'); node.scrollTop = " + end + ";"
+                    " const box = node.getBoundingClientRect(), of = (s) => node.querySelector(s)"
+                    ".getBoundingClientRect(); return [node.scrollHeight > node.clientHeight,"
+                    " Math.abs(of('h2').top - box.top) < 1, of('[data-close]').bottom < box.bottom]; }"
+                ) == [True, True, True], end
             tab.click("[data-seg=watch-size] [data-v='3']")
             tab.click("[data-seg=watch-length] [data-v='120']")
             tab.select_option("#watch-at", "1000")
@@ -466,7 +518,7 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
             tab.wait_for_selector("#bothead .banner.bad")
             assert tab.locator(".modal").count() == 0, "the box closes"
             banner = tab.text_content("#bothead .banner.bad")
-            assert "Recording a game did not work." in banner and "the game could not be played" in banner
+            assert "Recording a game did not work." in banner and "The game could not be played" in banner
 
             job.update(state="running")
             tab.click("[data-act=watch]")
@@ -577,6 +629,14 @@ def test_the_viewer_opens_over_the_window_loads_once_and_goes_from_memory_when_c
                 False,
                 110,
             ], "the camera settings too; one not kept takes its starting value"
+            # H, pressed on a button it hides, leaves the keyboard with the viewer: ] still works.
+            tab.focus("[data-nv=menuButton]")
+            tab.keyboard.press("h")
+            tab.wait_for_timeout(200)
+            tab.keyboard.press("]")
+            assert tab.evaluate("[NV.cams.car, document.activeElement === NV.host]") == [1, True]
+            tab.keyboard.press("h")
+            tab.keyboard.press("[")
             drawn = tab.evaluate("NV.frames")
             tab.wait_for_function(f"NV.frames > {drawn + 5}", timeout=60_000)
             assert tab.evaluate("[S.resting, $('#main').inert, $('#band').inert, $('#toasts').inert]") == [
@@ -767,9 +827,30 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
             assert (folder.root / "watch.html").is_file() and (folder.root / "watch.nlrec").is_file()
             drawn = tab.evaluate("NV.frames")
             tab.wait_for_function(f"NV.frames > {drawn + 5}", timeout=60_000)
+            assert "Esc closes." in tab.inner_text("[data-nv=hint]"), "the first game's hint"
+            # R hides the reward chart here too, and the choice is kept.
+            assert tab.locator(".nv-rewards-plot").is_visible()
+            tab.keyboard.press("r")
+            assert tab.locator(".nv-rewards-plot").is_hidden()
+            # The buttons fade away while the mouse rests; a person who goes to one brings them back.
+            tab.mouse.move(300, 300)
+            tab.mouse.move(340, 320)
+            # Escape in the Practice panel closes the panel, not the viewer.
+            tab.click(".nv-practice-open")
+            tab.keyboard.press("Escape")
+            assert tab.evaluate("[!!window.NV, NV.practice.isOpen]") == [True, False]
             tab.keyboard.press("Escape")
             tab.wait_for_function("window.NV === null")
             assert api._live is None, "a recorded game needs no process once it is recorded"
+
+            # Closed with the hint still up: the next game has no hint, and no reward chart.
+            tab.click("[data-act=watch]")
+            tab.click("[data-act=watch-recorded]")
+            tab.wait_for_function(STARTED, timeout=60_000)
+            assert tab.locator("[data-nv=hint]").is_hidden(), "the hint was for the first time"
+            assert tab.locator(".nv-rewards").is_visible() and tab.locator(".nv-rewards-plot").is_hidden()
+            tab.keyboard.press("Escape")
+            tab.wait_for_function("window.NV === null")
 
             tab.click("[data-act=watch]")
             tab.wait_for_selector("[data-act=watch-recorded]")
@@ -777,6 +858,8 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
             tab.click("[data-act=watch-live]")
             tab.wait_for_selector(".watch-wait")
             assert "Starting the live game" in tab.text_content(".watch-wait")
+            run = tab.locator(".watch-wait .watch-run[aria-hidden=true]")
+            assert run.locator(".bar").count() == 1 and run.locator(".mono").inner_text().endswith(" s")
             tab.wait_for_function(STARTED, timeout=180_000)
             live = api._live
             assert live is not None and live.process.poll() is None and live.bot == "my-bot"
@@ -790,6 +873,19 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
             played = tab.evaluate("NV.rec.count")
             tab.wait_for_function(f"NV.rec.count > {played + 60}", timeout=60_000)
             assert "viewer_poll" in bridge.calls and tab.evaluate("S.resting")
+            assert tab.inner_text("[data-nv=subtitle]") == "2v2, against itself"
+            tab.mouse.move(450, 330)  # the controls had faded
+            # Practice stops a live game at this moment, says what to do instead, and Go live returns.
+            tab.click(".nv-practice-open")
+            stopped = tab.evaluate("NV.player.t")
+            tab.wait_for_timeout(500)
+            assert tab.evaluate("[NV.player.t, NV.player.atLive]") == [stopped, False]
+            said = tab.inner_text("[data-nv=practice]")
+            assert "A live game can't do this yet." in said and "choose Record and watch" in said
+            assert "nitro watch" not in said, "no command to type in the app"
+            tab.keyboard.press("Escape")
+            tab.click("[data-nv=goLive]")
+            assert tab.evaluate("NV.player.atLive")
             if Path("/proc").is_dir():
                 assert sockets_of(live.process.pid) == []
             tab.keyboard.press("Escape")

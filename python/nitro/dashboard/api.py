@@ -5,6 +5,7 @@ takes and returns plain JSON-able values (the window calls them through pywebvie
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import hashlib
 import json
@@ -17,12 +18,24 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nitro import gauntlet_card, keeper, pack, rebuild, reward_check, rlbot_find, rlbot_install, specialist
-from nitro.config.loader import ConfigError, load_toml
+from nitro import (
+    awake,
+    gauntlet_card,
+    keeper,
+    pack,
+    problems,
+    ready_bot,
+    rebuild,
+    reward_check,
+    rlbot_find,
+    rlbot_install,
+    specialist,
+)
+from nitro import ending as trainer_ending
+from nitro.config.loader import ConfigError, load_toml, parse_toml
 from nitro.config.rewards import custom_kinds
 from nitro.config.schema import NitroConfig, large_networks
 from nitro.dashboard import (
@@ -40,33 +53,38 @@ from nitro.dashboard import (
     reward_layout,
     rewards,
     starts,
+    watchouts,
 )
+from nitro.dashboard.emblem_api import EmblemApi
+from nitro.dashboard.fixing import Fixing
 from nitro.dashboard.garage import GarageApi, preset_cards
 from nitro.dashboard.helping import HelpApi
 from nitro.dashboard.info import InfoApi
-from nitro.dashboard.jobs import CONSOLE, Jobs, read_console
+from nitro.dashboard.jobs import CONSOLE, Job, Jobs, ending, read_console
+from nitro.dashboard.ladder_page import LadderPage
+from nitro.dashboard.more_buttons import MoreButtons
+from nitro.dashboard.safe import safe as _safe
+from nitro.dashboard.safe import told
 from nitro.dashboard.tools import Tools
 from nitro.dashboard.updating import Updating
 from nitro.dashboard.watching import Watching
 from nitro.doctor import find_rlbot
-from nitro.runs import RunFolder, new_run_info
+from nitro.runs import NAME, RunFolder, name_problem, new_run_info
 
 # How long a trainer started again after an Apply may take to be training before it counts as failed.
 RESTART_GRACE = 10 * 60
 
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-# Names Windows keeps for devices (and drops a trailing dot), so no folder can have them.
-_RESERVED = {"con", "prn", "aux", "nul", *(f"{port}{i}" for port in ("com", "lpt") for i in range(1, 10))}
 _BUILD = ".build"  # the jobs list's name for a build of the core with one's own Rust rewards
 _CONVERT = ".convert"  # the jobs list's name for converting replays only
+_FULL = 64 * 2**20  # free bytes under which a disk counts as full
 _RLBOT = ".rlbot"  # the jobs list's name for installing RLBot v5 (`nitro install-rlbot`)
 _DATASET = ".dataset"  # the jobs list's name for downloading replays (nitro get-replays)
 PENDING = "pending.json"  # the waiting changes, in the runs folder's .dashboard
 NEW_ACTION_DELAY = 1  # ticks, for new bots
 # How a bot gets its first save: one copying replays saves when the copy is ready.
 _FIRST_SAVE = (
-    "a bot that copies replays saves every pretrain.save_every replays and when the copy is ready; others "
-    "15 minutes into training by default (run.checkpoint_minutes)"
+    "a bot that copies replays saves as it goes and when the copy is ready; others after about 15 minutes of "
+    "training"
 )
 # Where a bot starts from is chosen up to its first save.
 _STARTED = (
@@ -116,21 +134,14 @@ WIZARD = (
 _WIZARD_WHEN_SET = frozenset({"model.value_head_layers"})
 
 
-def _safe(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Turns any exception into {"error": ...}, so one bad file never breaks the window; and a number that is
-    not finite into None, since the window's JSON reader refuses Infinity and NaN (a settings file can hold
-    `weight = inf`)."""
+_COMMA_NUMBER = re.compile(r"must be .*number.*, but is '[^']*,[^']*'")
 
-    @functools.wraps(method)
-    def wrapped(*args: Any, **kwargs: Any) -> Any:
-        try:
-            return _finite(method(*args, **kwargs))
-        except ConfigError as err:
-            return {"error": str(err)}
-        except (OSError, ValueError, KeyError, ArithmeticError) as err:
-            return {"error": str(err) or type(err).__name__}
 
-    return wrapped
+def _field_problem(place: str, message: str) -> str:
+    """A problem of a reward or a start as its card says it: the setting's name, then what to do."""
+    if _COMMA_NUMBER.search(message):
+        message = "use a dot for the decimal point (0.5, not 0,5)"
+    return f"{describe.label(place.replace('.', ' '))}: {message}" if place else message
 
 
 _KINDS = ("catalog", "blocks", "help", "guide")  # `rewards`' parts that are the same for every bot
@@ -148,16 +159,47 @@ def _reward_kinds() -> dict[str, Any]:
 _DESCRIBED: dict[int, tuple[Any, list[dict[str, Any]]]] = {}  # id(config) -> (its key, describe's answer)
 
 
-def _described(config: NitroConfig, text: str, locked: bool, fixed: dict[str, str]) -> list[dict[str, Any]]:
-    """`describe.describe`, worked out again only when its inputs changed (a bot's page asks every 5 s)."""
+def _described(
+    config: NitroConfig, text: str, locked: bool, fixed: dict[str, str], presets: Path
+) -> list[dict[str, Any]]:
+    """`describe.describe` with each setting's value in the bot's starter, when it was made from one
+    (`starter`); worked out again only when its inputs changed (a bot's page asks every 5 s)."""
     key = (config, text, locked, tuple(sorted(fixed.items())))
     known = _DESCRIBED.get(id(config))
     if known is None or known[0][0] is not config or known[0][1:] != key[1:]:
         if len(_DESCRIBED) > 64:
             _DESCRIBED.clear()
-        known = (key, describe.describe(config, text, locked=locked, fixed=fixed))
+        sections = describe.describe(config, text, locked=locked, fixed=fixed)
+        starter, items = _starter_values(text, presets), _items(sections)
+        for path in starter.keys() & items.keys():
+            items[path]["starter"] = starter[path]
+        known = (key, sections)
         _DESCRIBED[id(config)] = known
-    return known[1]  # never changed in place: bot's answer goes out through _finite, a copy
+    return known[1]  # never changed in place: bot's answer goes out through safe.finite, a copy
+
+
+_STARTER = re.compile(r"# (?:NitroLearn|GigaLearn Nitro) (?:starter preset: ([123])v\1\b|(GCO) starter\b)")
+# Not compared with the starter's: each PC has its own folder, and what the console shows is a taste.
+_OWN_TASTE = ("paths.collision_meshes", "run.console")
+
+
+def _starter_values(text: str, presets: Path) -> dict[str, Any]:
+    """The value of every setting in the starter a bot's settings file `text` was made from (setting path ->
+    value), told by the comment kept on its first line; {} for a bot from elsewhere."""
+    made = _STARTER.match(text)
+    if made is None:
+        return {}
+    file = presets / ("gco_1v1_starter.toml" if made[2] else f"{made[1]}v{made[1]}_starter.toml")
+    try:
+        return _preset_values(file, file.stat().st_mtime_ns)
+    except (ConfigError, OSError):
+        return {}
+
+
+@functools.lru_cache(maxsize=8)
+def _preset_values(file: Path, changed: int) -> dict[str, Any]:
+    items = _items(describe.describe(load_toml(file, NitroConfig), "", locked=False))
+    return {path: item["value"] for path, item in items.items() if path not in _OWN_TASTE}
 
 
 def _trimmed(out: dict[str, Any], have: dict[str, str] | None, parts: tuple[str, ...]) -> dict[str, Any]:
@@ -176,16 +218,6 @@ def _trimmed(out: dict[str, Any], have: dict[str, str] | None, parts: tuple[str,
     return out
 
 
-def _finite(value: Any) -> Any:
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _finite(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_finite(item) for item in value]
-    return value
-
-
 def _newest_finished(folder: RunFolder) -> dict[str, Any] | None:
     """The newest finished check of rewards kept in the bot's folder, or None."""
     for path in sorted((folder.root / reward_check.CHECKS).glob("*.json"), reverse=True):
@@ -198,7 +230,7 @@ def _newest_finished(folder: RunFolder) -> dict[str, Any] | None:
     return None
 
 
-class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
+class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, EmblemApi, MoreButtons, Fixing):
     def __init__(self, project: Path, runs: Path) -> None:
         self._project = project
         self._runs = runs
@@ -213,6 +245,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         self._pending_file = runs / ".dashboard" / PENDING
         self._load_pending()
         self._applying: dict[str, dict[str, Any]] = {}  # bot -> what an Apply does now, and since when
+        self._had_bots = False  # whether the last answer of `home` had any
         self._stopping: dict[str, float] = {}  # bot -> when Stop and save was pressed
         self._window: Any = None  # set by nitro.dashboard.app, for file dialogs
         self._library = resources.Library(runs, project / "configs" / "reward-sets")
@@ -252,14 +285,55 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
     # ---------- the bots ----------
     @_safe
     def home(self) -> dict[str, Any]:
+        folders = bots.bot_folders(self._runs)
+        if self._runs_gone():
+            return {"error": f"{self._runs} is not there"}
+        self._had_bots = bool(folders)
+        livery.settle(folder.root for folder in folders)
         return {
-            "bots": [self._summary(folder) for folder in bots.bot_folders(self._runs)],
+            "bots": [self._listed(folder) for folder in folders],
             "runs": str(self._runs),
             "presets": self._presets(),
             "prefs": self._prefs(),
             "rlbot_ready": self._rlbot_ready(),
             "machine": machine.facts(),
+            "can_stay_awake": awake.available(),
+            "ready_bot": ready_bot.view(self._runs),
         }
+
+    def _listed(self, folder: RunFolder) -> dict[str, Any]:
+        """A bot for the Bots page; one whose files cannot be read at all must not hide the others."""
+        try:
+            return self._summary(folder)
+        except (OSError, ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as err:
+            return self._unreadable(folder, err)
+
+    @staticmethod
+    def _unreadable(folder: RunFolder, err: Exception) -> dict[str, Any]:
+        """What is left to show of a bot whose files cannot be read."""
+        try:
+            saves = folder.complete_checkpoints()
+        except OSError:
+            saves = []
+        problem = bots.UNREADABLE
+        if isinstance(err, OSError):
+            problem = bots.locked(err)
+        elif saves:
+            problem += " Its saves are still in its folder."
+        return {
+            "name": folder.root.name,
+            "status": "problem",
+            "problem": problem,
+            "damaged": True,
+            "saves": len(saves),
+            "newest_save": int(saves[-1].name) if saves else None,
+            "agent_steps": int(saves[-1].name) if saves else 0,
+            "livery": livery.read(folder.root),
+        }
+
+    def _runs_gone(self) -> bool:
+        """Whether the runs folder went away after bots were seen in it (moved, or its drive unplugged)."""
+        return self._had_bots and not self._runs.is_dir()
 
     def _rlbot_ready(self) -> bool:
         """Whether RLBot v5 is there: the program chosen in the dashboard, else RLBot v5 where its installer
@@ -271,7 +345,15 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         """Everything the bot's page shows. `have`: the digests of parts the page holds already (`digests`
         of an earlier answer); a part unchanged since is left out and named in `same` (the settings alone are
         about half a megabyte, asked for every few seconds)."""
-        return _trimmed(self._bot(name), have, ("settings",))
+        folder = self._folder(name)
+        try:
+            return _trimmed(self._bot(name), have, ("settings",))
+        except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as err:
+            if have:  # a page that is open keeps what it shows: this can be over in a moment
+                return {"error": bots.UNREADABLE}
+            return self._unreadable(folder, err) | {"settings": [], "settings_file": str(folder.settings)}
+        except OSError as err:
+            return {"error": bots.locked(err)}
 
     def _bot(self, name: str) -> dict[str, Any]:
         folder = self._folder(name)
@@ -281,30 +363,28 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             "choices": [] if start["done"] else bots.start_choices(self._runs, name),
             "note": "",
         }
-        try:
+        config = bots.listed_settings(folder)[0]  # the parse kept; None: `problem` says why
+        out["settings"], out["settings_file"] = [], str(folder.settings)
+        if config is not None:
             text = folder.settings.read_text(encoding="utf-8-sig")
-            config = bots.listed_settings(folder)[0] or folder.load_settings()  # the parse kept; else why
             saved = bool(folder.complete_checkpoints()) and folder.copy_so_far() is None
-            out["settings"] = _described(config, text, saved, _start_locks(start))
+            out["settings"] = _described(
+                config, text, saved, _start_locks(start), self._project / "configs" / "presets"
+            )
             out["multi_model"] = multimodel.live(folder, config)
             note = json.loads(folder.info.read_text(encoding="utf-8")).get("start_note", "")
             if not start["done"] and config.start_from.source and config.start_from.parts == "policy":
                 out["transfer"]["note"] = note
-        except ConfigError as err:
-            out["settings"] = []
-            out["problem"] = str(err)
-        except UnicodeDecodeError:
-            out["settings"] = []
-            out["problem"] = (
-                f"{folder.settings} is not saved as UTF-8 (an editor saved it as ANSI). Open it (the button "
-                "below), save it again choosing UTF-8, and come back."
-            )
         out["pending"] = dict(self._pending.get(name, {}))
-        out["reward_changes"] = self._reward_changes(folder, name)
-        out["start_changes"] = self._start_changes(folder, name)
-        out["lesson_changes"] = self._lesson_changes(folder, name)
+        out["cautions"] = self._cautions(folder, name, out["pending"])
+        # Compared with its settings file, so none while that cannot be read (they are kept).
+        readable = config is not None
+        out["reward_changes"] = self._reward_changes(folder, name) if readable else []
+        out["start_changes"] = self._start_changes(folder, name) if readable else []
+        out["lesson_changes"] = self._lesson_changes(folder, name) if readable else []
         out["notes"] = self._notes(folder)
         out["gauntlet"] = gauntlet_card.newest(folder.root / gauntlet_card.REPORT)
+        out["warnings"] = watchouts.view(folder)
         out["newest"] = bots.newest(folder)
         out["wandb"] = bots.wandb_url(folder)
         out["report"] = folder.report.is_file()
@@ -315,8 +395,10 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
     def console_text(self, name: str, after: int = 0) -> dict[str, Any]:
         """The bot's console after byte `after`. Not called `console`: pywebview's WebView2 window takes a
         call of that name as its own console forwarding and prints it, so it never came here."""
-        text, end = read_console(self._folder(name).root, int(after))
-        return {"text": text, "next": end}
+        folder = self._folder(name)
+        text, end = read_console(folder.root, int(after))
+        said = "" if bots.running(folder) else bots.unsaid(folder)
+        return {"text": text, "next": end} | ({"said": said.text} if said else {})
 
     # ---------- changes, applied only on Apply ----------
     @_safe
@@ -341,20 +423,37 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             else:
                 pending[path] = converted
             text = self._written(folder, name, pending)
-            found = edits.problems(text, folder.settings, self._settings_dir(folder))
-            mine = [p for p in found if path in p] or found
+            found = edits.issues(text, folder.settings, self._settings_dir(folder))
+            mine = [issue for issue in found if path in issue.describe()] or found
             if mine:
-                return {"error": "; ".join(mine), "pending": self._pending.get(name, {})}
+                why = "; ".join(edits.said(issue, path) for issue in mine)
+                return {"error": why, "pending": self._pending.get(name, {})}
             self._pending[name] = pending
             self._keep_pending()
-        return {"pending": pending}
+        cautions = self._cautions(folder, name, pending)
+        return {"pending": pending} | ({"cautions": cautions} if cautions else {})
+
+    def _cautions(self, folder: RunFolder, name: str, pending: dict[str, Any]) -> dict[str, str]:
+        """What to look at twice in the setting changes waiting for a bot (`edits.cautions`)."""
+        now = bots.listed_settings(folder)[0] if pending else None
+        if now is None:
+            return {}
+        try:
+            text = self._written(folder, name, pending)
+            then = parse_toml(text, NitroConfig, file=folder.settings, base_dir=self._settings_dir(folder))
+        except (ConfigError, OSError, ValueError, KeyError):
+            return {}  # Apply says what is wrong
+        saves = len(folder.complete_checkpoints())
+        return edits.cautions(now, then, pending, saves, machine.graphics_card())
 
     @_safe
     def unstage(self, name: str, path: str) -> dict[str, Any]:
         with self._lock:
             self._pending.get(name, {}).pop(path, None)
             self._keep_pending()
-            return {"pending": dict(self._pending.get(name, {}))}
+            pending = dict(self._pending.get(name, {}))
+        cautions = self._cautions(self._folder(name), name, pending)
+        return {"pending": pending} | ({"cautions": cautions} if cautions else {})
 
     @_safe
     def discard(self, name: str) -> dict[str, Any]:
@@ -453,7 +552,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             return {"error": f"{name} is training: stop it first (a check beside training would slow both)"}
         if not folder.complete_checkpoints():
             return {"error": f"{name} has no save yet: start it once ({_FIRST_SAVE})"}
-        if busy := self._busy(name):
+        if busy := self._busy(name) or self._ladder_busy():
             return {"error": busy}
         checks = folder.root / reward_check.CHECKS
         checks.mkdir(parents=True, exist_ok=True)
@@ -461,8 +560,23 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         tried.write_text(self._written(folder, name), encoding="utf-8")
         steps = str(max(1, int(agent_steps)))
         args = ["reward-check", name, "--runs", str(self._runs), "--rewards", str(tried), "--steps", steps]
+        args += ["--out", str(self._tried_result(tried))]
         self._jobs.start(name, "check", args, folder.root)
         return {"started": True}
+
+    @staticmethod
+    def _tried_result(tried: Path) -> Path:
+        """Where the result of a check of the rewards in `tried` is kept: beside them, under their name."""
+        return tried.with_name(tried.name.removesuffix(".rewards.toml") + ".json")
+
+    def _rewards_changed(self, folder: RunFolder, name: str, result: dict[str, Any]) -> bool:
+        """Whether the rewards (waiting changes in) are others than those `result` tried."""
+        for tried in (folder.root / reward_check.CHECKS).glob("*.rewards.toml"):
+            if self._tried_result(tried).name == result.get("file"):
+                then, _ = rewards.read(tried.read_text(encoding="utf-8-sig"))
+                now, _ = rewards.read(self._written(folder, name))
+                return bool(rewards.canon(then) != rewards.canon(now))
+        return False  # not known: a check from the command line, or of an older NitroLearn
 
     @_safe
     def reward_check(self, name: str) -> dict[str, Any]:
@@ -479,6 +593,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             out["progress"] = newest.get("done", 0) / max(newest.get("rounds", 1), 1)
         elif newest is not None:
             out["result"] = _newest_finished(folder)  # a check stopped part-way leaves the one before
+        if out["result"]:
+            out["changed"] = self._rewards_changed(folder, name, out["result"])
         if playing and job is not None:
             out["seconds"] = time.time() - job.started
             if out["progress"]:  # the time left, from how long the rounds so far took (setting up included)
@@ -487,8 +603,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             out["stopped"] = True
         elif job is not None and job.done and job.code != 0:
             text, _ = read_console(folder.root, 0)
-            last = text.rsplit("$ nitro reward-check", 1)[-1].strip().splitlines()
-            out["error"] = last[-1] if last else "the check stopped; the Console tab says why"
+            last = text.rsplit("$ nitro reward-check", 1)[-1].partition("\n")[2]
+            out |= ending(job, name, last).view()
         return out
 
     def _reward_state(self, folder: RunFolder, name: str) -> dict[str, Any]:
@@ -499,16 +615,16 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             entries = [{"from": i, "view": v} for i, v in enumerate(before)]
         found = edits.issues(self._written(folder, name), folder.settings, self._settings_dir(folder))
         per_reward: dict[int, list[str]] = {}
-        general = []
+        general, paths = [], []
         for issue in found:
             match = re.match(r"^rewards\[(\d+)\]\.?(.*)$", issue.path)
             if match:
-                where = describe.label(match.group(2).replace(".", " ")) if match.group(2) else ""
                 per_reward.setdefault(int(match.group(1)), []).append(
-                    f"{where}: {issue.message}" if where else issue.message
+                    _field_problem(match.group(2), issue.message)
                 )
             else:
-                general.append(f"{issue.path}: {issue.message}" if issue.path else issue.message)
+                general.append(problems.about(issue.path, issue.message))
+                paths.append(issue.path if describe.title(issue.path) else "")
         labels = rewards.labels([e["view"] for e in entries])
         return {
             "rewards": [
@@ -519,6 +635,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             "in_file": in_file,
             "changes": rewards.changes(before, entries) if name in self._reward_pending else [],
             "general": general,
+            "general_paths": paths,
             "pending": name in self._reward_pending,
             "duplicates": rewards.duplicates([e["view"] for e in entries]),
         }
@@ -638,15 +755,13 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
 
     def _lesson_problems(self, folder: RunFolder, text: str) -> list[str]:
         """Why a lesson in `text` cannot teach this bot: its package is missing, unchecked or too big."""
-        from nitro.config.loader import parse_toml
-
         config = parse_toml(text, NitroConfig, file=folder.settings, base_dir=self._settings_dir(folder))
         found = []
         for lesson in config.active_lessons:
             try:
                 package = specialist.load(lesson.specialist)
             except specialist.PackageError as err:
-                found.append(str(err))
+                found.append(problems.plain_words(str(err)) or problems.from_error(err).text)
                 continue
             found += [f"lesson {package.name}: {p}" for p in lesson_tab.fit(package, config)["problems"]]
         return found
@@ -685,9 +800,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         for issue in found:
             match = re.match(r"^state_setters\[(\d+)\]\.?(.*)$", issue.path)
             if match:
-                where = describe.label(match.group(2).replace(".", " ")) if match.group(2) else ""
                 per_start.setdefault(int(match.group(1)), []).append(
-                    f"{where}: {issue.message}" if where else issue.message
+                    _field_problem(match.group(2), issue.message)
                 )
             elif issue.path.startswith("state_setters"):
                 general.append(issue.message)
@@ -736,7 +850,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
                 given = {f"start_from.{key}": value for key, value in info.pop("start_from").items()}
                 changes = {**given, **changes}
             text = self._written(folder, name, changes)
-            found = edits.problems(text, folder.settings, self._settings_dir(folder))
+            issues = edits.issues(text, folder.settings, self._settings_dir(folder))
+            found = [problems.about(issue.path, issue.message) for issue in issues]
             if not found and name in self._lesson_pending:
                 found = self._lesson_problems(folder, text)
             if found:
@@ -782,7 +897,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         if not start.source or start.parts not in ("all", "matching") or config.pretrain.enabled:
             return {}, ""
         who = bots.find_source(start.source, start.at, self._runs)["source"]
-        after = " Change this in its Settings tab (Transfer learning) if you like."
+        after = " Change this in its Settings tab (Start from another bot) if you like."
         if start.parts == "matching":
             theirs = bots.source_setting(start.source, start.at, self._runs, "model.value")
             if theirs is not None and list(theirs) != list(config.model.value):  # "policy" refuses it
@@ -806,7 +921,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             config = folder.load_settings()
         return {
             "sources": replay_tab.sources(config),
-            "advice": [note for note in config.advice() if "replay_mix" in note],
+            "advice": [problems.plain_words(note) for note in config.advice() if "replay_mix" in note],
             "guide": guide.under("replay_mix."),
             "progress": replay_tab.progress(folder),
         }
@@ -829,23 +944,26 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         return {"folder": str(Path(chosen[0]))}
 
     @_safe
-    def count_replays(self, folders: list[str]) -> dict[str, Any]:
+    def count_replays(self, folders: list[str], converted: bool = False) -> dict[str, Any]:
         """How many replays (.replay files) each folder holds, as the copy looks for them (not in folders
-        inside it), and in all, a name in two folders counted once."""
-        counts, names = [], set()
+        inside it), and in all, a name in two folders counted once. With `converted`, the converted games a
+        download brought count too, as the copy takes them, and `left_out` says how many others are there."""
+        from nitro import replays
+
         default = not folders
         if default:  # none chosen: the game's own folders, as the copy takes them
-            from nitro import replays
-
             folders = [str(f) for f in replays.game_folders(replays.documents())]
+        counts, names = [], set()
         for folder in folders:
             path = Path(folder)
-            found = [p.stem for p in path.glob("*.replay")] if path.is_dir() else []
+            found = {p.stem for p in path.glob("*.replay")} if path.is_dir() else set()
+            if converted:
+                found |= {replays.game_of(p) for p in replays.downloaded_in(path)}
             counts.append({"folder": folder, "replays": len(found), "missing": not path.is_dir()})
             names.update(found)
-        return {"folders": counts, "total": len(names), "default": default}
+        left_out = replays.left_out([Path(f) for f in folders], names) if converted else 0
+        return {"folders": counts, "total": len(names), "left_out": left_out, "default": default}
 
-    # ---------- running ----------
     @_safe
     def start(self, name: str) -> dict[str, Any]:
         folder = self._folder(name)
@@ -854,11 +972,13 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             return {"error": f"{name} is already training"}
         if keeper.alive(folder):
             return {"error": f"{name} starts again by itself in a moment (auto restart); Stop stops it"}
-        if busy := self._busy(name):
+        if busy := self._busy(name) or self._ladder_busy():
             return {"error": busy}
         waiting = (self._pending, self._reward_pending, self._start_pending, self._lesson_pending)
         if self._pending.get(name) or any(name in kind for kind in waiting[1:]):
-            return {"error": "apply or discard the waiting changes first"}
+            return {"error": "changes are waiting: press Apply or Discard first"}
+        if (config := bots.listed_settings(folder)[0]) is not None and (stop := _no_arena(config, name)):
+            return stop
         self._jobs.start(name, "train", ["resume", name, "--runs", str(self._runs)], folder.root)
         return {"started": True}
 
@@ -926,6 +1046,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         """Why the bot `name` cannot be deleted or renamed now: it trains, a command of its runs, or a bot
         not started yet takes its networks from it ("" when nothing holds it)."""
         folder = self._folder(name)
+        if busy := self._ladder_busy():
+            return busy
         if bots.running(folder) is not None:
             return f"{name} is training: stop it first"
         if self._jobs.active(name) or self._busy(name):
@@ -952,14 +1074,49 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         folder = self._folder(name)
         if held := self._held(name):
             return {"error": held}
-        shutil.rmtree(folder.root)
+        try:
+            self._delete_folder(folder.root)
+        except OSError as err:
+            text = f"{name} was not deleted, and nothing of it is lost: another program has a file in its "
+            text += "folder open, or its folder is read-only. Close that program (a text editor or a folder "
+            text += "window), then press Delete again"
+            return problems.Problem(text, str(err)).view()
         removed = [str(folder.root)]
         rlbot = self._project / "bots" / name
+        kept = ""
         if with_rlbot and rlbot.is_dir() and not rlbot.is_symlink():
-            shutil.rmtree(rlbot)
-            removed.append(str(rlbot))
+            try:
+                self._delete_folder(rlbot)
+                removed.append(str(rlbot))
+            except OSError:
+                kept = "Its RLBot bot is still there: another program, perhaps RLBot, is using it."
         self._forget_waiting(name)
-        return {"deleted": name, "removed": removed}
+        self._ladder_forget(name)
+        return {"deleted": name, "removed": removed} | ({"note": kept} if kept else {})
+
+    def _delete_folder(self, folder: Path) -> None:
+        """Deletes a folder whole or not at all: it is moved away in one step, which is refused while another
+        program uses it, and emptied from there. What cannot be emptied yet goes at the next start."""
+        if folder.is_symlink():
+            raise OSError("a link is not deleted")
+        away = self._runs / ".dashboard"
+        away.mkdir(parents=True, exist_ok=True)
+        gone = away / f"{_DELETED}{time.time_ns()}"
+        try:
+            folder.rename(gone)
+        except OSError as err:
+            if err.errno != errno.EXDEV:
+                raise
+            gone = folder.with_name(f".{_DELETED}{time.time_ns()}")  # an RLBot bot on another disk
+            folder.rename(gone)
+        shutil.rmtree(gone, ignore_errors=True)
+
+    def _clear_deleted(self) -> None:
+        """Empties what a delete could not empty before (`_delete_folder`)."""
+        places = ((self._runs / ".dashboard", _DELETED), (self._project / "bots", "." + _DELETED))
+        for place, prefix in places:
+            for left in place.glob(f"{prefix}[0-9]*"):
+                shutil.rmtree(left, ignore_errors=True)
 
     @_safe
     def rename_bot(self, name: str, new_name: str) -> dict[str, Any]:
@@ -990,7 +1147,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
                 if name in kept:
                     kept[new_name] = kept.pop(name)  # type: ignore[assignment]
             self._keep_pending()
-        return {"renamed": new_name}
+        note = self._ladder_renamed(name, new_name)
+        return {"renamed": new_name} | ({"note": note} if note else {})
 
     @_safe
     def new_bot(self, name: str, preset: str, start_from: str = "") -> dict[str, Any]:
@@ -1004,6 +1162,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         if start_from:
             self._folder(start_from)
             args += ["--from", start_from]
+        if busy := self._ladder_busy():
+            return {"error": busy}
         self._forget_waiting(name)
         self._jobs.start(name, "train", args, self._runs / name)
         return {"started": True, "name": name}
@@ -1063,11 +1223,16 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         made = edits.written(text, changes)
         self._forget_waiting(name)
         folder = RunFolder(self._runs / name)
-        folder.checkpoints.mkdir(parents=True)
-        edits.save(folder.settings, made)
-        info = new_run_info(settings_dir=str(file.resolve().parent))
-        folder.info.write_text(json.dumps(info), encoding="utf-8")
-        advice = folder.load_settings().advice()
+        folder.root.mkdir(parents=True)  # refuses one that is there: a failure clears only its own
+        try:
+            folder.checkpoints.mkdir()
+            edits.save(folder.settings, made)
+            info = new_run_info(settings_dir=str(file.resolve().parent))
+            folder.info.write_text(json.dumps(info), encoding="utf-8")
+        except BaseException:  # half a bot would not show, and its name would be taken
+            shutil.rmtree(folder.root, ignore_errors=True)
+            raise
+        advice = [problems.plain_words(note) for note in folder.load_settings().advice()]
         return {"made": name, "changes": changes, "adjusted": adjusted, "advice": advice}
 
     def _bot_changes(
@@ -1106,12 +1271,22 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         if not precision_asked and config.run.precision == "fp32" and large_networks(**sizes):
             # Big networks: FP16 trained about twice as fast and learned as well.
             changes["run.precision"] = "fp16"
-            note = "Precision set to fp16: networks this big train about twice as fast with it"
+            note = "NitroLearn turned on what suits a brain this big: it trains about twice as fast"
             norm_ok = config.model.layer_norm and config.model.activation in ("relu", "leaky_relu")
             if norm_ok and "model.fused_norm" not in (values or {}):
                 changes["model.fused_norm"] = True
-                note += ", with model.fused_norm (11% more)"
-            adjusted.append(note + ". Change it in the Settings tab before the first save if you like.")
+            adjusted.append(note + ". You can change it in the Settings tab before its first save.")
+        elif not precision_asked and file.parent == self._project / "configs" / "presets":
+            other = changes.get("start_from.run", config.start_from.run) and changes.get(
+                "start_from.enabled", config.start_from.enabled
+            )
+            if fast := machine.new_bot_precision(config, list(sizes.values()), bool(other)):
+                changes["run.precision"] = fast
+                adjusted.append(
+                    "Half precision (FP16): RTX cards train about 1.2 to 1.5 times as fast with it, and "
+                    "no difference was seen in what the bot learned. You can change it in the Settings tab "
+                    "before its first save."
+                )
         encoder = changes.get("model.encoder", config.model.encoder)
         if (
             encoder == "attention"
@@ -1120,10 +1295,12 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         ):
             # The same answers to rounding, 10% faster.
             changes["model.attention_fast"] = True
-            adjusted.append("attention_fast turned on: the same attention network, trained about 10% faster.")
+            adjusted.append(
+                "NitroLearn turned on the faster attention: the same brain, trained about 10% faster."
+            )
         if not errors:
             found = edits.issues(edits.written(text, changes), file, file.parent)
-            errors = {issue.path or "settings": issue.message for issue in found}
+            errors = {issue.path or "settings": edits.said(issue, issue.path) for issue in found}
         return file, text, changes, errors, adjusted
 
     @_safe
@@ -1142,23 +1319,32 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         notes = []
         if transfer and source.load_settings().pretrain.enabled:
             text = edits.written(text, {"pretrain.enabled": False})  # both choose what a bot starts from
-            notes.append(f"It starts from {name}, so it does not copy replays first ([pretrain] is off).")
+            notes.append(f"It starts from {name}, so Learn from replays first is off.")
         self._forget_waiting(new_name)
         target = RunFolder(self._runs / new_name)
-        target.checkpoints.mkdir(parents=True)
+        target.root.mkdir()  # refuses a folder that is there: what a failure clears below is only its own
+        try:
+            self._write_copy(source, target, text)
+        except BaseException:  # half a bot would not show on the Bots page, and its name would be taken
+            shutil.rmtree(target.root, ignore_errors=True)
+            raise
+        return {"made": new_name, "notes": notes}
+
+    def _write_copy(self, source: RunFolder, target: RunFolder, text: str) -> None:
+        target.checkpoints.mkdir()
         edits.save(target.settings, text)
         settings_dir = self._settings_dir(source)
         root, here = source.root.resolve(), settings_dir.resolve()
         own = here.relative_to(root) if here.is_relative_to(root) else None
         if own is not None and own.parts:  # an unpacked bot's files, in its own folder: the copy gets its own
-            shutil.copytree(root / own.parts[0], target.root / own.parts[0])
+            if (root / own.parts[0]).is_dir():  # there only when its pack carried any
+                shutil.copytree(root / own.parts[0], target.root / own.parts[0])
             settings_dir = target.root.resolve() / own
         info = new_run_info(settings_dir=str(settings_dir))
         meshes = json.loads(source.info.read_text(encoding="utf-8")).get("collision_meshes")
         if meshes:  # an unpacked bot's: this computer's meshes
             info["collision_meshes"] = meshes
         target.info.write_text(json.dumps(info), encoding="utf-8")
-        return {"made": new_name, "notes": notes}
 
     @_safe
     def choose_folder(self) -> dict[str, Any]:
@@ -1179,7 +1365,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
 
         plan = gi.plan_import(Path(checkpoint), Path(project) if project else None)
         return {
-            "lines": gi.Report(plan, None, None, 0).lines(),
+            "lines": _spoken(gi.Report(plan, None, None, 0).lines()),
             "refused": bool(plan.refused),
             "team_size": plan.team_size,
             "steps": plan.steps,
@@ -1195,9 +1381,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         report = import_bot(
             Path(checkpoint), Path(project) if project else None, name, self._runs, say=lambda _: None
         )
-        if report.run is None:
-            return {"refused": True, "lines": report.lines()}
-        return {"made": name, "lines": report.lines()}
+        lines = _spoken(report.lines())
+        return {"refused": True, "lines": lines} if report.run is None else {"made": name, "lines": lines}
 
     @_safe
     def export(self, name: str) -> dict[str, Any]:
@@ -1226,9 +1411,12 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         state = "running" if not job.done else ("done" if job.code == 0 or job.stopped else "failed")
         out: dict[str, Any] = {"state": state, "code": job.code}
         if state == "failed":
-            text, _ = read_console(job.console.parent, 0)
-            lines = [line for line in text.rsplit("\n$ nitro ", 1)[-1].splitlines()[1:] if line.strip()]
-            out["why"] = "\n".join(lines[-6:]) or "it stopped; the Console tab says why"
+            found = ending(job, name)
+            noted = trainer_ending.read(job.console.parent) if kind == "train" else None
+            if noted is not None and noted["how"] == "problem" and noted["at"] >= job.started:
+                told = problems.from_words(noted["why"], name)  # the trainer's own word on why it ended
+                found = problems.Problem(told.text, found.details, told.actions)
+            out |= found.view("why")
         return out
 
     @_safe
@@ -1240,6 +1428,14 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         job.stopped = True
         job.process.terminate()
         return {"stopped": True}
+
+    @_safe
+    def open_storage(self) -> dict[str, Any]:
+        """Opens Windows' own page that frees space on a full disk."""
+        if sys.platform != "win32":
+            return {"error": "This works on Windows only"}
+        os.startfile("ms-settings:storagesense")  # type: ignore[attr-defined, unused-ignore]
+        return {"opened": True}
 
     @_safe
     def open_settings(self, name: str) -> dict[str, Any]:
@@ -1259,7 +1455,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         }
         path = places[which] if which in places else self._folder(name).root
         if not path.exists():
-            return {"error": f"{path} does not exist yet"}
+            return {"error": f"{path.name} is not there yet"}
         _open(path)
         return {"opened": str(path)}
 
@@ -1291,19 +1487,32 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             if not chosen:
                 return {"cancelled": True}
             path = chosen[0]
-        name = pack.manifest(Path(path))["run"]
+        ours = Path(path) == ready_bot.FILE
+        name = ready_bot.NAME if ours else pack.manifest(Path(path))["run"]
         if new_name:
             self._check_new_name(new_name)
             name = new_name
         if (self._runs / name).exists() and not replace:
             free = next(f"{name}-{k}" for k in range(2, 10_000) if not (self._runs / f"{name}-{k}").exists())
             return {"exists": name, "path": path, "free": free}
-        done = pack.unpack(Path(path), self._runs, replace=replace, project=self._project, name=new_name)
+        if replace and (busy := self._ladder_busy()):
+            return {"error": busy}
+        done = pack.unpack(Path(path), self._runs, replace=replace, project=self._project, name=name)
+        if ours:  # nothing to do about it: the bot came with this NitroLearn
+            done.notes = [note for note in done.notes if note != pack.OTHER_CODE]
         self._forget_waiting(done.folder.name)  # the replaced bot's are not this one's
         for file in done.rust:
             with contextlib.suppress(OSError, ValueError):  # already in the library
                 self._library.add(file)
-        return {"unpacked": done.folder.name, "notes": done.notes, "rust": [file.name for file in done.rust]}
+        notes = _spoken(done.notes)
+        return {"unpacked": done.folder.name, "notes": notes, "rust": [file.name for file in done.rust]}
+
+    @_safe
+    def add_ready_bot(self) -> dict[str, Any]:
+        """Adds the ready-trained bot that comes with NitroLearn, answering as `unpack_bot` does."""
+        ready_bot.check()
+        answer: dict[str, Any] = self.unpack_bot(str(ready_bot.FILE))
+        return answer
 
     @_safe
     def open_report(self, name: str) -> dict[str, Any]:
@@ -1340,18 +1549,24 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             return {"error": "no window to ask from"}
         import webview
 
-        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False)
+        local = os.environ.get("LOCALAPPDATA")
+        at = Path(local) / rlbot_find.V5_FOLDER / "bin" if local else None
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=str(at) if at is not None and at.is_dir() else "",
+            allow_multiple=False,
+        )
         if not chosen:
             return {"cancelled": True}
         if not rlbot_find.is_v5(str(chosen[0])):
-            which = (
-                "RLBot v4, an older RLBot"
-                if rlbot_find.is_older(str(chosen[0]))
-                else "not RLBot v5's program"
-            )
+            older = rlbot_find.is_older(str(chosen[0]))
             return {
-                "error": f"That is {which}. NitroLearn's bots need RLBot v5: choose its program, "
-                f"{rlbot_find.WHERE_V5} (get RLBot v5 from rlbot.org if it is not there)."
+                "error": f"That is {'an older RLBot (v4), ' if older else ''}not RLBot v5. Choose the "
+                "program named launcher in RLBot's folder (RLBot5, then bin), or install RLBot v5.",
+                "actions": [
+                    {"do": "choose_rlbot", "label": "Choose again"},
+                    {"do": "install_rlbot", "label": "Install RLBot v5"},
+                ],
             }
         self.set_pref("rlbot_program", str(chosen[0]))
         return self.open_rlbot()  # type: ignore[no-any-return]
@@ -1381,7 +1596,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         )
         text, end = read_console(self._runs / ".dashboard" / "rlbot", int(after))
         program = find_rlbot([self._runs], rlbot_install.local_app_data())
-        return {"state": state, "text": text, "next": end, "program": str(program or "")}
+        out = {"state": state, "text": text, "next": end, "program": str(program or "")}
+        return out | _why(job)
 
     # ---------- the resources library ----------
     @_safe
@@ -1429,7 +1645,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             try:
                 added.append(self._library.add(Path(path)))
             except (OSError, ValueError) as err:
-                refused.append(str(err))
+                refused.append(told(err, "add_resource_paths"))
         return {"added": added, "refused": refused}
 
     @_safe
@@ -1459,7 +1675,10 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             "none" if job is None else "running" if not job.done else "done" if job.code == 0 else "failed"
         )
         text, end = read_console(self._runs / ".dashboard" / "build", int(after))
-        return {"state": state, "text": text, "next": end}
+        why = _why(job)
+        if why:
+            why["why"] = f"The build did not work. NitroLearn still runs as before. {why['why']}"
+        return {"state": state, "text": text, "next": end} | why
 
     def _convert_folder(self) -> Path:
         return self._runs / ".dashboard" / "convert"
@@ -1505,7 +1724,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             "threads": os.cpu_count() or 2,
             "text": text,
             "next": end,
-        }
+        } | _why(job)
 
     @_safe
     def convert_start(self, folders: list[str], limit: int = 0, reconvert: bool = False) -> dict[str, Any]:
@@ -1517,7 +1736,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             return {"error": "replays are already being converted"}
         missing = [f for f in folders if not Path(f).is_dir()]
         if missing:
-            return {"error": f"not a folder: {', '.join(missing)}"}
+            gone = ", ".join(Path(folder).name or folder for folder in missing)
+            return {"error": f"Not there any more: {gone}. Take it off the list, or add it again"}
         folder = self._convert_folder()
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "folders.json").write_text(json.dumps(folders), encoding="utf-8")
@@ -1536,35 +1756,38 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
 
     @_safe
     def dataset(self, after: int = 0) -> dict[str, Any]:
-        """Downloading replays (`nitro get-replays`): what is published (as last fetched), what is here by
-        game size, the download's state and progress, the conversion's after it, and what it printed
-        after byte `after`."""
+        """Downloading replays (`nitro get-replays`): what is published (as last fetched), as replays and
+        converted already, what is here by game size, the download's state and progress, the conversion's
+        after it, and what it printed after byte `after`."""
         from nitro import replay_dataset, replays
 
         job = self._jobs.get(_DATASET, "dataset")
-        state = (
-            "none"
-            if job is None
-            else "running"
-            if not job.done
-            else "stopped"
-            if job.stopped
-            else "done"
-            if job.code == 0
-            else "failed"
-        )
-
-        def read(live: Path) -> Any:
-            with contextlib.suppress(OSError, ValueError):
-                return json.loads(live.read_text(encoding="utf-8")) if live.is_file() else None
-            return None
-
-        progress, converting = read(replay_dataset.progress_file()), read(replays.converting_file())
-        published = None
-        kept = replay_dataset.folder() / "manifest.json"
-        if kept.is_file():
-            with contextlib.suppress(OSError, replay_dataset.DatasetError):
-                published = replay_dataset.read_manifest(kept.read_bytes()).available()
+        progress, converting = replay_dataset.progress(), None
+        with contextlib.suppress(OSError, ValueError):
+            converting = json.loads(replays.converting_file().read_text(encoding="utf-8"))
+        # One download at a time on this PC: another window's, or one that outlived its window, shows here.
+        running = (job is not None and not job.done) or replay_dataset.busy()
+        left = not running and replay_dataset.unfinished(progress)
+        if running:
+            state = "running"
+        elif (
+            job is not None
+            and job.code != 0
+            and not job.stopped
+            and (progress or {}).get("state") != "stopped"
+        ):
+            state = "failed"
+        elif left:  # stopped, here or elsewhere, or the PC went off
+            state = "stopped"
+        else:
+            state = "none" if job is None else "done"
+        if (
+            state == "failed"
+            and not (progress or {}).get("note")
+            and replay_dataset.free_space(replay_dataset.folder()) < _FULL
+        ):  # too full to write even why it ended
+            progress = {**(progress or {}), "state": "failed", "note": replay_dataset.DISK_FULL}
+        kept, converted = replay_dataset.kept_manifest(), replay_dataset.kept_manifest(converted=True)
         here = {
             size: sum(1 for _ in replay_dataset.size_folder(size).glob("*.replay"))
             for size in replay_dataset.SIZES
@@ -1574,55 +1797,166 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         return {
             "state": state,
             "progress": progress,
+            "carry_on": {key: progress.get(key) for key in ("size", "converted", "asked")}
+            if (left or running) and progress and progress.get("size") in replay_dataset.SIZES
+            else None,
+            "arena": self._has_arena(),
+            "use": {
+                key: {
+                    size: [str(p) for p in replay_dataset.places(size, key == "converted")]
+                    for size in replay_dataset.SIZES
+                }
+                for key in ("replays", "converted")
+            },
             "converting": converting,
-            "published": published,
+            "published": kept.available() if kept else None,
+            "converted": self._converted_dataset(converted) if converted else None,
+            "sizes": replay_dataset.offered(),
             "here": here,
             "folders": {size: str(replay_dataset.size_folder(size)) for size in replay_dataset.SIZES},
-            "credit": replay_dataset.CREDIT,
+            "credit": kept.credit if kept else replay_dataset.CREDIT,
+            "about": kept.about if kept else replay_dataset.ABOUT,
             "text": text,
             "next": end,
+        } | _why(job)
+
+    def _converted_dataset(self, manifest: Any) -> dict[str, Any]:
+        """The published conversions: how many, and how many are here, or why this NitroLearn cannot use
+        them."""
+        from nitro import replay_dataset
+
+        try:
+            store = replay_dataset.store_for(manifest)
+        except replay_dataset.DatasetError as err:
+            return problems.from_error(err).view("why")
+        sizes = replay_dataset.SIZES
+        return {
+            "published": manifest.available(),
+            "here": {size: len(replay_dataset.already_here(size, store)) for size in sizes},
         }
 
     @_safe
     def dataset_published(self) -> dict[str, Any]:
-        """Fetches the list of replays that can be downloaded (a small file from GitHub)."""
+        """Fetches the lists of what can be downloaded (small files from GitHub): the replays, and those
+        converted already."""
         from nitro import replay_dataset
 
+        def fetch(converted: bool) -> Any:
+            url = replay_dataset.CONVERTED_URL if converted else replay_dataset.MANIFEST_URL
+            return replay_dataset.fetch_manifest(url, say=lambda _: None, converted=converted)
+
         try:
-            manifest = replay_dataset.fetch_manifest(say=lambda _: None)
+            manifest = fetch(converted=False)
         except replay_dataset.NotPublished as err:
             return {"unavailable": str(err)}
         except replay_dataset.DatasetError as err:
-            return {"error": f"The list of replays could not be fetched: {err}"}
-        return {"published": manifest.available()}
+            found = problems.from_error(err)
+            text = f"The list of replays could not be loaded. {found.text}"
+            return problems.Problem(text, found.details, found.actions).view()
+        try:
+            converted = self._converted_dataset(fetch(converted=True))
+        except replay_dataset.DatasetError as err:
+            converted = problems.from_error(err).view("why")
+        return {
+            "published": manifest.available(),
+            "credit": manifest.credit,
+            "about": manifest.about,
+            "converted": converted,
+        }
 
     @_safe
-    def dataset_start(self, size: str, count: int, convert: bool = True) -> dict[str, Any]:
+    def dataset_sizes(self, size: str, count: int, convert: bool = True) -> dict[str, Any]:
+        """What `count` new replays of `size` (0 = all) come to, as replays and converted already (null when
+        that cannot be told), and the free bytes of the disks they go to; from the lists fetched before."""
+        from nitro import replay_dataset, replays
+
+        free = replay_dataset.free_space(replay_dataset.folder())
+        out: dict[str, Any] = {"replays": None, "converted": None}
+        ready, last = replay_dataset.kept_manifest(converted=True), replay_dataset.progress()
+        each = replay_dataset.CONVERTED_BYTES
+        if ready and (there := ready.available().get(size)):  # what they really take, once it is known
+            each = there["bytes"] // there["replays"]
+        for key, manifest in (("replays", replay_dataset.kept_manifest()), ("converted", ready)):
+            if manifest is None or size not in manifest.available():
+                continue
+            with contextlib.suppress(replay_dataset.DatasetError):  # another converter's: greyed out already
+                wanted = replay_dataset.lacking(last, size, key == "converted", int(count))
+                wanted = (count or math.inf) if wanted is None else wanted
+                out[key] = replay_dataset.estimate(manifest, size, wanted, convert, each)
+                store = replays.OUT / "store" if key == "converted" or convert else None
+                room = min(free, replay_dataset.free_space(store)) if store else free
+                out[key] |= {"free": room, "fits": room >= out[key]["needs"]}
+        return out
+
+    @_safe
+    def dataset_start(
+        self, size: str, count: int, convert: bool = True, converted: bool = False
+    ) -> dict[str, Any]:
         """Starts `nitro get-replays`: `count` new replays of `size` (0 = all), best first, then converts them
-        into the store unless `convert` is off."""
+        into the store unless `convert` is off; with `converted` those converted already, into the store."""
         from nitro import replay_dataset
 
         if size not in replay_dataset.SIZES:
             return {"error": f"the game size is one of {', '.join(replay_dataset.SIZES)}"}
         if int(count) < 0:
-            return {"error": "how many: a whole number, 0 for all"}
+            return {"error": "type how many replays as a whole number, or 0 for all"}
         job = self._jobs.get(_DATASET, "dataset")
-        if job is not None and not job.done:
-            return {"error": "replays are already being downloaded"}
+        if (job is not None and not job.done) or replay_dataset.busy():
+            return problems.from_error(replay_dataset.Busy(replay_dataset.BUSY)).view()
+        url = replay_dataset.CONVERTED_URL if converted else replay_dataset.MANIFEST_URL
         try:
-            replay_dataset.fetch_manifest(say=lambda _: None)
+            replay_dataset.fetch_manifest(url, say=lambda _: None, converted=converted)
         except replay_dataset.NotPublished as err:
-            return {"unavailable": str(err)}
+            return problems.from_error(err).view() if converted else {"unavailable": str(err)}
         except replay_dataset.DatasetError:
             pass  # the download says why, with what it keeps
+        if convert and not converted and not self._has_arena():
+            return problems.Problem(problems.ARENA, "", [problems.GET_ARENA]).view()
+        carry_on = replay_dataset.lacking(replay_dataset.progress(), size, converted, int(count)) is not None
         folder = self._dataset_folder()
         folder.mkdir(parents=True, exist_ok=True)
         (folder / CONSOLE).unlink(missing_ok=True)
-        replay_dataset.progress_file().unlink(missing_ok=True)
         args = ["get-replays", "--size", size, "--count", str(int(count))]
-        args += ["--meshes", str(self._project / "collision_meshes")] if convert else ["--no-convert"]
+        if carry_on:  # what it still lacks of the number asked for, not that many again
+            args += ["--carry-on"]
+        else:
+            replay_dataset.progress_file().unlink(missing_ok=True)
+        if converted:
+            args += ["--converted"]
+        else:
+            args += ["--meshes", str(self._project / "collision_meshes")] if convert else ["--no-convert"]
         self._jobs.start(_DATASET, "dataset", args, folder)
         return {"started": True}
+
+    @_safe
+    def dataset_stop(self) -> dict[str, Any]:
+        """Ends the download, whichever window started it; what came is kept."""
+        from nitro import replay_dataset
+
+        job = self._jobs.get(_DATASET, "dataset")
+        if job is not None and not job.done:
+            job.stopped = True
+            job.process.terminate()
+            for _ in range(20):
+                if not replay_dataset.busy():
+                    break
+                time.sleep(0.1)
+        elif not replay_dataset.busy():
+            return {"error": "Nothing is being downloaded."}
+        elif not replay_dataset.ask_to_stop():
+            return {
+                "error": "The download did not stop. Press Stop in the NitroLearn window that started it."
+            }
+        if replay_dataset.unfinished(replay_dataset.progress()):
+            replay_dataset.note_state("stopped")
+        return {"stopped": True}
+
+    def _has_arena(self) -> bool:
+        """All of the arena's files, not some of them."""
+        from nitro import fetch_meshes
+
+        files = (self._project / "collision_meshes" / "soccar").glob("*.cmf")
+        return sum(1 for _ in files) >= len(fetch_meshes.MESH_SHA256)
 
     @_safe
     def convert_folders(self, folders: list[str]) -> dict[str, Any]:
@@ -1662,29 +1996,45 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
     # ---------- notes and preferences ----------
     @_safe
     def set_note(self, name: str, key: str, text: str) -> dict[str, Any]:
-        folder = self._folder(name)
-        notes = self._notes(folder)
+        file = self._folder(name).root / "notes.json"
+        try:
+            notes, aside = _kept_object(file)
+        except OSError as err:
+            text = (
+                "Your notes cannot be read right now, so nothing was saved over them. Another program may be "
+            )
+            return problems.Problem(text + "using the file: try again in a moment", str(err)).view()
         if text.strip():
             notes[key] = text
         else:
             notes.pop(key, None)
-        edits.save(folder.root / "notes.json", json.dumps(notes, indent=1, ensure_ascii=False))
-        return {"notes": notes}
+        edits.save(file, json.dumps(notes, indent=1, ensure_ascii=False))
+        if not aside:
+            return {"notes": notes}
+        said = f"The notes of this bot were damaged. The old file is kept in its folder as {aside}."
+        return {"notes": notes, "note": said}
 
     @_safe
     def set_pref(self, key: str, value: Any) -> dict[str, Any]:
-        prefs = self._prefs()
-        prefs[key] = value
+        if self._runs_gone():  # a new, empty folder in its place would look like a first start
+            return {"error": "Your bots folder is not there, so NitroLearn cannot remember this choice."}
         file = self._runs / ".dashboard" / "prefs.json"
-        file.parent.mkdir(parents=True, exist_ok=True)
-        edits.save(file, json.dumps(prefs, indent=1))
+        with self._lock:
+            try:
+                kept, _ = _kept_object(file)
+            except OSError as err:
+                text = "NitroLearn cannot read its own choices right now, so this one was not kept. "
+                return problems.Problem(text + "Try again in a moment", str(err)).view()
+            prefs = (kept or {"theme": "dark"}) | {key: value}
+            file.parent.mkdir(parents=True, exist_ok=True)
+            edits.save(file, json.dumps(prefs, indent=1))
         return {"prefs": prefs}
 
     @_safe
-    def set_livery(self, name: str, number: Any, main: Any, contrast: Any) -> dict[str, Any]:
-        """Changes a bot's plate (one or two letters or digits) and its two livery colours (`#RRGGBB`); the
-        answer holds the livery as every bot's data does, the readable text colour included."""
-        return {"livery": livery.write(self._folder(name).root, number, main, contrast)}
+    def set_livery(self, name: str, mark: Any, main: Any = None, contrast: Any = None) -> dict[str, Any]:
+        """Changes a bot's emblem and its two colours (`#RRGGBB`); `mark` None goes back to the automatic one.
+        The answer holds the emblem as every bot's data does."""
+        return {"livery": livery.write(self._folder(name).root, mark, main, contrast)}
 
     # ---------- Check this PC ----------
     @_safe
@@ -1696,15 +2046,19 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
             self._last_checks = found
         return found
 
+    @_safe
+    def ask_awake(self) -> dict[str, Any]:
+        """Whether to ask, now that a bot trains, if this PC should stay awake meanwhile (nitro.awake)."""
+        return {"ask": awake.should_ask(self._prefs(), time.time())}
+
     # ---------- helpers ----------
     def _summary(self, folder: RunFolder) -> dict[str, Any]:
         out = bots.summary(folder)
         name = folder.root.name
-        out["pending_count"] = (
-            len(self._pending.get(name, {}))
-            + len(self._reward_changes(folder, name))
-            + len(self._start_changes(folder, name))
-        )
+        out["pending_count"] = len(self._pending.get(name, {}))
+        if not out["problem"]:
+            out["pending_count"] += len(self._reward_changes(folder, name))
+            out["pending_count"] += len(self._start_changes(folder, name))
         applying = self._applying.get(name)
         if applying and out.get("running_since", 0) > applying["at"]:
             self._applying.pop(name, None)  # started again with the changes
@@ -1736,22 +2090,19 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
         return out
 
     def _folder(self, name: str) -> RunFolder:
-        if not _NAME.match(name or ""):
-            raise ValueError(f"'{name}' is not a bot name")
+        name = name or ""
         folder = RunFolder(self._runs / name)
+        # A bot already there opens whatever it is called, when it is a folder straight inside runs.
+        inside = folder.root.name == name and not name.startswith(".") and not re.search(r"[/\\:]", name)
+        if not NAME.fullmatch(name) and not (inside and folder.info.is_file()):
+            raise ValueError(f"'{name}' is not a bot name")
         if not folder.info.is_file():
             raise ValueError(f"there is no bot called {name}")
         return folder
 
     def _check_new_name(self, name: str) -> None:
-        if len(name or "") > 64:
-            raise ValueError(f"a bot's name is at most 64 characters ({len(name)} given)")
-        if not _NAME.match(name or ""):
-            raise ValueError(
-                "a bot's name uses letters, digits, '-', '_' and '.', and starts with a letter or digit"
-            )
-        if name.endswith(".") or name.split(".")[0].lower() in _RESERVED:
-            raise ValueError(f"'{name}' cannot name a folder on Windows: pick another name")
+        if why := name_problem(name or ""):
+            raise ValueError(why)
         if (self._runs / name).exists():
             raise ValueError(f"there is already a bot called {name}")
 
@@ -1785,17 +2136,60 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi):
 
     def _notes(self, folder: RunFolder) -> dict[str, str]:
         try:
-            notes = json.loads((folder.root / "notes.json").read_text(encoding="utf-8"))
+            notes = json.loads((folder.root / "notes.json").read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {}
         return {str(k): str(v) for k, v in notes.items()} if isinstance(notes, dict) else {}
 
     def _prefs(self) -> dict[str, Any]:
         try:
-            prefs = json.loads((self._runs / ".dashboard" / "prefs.json").read_text(encoding="utf-8"))
+            prefs = json.loads((self._runs / ".dashboard" / "prefs.json").read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return {"theme": "dark"}
         return prefs if isinstance(prefs, dict) else {"theme": "dark"}
+
+
+_DELETED = "deleted-"  # a folder being deleted, moved away first
+
+
+def _kept_object(file: Path) -> tuple[dict[str, Any], str]:
+    """What `file` (JSON, one object) holds, to be written again with a change, and the name a damaged file
+    was set aside under ("" when it was not). Raises OSError when it is there but cannot be read now."""
+    try:
+        data = file.read_bytes()
+    except FileNotFoundError:
+        return {}, ""
+    try:
+        found = json.loads(data.decode("utf-8-sig"))
+    except ValueError:
+        found = None
+    if isinstance(found, dict):
+        return found, ""
+    if not data.strip(b"\0 \t\r\n"):  # emptied, as after a power cut: nothing to keep
+        return {}, ""
+    names = (f"{file.stem}-damaged{f'-{n}' if n else ''}{file.suffix}" for n in range(1000))
+    aside = next(file.with_name(name) for name in names if not file.with_name(name).exists())
+    os.replace(file, aside)
+    return {}, aside.name
+
+
+def _why(job: Job | None) -> dict[str, Any]:
+    """Why a job of the Resources page failed, or nothing."""
+    if job is None or not job.done or job.stopped or job.code == 0:
+        return {}
+    return ending(job).view("why")
+
+
+def _spoken(lines: list[str]) -> list[str]:
+    """What a command would print, without what is only for a terminal."""
+    return [said for line in lines if (said := problems.without_commands(line))]
+
+
+def _no_arena(config: NitroConfig, name: str) -> dict[str, Any]:
+    """Training needs the arena files: said before a start that could only fail, with their button."""
+    if (config.paths.collision_meshes / "soccar").is_dir():
+        return {}
+    return problems.Problem(problems.ARENA, "", [{**problems.GET_ARENA, "bot": name}]).view()
 
 
 def _start_section(run: str, at: int, on: bool, parts: str) -> dict[str, Any]:

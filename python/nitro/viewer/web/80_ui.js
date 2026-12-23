@@ -13,12 +13,13 @@ NV.ui = (() => {
   const KMH = 0.036;
   const IDLE_SECONDS = 3.5;
   const MARK_SECONDS = 1.6;
+  const GOAL_LEAD = 3, GOAL_AGAIN = 1.5; // seconds: a jump to a goal starts this long before it; see seekGoal
   const LIVE_WINDOW = 120; // seconds of a live game the timeline shows
   const EDGE = 8; // pixels the timeline keeps free at each end, so the handle is never cut off
   const TARGET_NAMES = { ball: "Ball", itself: "Itself", pads: "Boost pads", nothing: "Nothing" };
 
   // The colours of what is drawn on a canvas or in the scene: the style sheet's, read at start-up.
-  const paint = { team: ["#5B97FF", "#FF8A2B"], chalk: "#F3F1EC", dim: "#ACA9A1", yellow: "#FFD60A" };
+  const paint = { team: ["#5B97FF", "#FF8A2B"], chalk: "#F8F9FA", dim: "#AEB4BD", gold: "#FFD60A" };
 
   const el = {};
   const options = { ...DEFAULTS };
@@ -73,6 +74,18 @@ NV.ui = (() => {
     player.seek(player.t + seconds);
   }
 
+  // To a little before the next goal (step 1) or the one before (step -1). Going back again soon after a
+  // jump goes one goal further, instead of to the same one.
+  function seekGoal(step) {
+    const starts = rec.goals.map((goal) => Math.max(0, goal.frame / rec.fps - GOAL_LEAD));
+    const again = GOAL_AGAIN * Math.max(1, player.speed);
+    const to = step > 0 ? starts.find((t) => t > player.t + 0.05) : starts.filter((t) => t < player.t - again).pop();
+    if (to === undefined) return;
+    const ended = !el.end.hidden;
+    player.seek(to);
+    if (ended) setPlaying(true);
+  }
+
   function stepFrames(frames) {
     setPlaying(false);
     player.seek((Math.round(player.t * rec.fps) + frames) / rec.fps);
@@ -108,7 +121,8 @@ NV.ui = (() => {
 
   function buildTop() {
     setText(el.title, rec.title);
-    setText(el.subtitle, rec.subtitle);
+    setText(el.subtitle, rec.short || rec.subtitle);
+    if (rec.short) el.subtitle.dataset.tip = rec.subtitle;
     el.subtitle.hidden = !rec.subtitle;
     el.titleRow.hidden = !rec.title && !rec.subtitle && !rec.live;
     el.liveBadge.hidden = !rec.live;
@@ -164,6 +178,7 @@ NV.ui = (() => {
     if (rec.live && shown.live !== player.atLive) {
       shown.live = player.atLive;
       el.liveBadge.classList.toggle("nv-live-now", player.atLive);
+      if (player.atLive) keepKeyboard(el.goLive);
       el.goLive.hidden = player.atLive;
     }
   }
@@ -174,6 +189,8 @@ NV.ui = (() => {
     el.play.addEventListener("click", togglePlay, { signal: NV.ending.signal });
     el.back.addEventListener("click", () => seekBy(-5), { signal: NV.ending.signal });
     el.forward.addEventListener("click", () => seekBy(5), { signal: NV.ending.signal });
+    el.goalBefore.addEventListener("click", () => seekGoal(-1), { signal: NV.ending.signal });
+    el.goalNext.addEventListener("click", () => seekGoal(1), { signal: NV.ending.signal });
     for (const speed of SPEEDS) {
       const button = make("button", "", `${speed}\u00d7`);
       button.type = "button";
@@ -224,6 +241,7 @@ NV.ui = (() => {
       el.play.classList.toggle("nv-playing", playing);
       el.play.setAttribute("aria-label", playing ? "Pause" : "Play");
     }
+    if (el.goalNext.hidden === rec.goals.length > 0) el.goalNext.hidden = el.goalBefore.hidden = !rec.goals.length;
     if (player.speed !== shown.speed) {
       shown.speed = player.speed;
       for (const button of el.speeds.children) {
@@ -724,7 +742,7 @@ NV.ui = (() => {
         looks.forEach((share, place) => {
           const to = targets[place] === "itself" ? null : targetPos(world, targets[place], me);
           if (!to || share < 0.03) return;
-          if (stretch(line(lines.looks, looksUsed, paint.yellow), me.pos, to, 0.6, 1.5 + 11 * share, 0.3 + 0.7 * share)) {
+          if (stretch(line(lines.looks, looksUsed, paint.gold), me.pos, to, 0.6, 1.5 + 11 * share, 0.3 + 0.7 * share)) {
             looksUsed++;
           }
         });
@@ -796,7 +814,7 @@ NV.ui = (() => {
       ctx.closePath();
       ctx.fillStyle = teamCss(car.team);
       ctx.fill();
-      ctx.strokeStyle = car.index === NV.cams.car ? paint.yellow : "rgba(0,0,0,0.55)";
+      ctx.strokeStyle = car.index === NV.cams.car ? paint.gold : "rgba(0,0,0,0.55)";
       ctx.lineWidth = car.index === NV.cams.car ? 1.6 : 1;
       ctx.stroke();
       ctx.restore();
@@ -885,25 +903,39 @@ NV.ui = (() => {
   function toggleMenu(open) {
     const next = open === undefined ? el.menu.hidden : open;
     if (next === !el.menu.hidden) return;
+    if (!next) keepKeyboard(el.menu);
     el.menu.hidden = !next;
     el.menuButton.setAttribute("aria-expanded", String(next));
     if (next) {
+      closePractice();
       el.menu.querySelector('[data-option="hitboxes"]').hidden = !(NV.cars && NV.cars.showHitboxes);
       shown.quality = "";
       updateQuality();
     }
   }
 
+  // The Practice panel (87_practice.js, built after this part) shares the screen's right side with the others.
+  function closePractice() {
+    if (NV.practice.isOpen) NV.practice.toggle(false);
+  }
+
   // Hides everything but the score; moving the mouse offers a button that brings the controls back.
   function setHidden(on) {
+    keepKeyboard(host);
     host.classList.toggle("nv-hidden", on);
     if (on) {
       toggleMenu(false);
       closeCamSettings();
-      showTimer = 4;
-      el.show.hidden = false;
+      closePractice();
+      offerControls();
     } else el.show.hidden = true;
     measure();
+  }
+
+  // The button that brings hidden controls back, for a few seconds.
+  function offerControls() {
+    showTimer = 4;
+    el.show.hidden = false;
   }
 
   // ---------- camera settings ----------
@@ -942,6 +974,7 @@ NV.ui = (() => {
 
   function openCamSettings() {
     toggleMenu(false);
+    closePractice();
     showCamSettings();
     el.camPanel.hidden = false;
     el.camGear.setAttribute("aria-expanded", "true");
@@ -950,16 +983,16 @@ NV.ui = (() => {
 
   function closeCamSettings() {
     if (el.camPanel.hidden) return;
-    const inside = el.camPanel.contains(document.activeElement);
+    keepKeyboard(el.camPanel);
     el.camPanel.hidden = true;
     el.camGear.setAttribute("aria-expanded", "false");
-    if (inside) host.focus({ preventScroll: true });
   }
 
   // ---------- help ----------
 
   function openHelp() {
     toggleMenu(false);
+    closePractice();
     dismissHint();
     el.help.hidden = false;
     el.helpClose.focus({ preventScroll: true });
@@ -972,8 +1005,8 @@ NV.ui = (() => {
   }
 
   function dismissHint() {
-    if (!el.hint.hidden) el.hint.hidden = true;
-    if (!NV.prefs.helpSeen) NV.setPref("helpSeen", true);
+    keepKeyboard(el.hint);
+    el.hint.hidden = true;
   }
 
   function buildHelp() {
@@ -991,9 +1024,11 @@ NV.ui = (() => {
     document.addEventListener("fullscreenchange", fullChanged, { signal: NV.ending.signal });
     el.hintOk.addEventListener("click", dismissHint, { signal: NV.ending.signal });
     el.hintHelp.addEventListener("click", openHelp, { signal: NV.ending.signal });
-    if (!NV.prefs.helpSeen && !(NV.options && NV.options.embedded)) {
+    el.hintClose.hidden = !canClose();
+    if (!NV.prefs.helpSeen) {
       el.hint.hidden = false;
       hintTimer = 20;
+      NV.setPref("helpSeen", true); // once, however this game is closed
     }
   }
 
@@ -1059,20 +1094,41 @@ NV.ui = (() => {
     return host.contains(active) || (document.body.classList.contains("nv-page") && (!active || active === document.body));
   }
 
+  // Called before `part` is hidden: the keyboard, if it is in there, goes back to the viewer, not to the page.
+  function keepKeyboard(part) {
+    if (part.contains(document.activeElement)) host.focus({ preventScroll: true });
+  }
+
+  // Tab and Shift+Tab move between the buttons as in any page. Hidden controls first offer their own button; in
+  // the help, and in the app's window (whose page rests underneath), the last button leads back to the first.
+  function onTab(event) {
+    activeAt = 0;
+    if (host.classList.contains("nv-hidden")) offerControls();
+    const box = !el.help.hidden ? el.help : NV.options && NV.options.embedded ? host : null;
+    if (!box) return;
+    const all = [...box.querySelectorAll("button, input, select, [tabindex='0']")].filter((n) => !n.disabled && n.getClientRects().length);
+    const at = all.indexOf(document.activeElement), last = all.length - 1;
+    if (last < 0 || (event.shiftKey ? at > 0 : at >= 0 && at < last)) return;
+    all[event.shiftKey ? last : 0].focus({ preventScroll: true });
+    event.preventDefault();
+  }
+
   function onKey(event) {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !hasKeyboard()) return;
+    // Many keyboards type [ and ] with AltGr, which reads as Ctrl and Alt.
+    const typed = /^[[\]]$/.test(event.key) && event.getModifierState("AltGraph");
+    if (event.defaultPrevented || ((event.ctrlKey || event.metaKey || event.altKey) && !typed) || !hasKeyboard()) return;
     const active = document.activeElement;
     const inside = host.contains(active);
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === "Tab") return onTab(event);
     // A field keeps its keys, but Escape still closes the viewer's own panel it sits in.
     if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && !(key === "Escape" && inside)) return;
-    // A control reached with the keyboard keeps Space, Enter and Tab for itself.
-    const onControl = inside && active !== host && active.matches(":focus-visible");
     activeAt = 0;
     if (key === "Escape") {
       if (!el.help.hidden) closeHelp();
       else if (!el.camPanel.hidden) closeCamSettings();
       else if (!el.menu.hidden) toggleMenu(false);
+      else if (NV.practice.isOpen) closePractice();
       else if (canClose()) close();
       else if (host.classList.contains("nv-hidden")) setHidden(false);
       else return;
@@ -1081,24 +1137,24 @@ NV.ui = (() => {
       else closeHelp();
     } else if (!el.help.hidden) return;
     else if (key === " ") {
-      if (onControl) return;
+      if (inside && active.closest("button")) return; // it presses the button
       togglePlay();
     } else if (key.startsWith("Arrow") && NV.cams.mode === "free") NV.cams.key(event.code, true);
     else if (key === "ArrowLeft") seekBy(-5);
     else if (key === "ArrowRight") seekBy(5);
+    else if (key === "n") seekGoal(1);
+    else if (key === "p") seekGoal(-1);
     else if (key === ",") stepFrames(-1);
     else if (key === ".") stepFrames(1);
     else if (key >= "1" && key <= "5") NV.cams.set(NV.cams.MODES[Number(key) - 1]);
-    else if (key === "Tab") {
-      if (event.shiftKey || onControl) return;
-      NV.cams.next(1);
-    } else if (key === "]") NV.cams.next(1);
+    else if (key === "]") NV.cams.next(1);
     else if (key === "[") NV.cams.next(-1);
     else if (key === "+" || key === "=") changeSpeed(1);
     else if (key === "-" || key === "_") changeSpeed(-1);
     else if (key === "h") setHidden(!host.classList.contains("nv-hidden"));
     else if (key === "f") fullScreen();
     else if (key === "l") goLive();
+    else if (key === "r") NV.rewards.choose();
     else if (!NV.cams.key(event.code, true)) return;
     event.preventDefault();
   }
@@ -1124,10 +1180,7 @@ NV.ui = (() => {
     host.addEventListener("pointermove", (event) => {
       activeAt = 0;
       overControl = !!event.target.closest(".nv-bar, .nv-tools, .nv-menu, .nv-camset, .nv-card, .nv-hint, .nv-show");
-      if (host.classList.contains("nv-hidden")) {
-        showTimer = 4;
-        el.show.hidden = false;
-      }
+      if (host.classList.contains("nv-hidden")) offerControls();
     }, { signal: NV.ending.signal });
     host.addEventListener("pointerleave", () => {
       overControl = false;
@@ -1138,12 +1191,12 @@ NV.ui = (() => {
   function updateFading(dt) {
     const active = document.activeElement, now = performance.now();
     const busy = !(player.playing || player.atLive) || overControl || timeline.drag || !el.menu.hidden || !el.help.hidden
-      || !el.camPanel.hidden || !el.hint.hidden
+      || !el.camPanel.hidden || !el.hint.hidden || NV.practice.isOpen
       || (host.contains(active) && active !== host && active.matches(":focus-visible"));
     if (busy || !activeAt) activeAt = now;
     host.classList.toggle("nv-idle", now - activeAt > IDLE_SECONDS * 1000);
     if (hintTimer > 0 && !el.hint.hidden && (hintTimer -= dt) <= 0) dismissHint();
-    if (showTimer > 0 && !overControl && (showTimer -= dt) <= 0) el.show.hidden = true;
+    if (showTimer > 0 && !overControl && active !== el.show && (showTimer -= dt) <= 0) el.show.hidden = true;
   }
 
   // ---------- layout ----------
@@ -1168,6 +1221,7 @@ NV.ui = (() => {
     size.compact = w < 620;
     host.classList.toggle("nv-mid", w < 1080);
     host.classList.toggle("nv-nologo", w < 960);
+    host.classList.toggle("nv-tight", w < 1000);
     host.classList.toggle("nv-narrow", w < 800);
     host.classList.toggle("nv-compact", size.compact);
     host.classList.toggle("nv-low", h < 520);
@@ -1186,7 +1240,7 @@ NV.ui = (() => {
     const style = getComputedStyle(host);
     const colour = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
     paint.team = [colour("--nv-blue", paint.team[0]), colour("--nv-orange", paint.team[1])];
-    for (const name of ["chalk", "dim", "yellow"]) paint[name] = colour(`--nv-${name}`, paint[name]);
+    for (const name of ["chalk", "dim", "gold"]) paint[name] = colour(`--nv-${name}`, paint[name]);
     buildTop();
     buildCars();
     buildBar();

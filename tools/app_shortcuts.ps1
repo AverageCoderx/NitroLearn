@@ -88,7 +88,7 @@ function Remove-Recorded {
                 Write-Host "Removed $path"
             }
         } catch {
-            Write-Host "Could not remove ${path}: delete it by hand." -ForegroundColor Yellow
+            Write-Host "The shortcut $([IO.Path]::GetFileNameWithoutExtension($path)) could not be removed. Right-click it on the desktop or in the Start menu and choose Delete." -ForegroundColor Yellow
             $kept += $path
         }
     }
@@ -262,7 +262,8 @@ if ($Remove) {
 }
 
 if (-not (Test-Path -LiteralPath $Python)) {
-    Write-Host 'NitroLearn is not installed yet: double-click "Install NitroLearn.cmd" in its folder.' -ForegroundColor Yellow
+    $how = if (Test-Path -LiteralPath (Join-Path $Root 'unins000.exe')) { 'Run NitroLearn-Setup again and choose this folder.' } else { 'Double-click "Install NitroLearn.cmd" in its folder.' }
+    Write-Host "NitroLearn is not fully installed. $how Your bots stay." -ForegroundColor Yellow
     exit 1
 }
 . (Join-Path $Root 'tools\env.ps1')

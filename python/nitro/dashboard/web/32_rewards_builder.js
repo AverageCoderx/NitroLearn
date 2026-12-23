@@ -191,7 +191,7 @@ function builtEditorHTML(view, i) {
     ${terms.map(term).join("")}${msg("terms")}
     <div class="row"><button type="button" class="btn small" data-bdx="addterm:${i}">+ Add a term</button>
       <button type="button" class="btn small" data-bdx="score:${i}" title="Plays a recorded game you choose and shows what this reward alone would have paid its players, in the match viewer's reward chart">Test this reward on a recorded game</button>
-      <button type="button" class="btn small ghost" data-act="open-builder-guide" title="docs/reward_builder.md: every block and formula word explained, with examples">How built rewards work</button></div>
+      <button type="button" class="btn small ghost" data-act="open-builder-guide" title="Every block and formula word explained, with examples">How built rewards work</button></div>
     ${builtReferenceHTML()}
   </div>`;
 }
@@ -211,11 +211,19 @@ function builtReferenceHTML() {
 }
 
 function builtNumber(raw) { const s = String(raw).trim().replace(/_/g, ""); return s !== "" && isFinite(Number(s)) ? Number(s) : raw; }
+// A title as typed, as the name the training's numbers can hold ("My Air Touch!": my_air_touch). One without
+// a usable letter stays as typed, for the check to refuse.
+function builtTitle(raw) {
+  const text = String(raw).trim();
+  if (/^[a-z0-9_]+$/.test(text)) return text;
+  const made = text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+  return /[a-z]/.test(made) ? made : text;
+}
 // An edit of a built reward: the change made to its view (`stage` false while typing in a formula: the page
 // is not drawn again, so the cursor stays), then staged like any other reward change.
 function builtApply(v, key, raw) {
   v.terms = v.terms || []; v.vars = v.vars || [];
-  if (key === "title") { v.title = String(raw).trim(); return true; }
+  if (key === "title") { v.title = builtTitle(raw); return true; }
   const vm = /^v\.(\d+)\.(name|start|next)$/.exec(key);
   if (vm) {
     const variable = v.vars[+vm[1]];
@@ -267,14 +275,19 @@ function builtClick(how) {
   if (!e) return;
   if (act === "score") return builtScore(+a);
   const terms = e.view.terms = e.view.terms || [], t = terms[+b], vars = e.view.vars = e.view.vars || [];
+  if (act === "addterm" || act === "delterm") S.rw.sides = {};
   if (act === "addterm") terms.push({ measure: "one" });
   else if (act === "delterm") terms.splice(+b, 1);
   else if (act === "addvar") { const names = new Set(vars.map(v => v.name)); let name = "x", n = 2; while (names.has(name)) name = "x" + n++; vars.push({ name, start: 0, next: name + " + dt" }); }
   else if (act === "delvar") vars.splice(+b, 1);
   else if (!t) return;
   else if (act === "mode") {
-    if (c === "formula" && !termIsFormula(t)) { t.value = "1"; delete t.measure; delete t.combine; }
-    else if (c === "blocks" && termIsFormula(t)) { delete t.value; t.measure = "one"; }
+    if ((c === "formula") === termIsFormula(t)) return;
+    // What the side being left pays is kept (by place, for this page only) for when it is picked again.
+    const sides = S.rw.sides = S.rw.sides || {}, key = `${a}:${b}`, back = sides[key];
+    sides[key] = termIsFormula(t) ? { value: t.value } : { measure: t.measure, combine: t.combine };
+    ["value", "measure", "combine"].forEach(k => delete t[k]);
+    Object.assign(t, back || (c === "formula" ? { value: "1" } : { measure: "one" }));
   }
   else if (act === "delcond") { const when = asList(t.when); when.splice(+c, 1); if (when.length) t.when = when; else delete t.when; }
   else if (act === "not") { const when = asList(t.when), p = condParts(when[+c]); p.not = !p.not; when[+c] = condWritten(p); t.when = when; }
@@ -362,6 +375,12 @@ function builtPaint(i, out) {
       if (box && !said.has(box.dataset.bdmsg) && f.value.trim()) { box.textContent = "Looks good."; box.classList.add("ok"); }
     });
   }
+  // The card's own list of problems leaves out what is said at its place above.
+  const list = document.querySelector(`[data-reward="${i}"] > .rw-problems[role=alert]`);
+  if (!list) return;
+  const placed = kind => [...said].some(at => at.startsWith(`${i}:${kind}`));
+  [...list.children].forEach(line => { const kind = /^(title|terms|vars)\b/i.exec(line.textContent); line.hidden = !!kind && placed(kind[1].toLowerCase()); });
+  list.hidden = [...list.children].every(line => line.hidden);
 }
 // After the list is drawn: every built reward's messages again, and a check for those not checked yet.
 function builtAfterRender() {
@@ -380,9 +399,9 @@ async function builtScore(i) {
   if (!e) return;
   const chosen = await call("choose_game");
   if (chosen.cancelled) return;
-  if (chosen.error) return toast(chosen.error, true);
+  if (chosen.error) return toast(chosen, true);
   const out = await call("score_built", bot, e.view, chosen.game);
-  if (out.error) return toast(out.error, true);
+  if (out.error) return toast(out, true);
   const name = chosen.game.split(/[\\/]/).pop();
   WATCH.pick = Object.assign(WATCH.pick || {}, { bot });
   WATCH.job = { bot, since: Date.now(), text: `${name} is being scored with ${wordsOf(e.view.title) || "this reward"} alone.`, cancelled: false, open: "scored" };
@@ -390,7 +409,7 @@ async function builtScore(i) {
   watchFollow(WATCH.job);
 }
 
-ACTIONS["open-builder-guide"] = async () => { const out = await call("open_folder", "", "builder-guide"); if (out.error) toast(out.error, true); };
+ACTIONS["open-builder-guide"] = async () => { const out = await call("open_folder", "", "builder-guide"); if (out.error) toast(out, true); };
 // The formula a word goes into: the one typed in last (its id).
 let builtLastFormula = "";
 on("click", t => {
@@ -419,8 +438,7 @@ document.addEventListener("focusin", ev => { if (ev.target && ev.target.dataset 
 // ---------- templates: built rewards to start from (python/nitro/config/built_templates.json) ----------
 function builtTemplatesHTML(q, chosen) {
   if (chosen && chosen !== "builtin") return "";
-  const low = String(q || "").toLowerCase();
-  const list = (builtBlocks().templates || []).filter(t => !low || (t.title + " " + wordsOf(t.title) + " " + t.about + " " + t.copies).toLowerCase().includes(low));
+  const list = (builtBlocks().templates || []).filter(t => rewardMatches({ name: t.title, title: wordsOf(t.title), about: t.about }, q, [t.copies]));
   if (!list.length) return "";
   return `<div class="catalog-head">Start from a template <span class="muted">${list.length}</span></div>` + list.map(t => `<div class="catalog-item"><button type="button" class="catalog-pick" data-bdtpl="${esc(t.title)}" title="Add a built reward made from this template, to edit">
       <span class="row" style="gap:8px;"><b>${marked(wordsOf(t.title), q)}</b><span class="badge">template</span>${t.copies ? `<span class="badge new" title="Checked: it pays exactly what ${esc(t.copies)} pays">a copy of ${esc(t.copies)}</span>` : ""}</span>

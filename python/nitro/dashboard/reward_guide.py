@@ -1996,7 +1996,7 @@ MORE: dict[str, str] = {
     "rlgym_goal": (
         "What it does: pays team_goal on the step the car's team scores and concede on the step the other team scores (use a negative concede to punish it).\n"
         "\n"
-        "When to use it: a bot brought over from RLGym-PPO with nitro import-rlgym, where it was EventReward's team_goal and concede parts.\n"
+        "When to use it: a bot brought over from RLGym-PPO, where it was EventReward's team_goal and concede parts.\n"
         "\n"
         "How to use it:\n"
         "- team_goal: paid when the car's team scores.\n"
@@ -2059,6 +2059,22 @@ MORE: dict[str, str] = {
         "\n"
         "Measured: unit tests."
     ),
+}
+
+
+# One plain line for the rewards whose own text, their Rust file's, is written for whoever changes the code:
+# shown in the Add reward list and on their cards, with the file's text behind "Nerd explanation".
+PLAIN: dict[str, str] = {
+    "air_dribble": "Pays for air dribbles: most for a goal after several touches in the air, a little for each good touch and for carrying the ball toward goal.",
+    "breezi_flick": "Pays for a Breezi: pop the ball off the roof, do a tornado spin, then musty flick it.",
+    "flip_reset": "Pays for flip resets: flying up to get one, getting it, using it well, and most of all scoring off it.",
+    "mawkzy_flick": "Pays for a Mawkzy flick: jump off a dribble, turn into the pose, then flip the ball hard at their goal. A flick backward costs.",
+    "musty_flick": "Pays once for each musty flick: a backflip with the nose down at the ball that hits it with the roof. More for power and a shot on net; a shot at its own goal costs.",
+    "raze_flick": "Pays once for each Raze flick: from a dribble, a tilted flip, a bounce off the floor, then a hit with the rear that pops the ball at their goal. A shot at its own goal costs.",
+    "raze_flick_setup": "Pays for the start of a Raze flick, from the jump off a dribble to the flip: the closer the car and ball are to a good Raze, the more it pays.",
+    "reset_musty": "Pays for a musty flick off a flip reset, more the stronger and better aimed the shot is. A shot backward can cost.",
+    "reset_musty_pose_shaping": "After a flip reset, pays for turning toward the musty: nose down, roof to the ball, close to it. Taken back if no musty follows.",
+    "speed_flip": "Pays for speed flips off the ground: the farther ahead the car gets than by just boosting, the more it pays.",
 }
 
 

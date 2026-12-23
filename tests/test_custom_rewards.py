@@ -278,8 +278,26 @@ def test_a_failed_rebuild_says_what_to_install(
     assert "- Rust (the installer's -Rust)" in capsys.readouterr().out
     monkeypatch.undo()
     rust, compiler = rebuild.missing_tools(has_cargo=False, has_compiler=False)
-    assert "Tools to build your own Rust rewards" in rust and "install.sh --rust" in rust
+    assert "Tools to build your own Rust rewards" in rust and "install.sh" not in rust
     assert (
         "Build Tools for Visual Studio 2022" if sys.platform == "win32" else "build-essential"
     ) in compiler
     assert rebuild.missing_tools(has_cargo=True, has_compiler=True) == []
+
+
+@pytest.mark.parametrize("built_in", ["/home/runner/work/NitroLearn/NitroLearn/", "D:\\a\\NitroLearn\\"])
+def test_a_ready_made_core_names_this_folders_files(built_in: str) -> None:
+    """The release's core was built on another computer: its rewards still have their file and group."""
+    from nitro.config.rewards import source_here
+    from nitro.dashboard import rewards as page
+
+    library = ROOT / "crates" / "nitro_core" / "src" / "custom" / "library"
+    moves = next(f for f in sorted(library.glob("*.rs")) if page.in_moves_group(str(f)))
+    inside = f"crates/nitro_core/src/custom/library/{moves.name}"
+    foreign = built_in + (inside.replace("/", "\\") if "\\" in built_in else inside)
+    assert not page.in_moves_group(foreign), "it cannot be opened there"
+    assert Path(source_here(foreign)) == moves and page.in_moves_group(source_here(foreign))
+    mine = "C:\\Users\\me\\rewards\\my_reward.rs"
+    assert source_here(mine) == mine
+    gone = built_in + "crates/nitro_core/src/custom/library/no_such_file.rs"
+    assert source_here(gone) == gone

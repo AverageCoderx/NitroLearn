@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nitro import problems, winprocess
 from nitro.dashboard import winapp
 
 CONSOLE = "console.log"  # in the bot's folder: the newest dashboard-started command's output
@@ -87,6 +88,7 @@ def spawn(
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",
         JOB_TOKEN: token,
+        winprocess.AWAKE_PREFS: str(folder.parent.resolve() / ".dashboard" / "prefs.json"),
         **(env or {}),
     }
     flags = 0
@@ -104,6 +106,16 @@ def spawn(
             env=env,
             creationflags=flags,
         )
+
+
+def ending(job: Job, bot: str = "", text: str | None = None) -> problems.Problem:
+    """Why a command that failed did, for a person, from the end of what it printed (`text`: its own part of
+    the console, when that is known). `bot`: whose it is, for the buttons."""
+    if text is None:
+        text = read_console(job.console.parent, 0)[0].rsplit("\n$ nitro ", 1)[-1].partition("\n")[2]
+    found = problems.from_output(text, job.code, bot, training=job.kind == "train")
+    problems.keep(found, bot or job.bot)
+    return found
 
 
 def read_console(folder: Path, after: int, limit: int = 200_000) -> tuple[str, int]:

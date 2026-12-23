@@ -50,7 +50,7 @@ def show(page: Path, title: str, chunks: feed.Chunks, closed: Callable[[], None]
         width=1440,
         height=900,
         min_size=(800, 520),
-        background_color="#141413",
+        background_color="#080A0D",
     )
     if window is not None and closed is not None:
         window.events.closed += closed

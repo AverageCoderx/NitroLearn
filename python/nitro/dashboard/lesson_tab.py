@@ -113,8 +113,10 @@ def fit(package: specialist.Package, bot: NitroConfig) -> dict[str, list[str]]:
         )
     if package.check is None:
         problems.append(
-            "It must be checked first (nitro specialist check)"
-            + (": its files changed since its last check." if specialist.has_stale_check(package) else ".")
+            "It has not been checked yet, so it cannot teach. Press Check this specialist (a minute or two)."
+            if not specialist.has_stale_check(package)
+            else "Its files changed since its last check, so it must be checked again before it can teach. "
+            "Press Check this specialist (a minute or two)."
         )
     if env.tick_skip != mine.tick_skip:
         notes.append(

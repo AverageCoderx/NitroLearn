@@ -12,7 +12,7 @@ import pytest
 from browser import open_bot, open_chromium, playwright_or_skip
 from nitro import __version__, brand
 from nitro.config.schema import NitroConfig
-from nitro.dashboard import describe, guide, layout, reward_guide, rewards
+from nitro.dashboard import describe, guide, layout, machine, reward_guide, rewards
 from nitro.dashboard.api import Api
 from nitro.runs import RunFolder
 from test_dashboard import ROOT, TINY, items, make_bot
@@ -227,7 +227,6 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
                 assert said in facts, said
             assert tab.locator(f"{row} .nerd pre").all_text_contents() == [
                 "[ppo]\npolicy_lr = 0.0003",
-                f"nitro check-settings {saved.settings}\nnitro resume shown",
             ]
             tab.click(f"{row} .nerd [data-copy] >> nth=0")
             tab.wait_for_selector(".toast")
@@ -268,7 +267,9 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             # Self-play does not fit this bot's two games: switching it on is refused, saying what to change.
             tab.click("[data-setgroup=selfplay]")
             tab.click("#f-selfplay-enabled")
-            tab.wait_for_selector("#selfplay-card .err >> text=raise past_share or env.num_arenas")
+            tab.wait_for_selector("#selfplay-card .err")
+            said = tab.text_content("#selfplay-card .err")
+            assert 'raise "Share of games against past versions" or "Games played at once"' in said
             assert not tab.is_checked("#f-selfplay-enabled") and api.bot("fresh")["pending"] == {}
 
             # Self-play: a card with the switch; the settings that matter show once it is on.
@@ -301,10 +302,11 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             tab.keyboard.press("Enter")
             tab.wait_for_selector("[data-item='selfplay.past_share'].changed")
 
-            # Back to default, Undo, a note; then the bar names the changes and Apply writes the file.
+            # Put it back (a bot from no starter: the built-in value), Undo, a note; then the bar names the
+            # changes and Apply writes the file.
             tab.click("[data-setgroup=basics]")
             row = "[data-item='ppo.policy_lr']"
-            assert "Default 0.00045" in tab.text_content(f"{row} .control")
+            assert "Built-in value 0.00045" in tab.text_content(f"{row} .control")
             tab.click(f"{row} [data-default]")
             tab.wait_for_selector(f"{row}.changed")
             assert api.bot("shown")["pending"]["ppo.policy_lr"] == 0.00045
@@ -347,7 +349,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
                 tab.text_content(f"{card} .nerd pre >> nth=0")
                 == '[[rewards]]\nname = "touch_ball"\nweight = 1.0'
             )
-            assert "nitro resume shown" in tab.text_content(f"{card} .nerd pre >> nth=1")
+            assert tab.locator(f"{card} .nerd pre").count() == 1, "the file's block, and no command"
             card = "[data-reward='1']"
             tab.click(f"{card} [data-rwnerd]")
             assert tab.locator(f"{card} .nerd-text").count() == 0, "no written text: the facts alone"
@@ -378,6 +380,32 @@ PLAIN_WORDS = {
     "replays": "pretrain.enabled",
     "Games played at once": "env.num_arenas",
     "gae lambda": "ppo.gae_lambda",
+    # What someone whose bot stopped or got stuck types.
+    "out of memory": "env.num_arenas",
+    "vram": "env.num_arenas",
+    "ram": "env.num_arenas",
+    "stuck": "ppo.entropy",
+    "backup": "run.keep_checkpoints",
+    "time limit": "terminals.max_episode_seconds",
+    "fps": "env.tick_skip",
+    "smarter": "model.policy",
+    # Short words.
+    "lr": "ppo.policy_lr",
+    "obs": "env.observation",
+    # Names from GigaLearn's and RLGym-PPO's main files.
+    "gaeGamma": "ppo.discount_half_life",
+    "gaeLambda": "ppo.gae_lambda",
+    "tsPerItr": "ppo.steps_per_iteration",
+    "miniBatchSize": "ppo.minibatches",
+    "numGames": "env.num_arenas",
+    "n_proc": "env.num_arenas",
+    "entropyScale": "ppo.entropy",
+    "ppo_ent_coef": "ppo.entropy",
+    "policyLR": "ppo.policy_lr",
+    "criticLR": "ppo.value_lr",
+    "clipRange": "ppo.clip_range",
+    "trainAgainstOldVersions": "selfplay.enabled",
+    "ppo.policy_lr": "ppo.policy_lr",
 }
 
 
@@ -411,6 +439,8 @@ def test_both_searches_find_settings_by_plain_words(tmp_path: Path) -> None:
             ranked = tab.evaluate("rankSettings(settingItems(), 'speed').map(x => x.item.path)")
             assert ranked[:3] == ["env.num_arenas", "env.threads", "run.precision"]
             assert "run.console" not in ranked, "a word in passing in a help text does not count"
+            ranked = tab.evaluate("rankSettings(settingItems(), 'ram').map(x => x.item.path)")
+            assert "ppo.microbatch" in ranked
 
             # Enter opens the best match in its group and puts the keyboard in its field.
             tab.fill("#settings-search", "games at once")
@@ -448,6 +478,145 @@ def test_both_searches_find_settings_by_plain_words(tmp_path: Path) -> None:
             tab.wait_for_function(
                 "document.activeElement && document.activeElement.id === 'f-run-checkpoint_minutes'"
             )
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_a_bot_is_compared_with_the_starter_it_was_made_from(tmp_path: Path) -> None:
+    api = Api(ROOT, tmp_path / "runs")
+    api.create_bot("plain", "1v1_starter", {"ppo.policy_lr": "0.001"})
+    api.create_bot("goals", "gco_1v1_starter", {})
+    make_bot(tmp_path / "runs", "other")
+    plain, goals, other = (items(api.bot(name)["settings"]) for name in ("plain", "goals", "other"))
+    assert plain["ppo.policy_lr"]["starter"] == plain["ppo.policy_lr"]["default"] == 0.00045
+    assert plain["env.observation"]["starter"] == "nitro_v2"
+    assert goals["ppo.policy_lr"]["starter"] == goals["ppo.policy_lr"]["value"] == 0.00015
+    assert [p for p, item in plain.items() if item.get("starter", item["value"]) != item["value"]] == [
+        "ppo.policy_lr"
+    ]
+    assert "starter" not in plain["paths.collision_meshes"] and "starter" not in plain["run.console"]
+    assert not any("starter" in item for item in other.values()), "made from no starter"
+
+
+def test_a_waiting_change_worth_a_second_look_is_said_and_never_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machine, "graphics_card", lambda: False)
+    runs = tmp_path / "runs"
+    make_bot(runs, "racer", saves=3)
+    api = Api(ROOT, runs)
+    api.create_bot("fresh", "1v1_starter", {})
+
+    def said(path: str, value: str, bot: str = "racer") -> str:
+        out = api.stage(bot, path, value)
+        assert path in out["pending"], out
+        assert out.get("cautions", {}) == api.bot(bot)["cautions"], "a page opened later says it too"
+        return str(out.get("cautions", {}).get(path, ""))
+
+    assert said("ppo.policy_lr", "0.9") == "3,000 times the value it has now. Is that a typing slip?"
+    assert said("ppo.policy_lr", "0.00003").startswith("10 times smaller than")
+    assert said("ppo.policy_lr", "0.001") == "", "a normal change"
+    assert "will not start" in said("run.device", "cuda")
+    assert "no such folder" in said("paths.collision_meshes", str(tmp_path / "gone"))
+    assert said("paths.collision_meshes", str(tmp_path)) == ""
+    assert said("run.keep_checkpoints", "4") == "", "more than it has"
+    kept = said("run.keep_checkpoints", "1")
+    assert "only the newest save stays" in kept and "except one per billion steps" in kept
+    api.stage("racer", "run.milestone_steps", "0")
+    assert said("run.keep_checkpoints", "2").endswith(
+        "the newest 2 saves stay: older saves are deleted for good."
+    )
+    assert "run.keep_checkpoints" not in api.unstage("racer", "run.keep_checkpoints").get("cautions", {})
+    assert "million parameters" in said("model.policy", "50000, 50000", "fresh")
+    assert said("model.policy", "512, 512", "fresh") == ""
+    sizes = api.brain_sizes("1v1_starter", {"big": {"model.policy": "50000, 50000"}, "file": {}})["sizes"]
+    assert "Is that a typing slip?" in sizes["big"]["caution"] and "caution" not in sizes["file"]
+
+
+def test_a_refusal_names_settings_as_the_page_does(tmp_path: Path) -> None:
+    api = Api(ROOT, tmp_path / "runs")
+    api.create_bot("fresh", "1v1_starter", {})
+    said = api.stage("fresh", "env.team_sizes", "1, 2")["error"]
+    assert said == 'Players per team must be 2, the largest of "Several game sizes in one bot"'
+    assert api.stage("fresh", "model.policy", "0")["error"] == "Must be at least 1, but is 0"
+    assert api.stage("fresh", "ppo.weight_decay", "3")["error"].startswith(
+        "Must stay below 0.001 when multiplied by the larger of "
+        '"Learning rate" and "Value network\'s learning rate"'
+    )
+
+
+def test_apply_names_refused_values_and_shows_old_and_new(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    make_bot(runs, "racer", saves=1)
+    api = Api(ROOT, runs)
+    api.create_bot("fresh", "1v1_starter", {"ppo.policy_lr": "0.0003"})
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
+
+            def typed(field: str, value: str, then: str) -> None:
+                tab.fill(field, value)
+                tab.keyboard.press("Enter")
+                tab.wait_for_selector(then)
+
+            open_bot(tab, "racer")
+            tab.click("[data-tab=settings]")
+            row = "[data-item='ppo.policy_lr']"
+            # Only a refused value: the bar says so, with nothing to apply; Clear puts the box back.
+            typed("#f-ppo-policy_lr", "5", f"{row} .err")
+            assert "you typed 5, it stays 0.0003" in tab.text_content("#pending .refused")
+            assert tab.locator("#pending [data-act=apply]").count() == 0
+            tab.locator(row).evaluate("el => window.scrollTo(0, el.offsetTop)")
+            scrolled = tab.evaluate("window.scrollY")
+            assert scrolled > 100
+            tab.click("#pending [data-act=forget-refused]")
+            tab.wait_for_selector("#pending", state="hidden")
+            assert tab.input_value("#f-ppo-policy_lr") == "0.0003"
+            assert tab.locator(f"{row} .err").count() == 0
+            assert abs(tab.evaluate("window.scrollY") - scrolled) < 60, "Clear leaves the page where it is"
+            # One typed over a change that waits: Apply names the value it will use, old and new.
+            typed("#f-ppo-policy_lr", "0.01", f"{row}.changed .caution")
+            typed("#f-ppo-policy_lr", "5", f"{row} .err")
+            tab.click("#pending [data-act=apply]")
+            popup = tab.text_content(".modal")
+            assert "1 value was not accepted" in popup and "you typed 5, it stays 0.01" in popup
+            assert "0.0003 \u2192 0.01" in popup and "33 times the value it has now" in popup
+            tab.click(".modal [data-openset='ppo.policy_lr']")
+            tab.wait_for_function("document.activeElement.id === 'f-ppo-policy_lr'")
+            assert tab.locator(".modal").is_hidden()
+            tab.click("#pending [data-act=discard]")
+            assert "0.0003 \u2192 0.01" in tab.text_content(".modal .apply-list")
+            tab.click(".modal [data-close]")
+            # A change still being checked when Apply is pressed is in the list.
+            tab.evaluate(
+                "(() => { const real = call; call = async (m, ...a) => { if (m === 'stage') "
+                "await new Promise(r => setTimeout(r, 400)); return real(m, ...a); }; "
+                "stage('env.num_arenas', '3'); ACTIONS.apply(); })()"
+            )
+            tab.wait_for_selector(".modal .apply-list")
+            assert "Games played at once" in tab.text_content(".modal .apply-list")
+            tab.click(".modal [data-close]")
+
+            # The gamma beside the half-life follows the tick skip that waits.
+            tab.evaluate("goToSetting('ppo.discount_half_life')")
+            gamma = "[data-item='ppo.discount_half_life'] .control"
+            seconds = "9.218838199070722"
+            typed("#f-ppo-discount_half_life", seconds, f"{gamma} >> text=Gamma 0.9975 at 4 ticks")
+            tab.evaluate("stage('env.tick_skip', '8')")
+            tab.wait_for_selector(f"{gamma} >> text=Gamma 0.995 at 8 ticks")
+
+            # A bot from a starter is offered the starter's value.
+            open_bot(tab, "fresh")
+            tab.click("[data-tab=settings]")
+            assert "Starter's value 0.00045" in tab.text_content(f"{row} .control")
+            assert tab.locator("#set-main [data-default]").count() == 1, "only what differs from it"
+            tab.click(f"{row} [data-default]")
+            tab.wait_for_selector(f"{row}.changed")
+            assert api.bot("fresh")["pending"] == {"ppo.policy_lr": 0.00045}
         finally:
             browser.close()
     assert errors == []
@@ -492,7 +661,9 @@ def test_the_about_block_and_the_resources_sections_in_the_page(tmp_path: Path) 
                 ),
                 *("Built in: rewards", "Built in: observations"),
             ]
+            assert tab.locator("#res-rewards .res-row").count() == 8
             tab.click("[data-resjump=rewards]")
+            tab.wait_for_function("document.querySelectorAll('#res-rewards .res-row').length > 100")
             tab.wait_for_function(
                 "document.querySelector('#res-rewards').getBoundingClientRect().top < window.innerHeight / 2"
             )

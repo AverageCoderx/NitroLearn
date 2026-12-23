@@ -251,19 +251,20 @@ def test_the_new_bot_form_makes_a_bot_not_started_with_the_presets_comments(tmp_
 
 def test_a_new_bot_with_big_networks_gets_fp16_and_small_ones_keep_fp32(tmp_path: Path) -> None:
     """FP16 was about twice as fast for networks with a 1024-by-1024 layer and learned as well, and
-    no faster with the presets' sizes; the form picks it for big networks unless it was asked."""
+    no faster with small ones ([256, 256, 256]); the form picks it for big networks unless it was asked."""
     runs = tmp_path / "runs"
     api = Api(ROOT, runs)
     big = api.create_bot("big", "2v2_starter", {"model.policy": "1024, 1024, 1024"})
-    assert any("fp16" in note for note in big["adjusted"]), big
+    assert any("twice as fast" in note for note in big["adjusted"]), big
     config = RunFolder(runs / "big").load_settings()
     assert (config.run.precision, config.model.fused_norm) == ("fp16", True)
     assert not any("fp16" in note for note in config.advice())
     small = api.create_bot("small", "2v2_starter", {"model.policy": "512, 512"})
-    assert not any("fp16" in note for note in small["adjusted"])
-    assert RunFolder(runs / "small").load_settings().run.precision == "fp32"
+    assert not any("twice as fast" in note for note in small["adjusted"])
+    config = RunFolder(runs / "small").load_settings()
+    assert config.run.precision == "fp32" and config.model.value == (512, 512, 512), "the starter's own"
     asked = api.create_bot("asked", "2v2_starter", {"model.value": "1024, 1024", "run.precision": "fp32"})
-    assert not any("fp16" in note for note in asked["adjusted"])
+    assert not any("twice as fast" in note for note in asked["adjusted"])
     config = RunFolder(runs / "asked").load_settings()
     assert config.run.precision == "fp32" and any("fp16" in note for note in config.advice())
     assert large_networks((1024,), (1024, 256), (256,)), "the shared trunk feeds each head"

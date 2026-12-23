@@ -1,7 +1,11 @@
 /* The shell: the black top band (logo, navigation, theme switch, Open RLBot), the page area, the footer
-   line, a bot's number plate and the breadcrumb. */
+   line and the breadcrumb. */
 body { display: flex; flex-direction: column; }
-#band { position: sticky; top: 0; z-index: 30; flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 0 30px; min-height: 60px; padding: 0 28px; background: var(--band); color: var(--band-text); border-bottom: 3px solid var(--yellow); }
+/* What the keyboard moves to, or a link opens, stops clear of the band, and of a bar of buttons along the foot
+   of the window. Not said on html: the page would then move for the controls in those bars too. */
+#main :is(a[href], button, input, select, textarea, summary, [tabindex]):not(:is(.wiz-nav, .set-nav) *), #rw-aside, [id^="md-"] { scroll-margin: 76px 0 var(--foot-bar, 0px); }
+body.has-pending #main, #main:has(.wiz-nav) { --foot-bar: 96px; }
+#band { position: sticky; top: 0; z-index: 30; flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 0 30px; min-height: 60px; padding: 0 28px; background: var(--band); color: var(--band-text); border-bottom: 1px solid var(--band-rule); }
 .lockup { display: inline-flex; align-items: center; gap: 10px; padding: 13px 0; border: 0; background: none; color: inherit; }
 .lockup svg { width: 34px; height: 34px; flex: none; display: block; }
 .wordmark { font-size: 21px; font-stretch: 125%; font-style: italic; font-weight: 300; text-transform: uppercase; letter-spacing: -0.01em; line-height: 1; }
@@ -9,10 +13,10 @@ body { display: flex; flex-direction: column; }
 .by { position: relative; isolation: isolate; padding: 2px 6px 1px; color: var(--on-yellow); font-stretch: 75%; font-weight: 700; font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap; }
 .by::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--yellow); transform: var(--lean); }
 .nav { display: flex; flex: 1 1 auto; align-self: stretch; gap: 24px; }
-.nav button { padding: 21px 2px 18px; margin-bottom: -3px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--band-dim); white-space: nowrap; font-stretch: 75%; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; font-size: 12.5px; }
+.nav button { padding: 21px 2px 18px; margin-bottom: -1px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--band-dim); white-space: nowrap; font-stretch: 75%; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; font-size: 12.5px; }
 .nav button:hover { color: var(--band-text); }
-.nav button[aria-current="page"] { color: var(--band-text); border-bottom-color: var(--band-text); }
-/* A new version is out: a small yellow square beside App settings. */
+.nav button[aria-current="page"] { color: var(--band-text); border-bottom-color: var(--yellow); }
+/* A new version is out: a small orange square beside App settings. */
 .nav button.has-news { position: relative; }
 .nav button.has-news::after { content: ""; position: absolute; top: 15px; right: -7px; width: 6px; height: 6px; background: var(--yellow); transform: var(--lean); }
 .band-tools { display: flex; align-items: center; gap: 12px; margin-left: auto; padding: 11px 0; }
@@ -24,20 +28,32 @@ body { display: flex; flex-direction: column; }
 #foot { flex: none; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 24px; width: 100%; max-width: 1600px; margin: 0 auto; padding: 12px 28px 16px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--dim); }
 body.has-pending #foot { padding-bottom: 96px; }
 
-/* plate(bot, size) in 10_shell.js: a bot's race number on its main colour, one corner cut, its second
-   colour along the foot. */
-.plate { --size: 54px; width: var(--size); height: var(--size); flex: none; display: inline-grid; place-items: center; padding-right: calc(var(--size) * 0.04); background: var(--plate, var(--block)); color: var(--plate-ink, var(--text)); border-bottom: calc(var(--size) * 0.1) solid var(--plate-2, transparent); font-size: calc(var(--size) * 0.44); line-height: 1; clip-path: polygon(0 0, calc(100% - var(--size) * 0.22) 0, 100% calc(var(--size) * 0.22), 100% 100%, 0 100%); }
 .crumbs { color: var(--dim); font-stretch: 75%; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; font-size: 12px; }
 .crumbs button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; }
 .crumbs button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .crumbs b { color: var(--text); font-weight: 700; }
 
-@media (max-width: 1000px) {
+/* Narrower windows: the band stays one row with every page in it, down to the smallest (900 pixels). */
+@media (max-width: 1360px) {
+  #band { gap: 0 18px; padding: 0 18px; }
+  .nav { gap: 15px; }
+}
+@media (max-width: 1240px) { #band .by { display: none; } }
+@media (max-width: 1120px) {
   #band { gap: 0 12px; padding: 0 12px; }
+  .nav { gap: 11px; }
+  .nav button { letter-spacing: 0.04em; }
   .wordmark { font-size: 19px; }
-  .band-tools { gap: 8px; }
-  .nav { gap: 12px; }
-  #band .by, .finder kbd { display: none; } /* the band stays one row with every page in it */
+  .band-tools { gap: 6px; }
+  .band-btn { padding: 7px 10px; }
+}
+@media (max-width: 1000px) {
+  .finder kbd { display: none; }
   #main { padding: 16px 16px 24px; }
   #foot { padding-left: 16px; padding-right: 16px; }
+}
+@media (max-width: 980px) {
+  .nav button { letter-spacing: 0.02em; }
+  .band-btn { padding: 7px 8px; }
+  #theme-switch { gap: 0; font-size: 0; } /* its sun or moon alone */
 }

@@ -14,8 +14,7 @@ The newest version's changes are at the top of NitroLearn's README.
 - **The Mawkzy flick specialist (new preset):** trains a small bot, one car alone, that practises only the
   Mawkzy flick (a reverse diagonal flick off a hood dribble), starting from moments recorded part-way into the
   move. Package it and use it in a lesson, or as a model of a multi-model bot. In the dashboard: + New bot,
-  then Mawkzy flick specialist; or `nitro train configs/presets/mawkzy_specialist.toml`. How many steps it
-  needs to land the flick reliably is not measured yet.
+  then Mawkzy flick specialist. How many steps it needs to land the flick reliably is not measured yet.
 - **A new practice start, `mawkzy`** (under `[[state_setters]]`): starts games part-way into the flick or from
   a hood dribble, for any bot of your own.
 
@@ -43,17 +42,15 @@ The newest version's changes are at the top of NitroLearn's README.
 ## What's new in 1.0.5
 - **Bring an RLGym-PPO bot over (new):** like a GigaLearn bot, a bot trained with RLGym-PPO can keep training
   here as the same bot. See [Bringing an RLGym-PPO bot over](rlgym.md).
-- **See what each reward paid (new):** `nitro watch` with `--rewards` shows under the game what every reward
-  paid, step by step. Pause on a moment the bot got wrong and press Practice this moment to add it to the
-  bot's training starts. `nitro score-replay` pays the players of a real game with your bot's rewards, so
-  you can see what your rewards make of good play.
-- **Download replays (coming soon):** `nitro get-replays` (or Resources, Download replays) will download
-  high-level 1v1 or 2v2 games, the most skilled first and only as many as you ask for, and convert them. The
-  replays are not online yet; until they are, it says "Replay downloads aren't available yet".
-- **Measuring your bot (new, off by default):** `nitro gauntlet` plays your bot against scripted players
-  and gives it a report card; a strength chart follows it against fixed opponents as it trains; skill checks
-  can run every so often during training, with a list of its weak spots and practice drills for them. See
-  [Measuring your bot](measuring.md).
+- **See what each reward paid (new):** Watch it play shows under the game what every reward paid, step by
+  step. Pause on a moment the bot got wrong and press Practice this moment to add it to the bot's training
+  starts. Score a real game pays the players of a real game with your bot's rewards, so you can see what your
+  rewards make of good play.
+- **Download replays (new):** Resources, Download replays downloads ranked 1v1 or 2v2 games in which every player
+  was Supersonic Legend, the best first and only as many as you ask for, and converts them, to teach a bot with.
+- **Measuring your bot (new, off by default):** a report card from games against scripted players; a strength
+  chart follows it against fixed opponents as it trains; skill checks can run every so often during training,
+  with a list of its weak spots and practice drills for them. See [Measuring your bot](measuring.md).
 - **Training carries on by itself (new, off by default):** with **Start again by itself after a crash or
   restart** on (Settings, Saving), training starts again from its newest save after a crash or after the computer restarts. Two new limits keep long runs tidy:
   how much disk the saves may take, and how big the run's numbers file may grow.
@@ -72,9 +69,9 @@ The newest version's changes are at the top of NitroLearn's README.
   boost change took effect. In a check on 200 high-level games, the simulated cars ended up less than half as
   far from where the replay shows them. Converting takes about 2.5 to 3 times as long.
 - **Your existing bots and replays are left as they are:** bots made before 1.0.4 carry on with the replays
-  they already use, and replays converted with and without the new timing are kept apart. Nothing is
-  converted again unless you ask: `nitro convert-replays --reconvert`, or the tick box on the Converted
-  replays card. For a big collection that takes hours (roughly 12 hours for 40,000 replays on a fast PC).
+  they already use, and replays converted with and without the new timing are kept apart. Nothing is converted
+  again unless you ask, with the tick box on the Converted replays card. For a big collection that takes hours
+  (roughly 12 hours for 40,000 replays on a fast PC).
 - **Fixes:** updating from the dashboard now adds everything the installer prints, the clean-up summary
   included, to install-log.txt in NitroLearn's folder, so you can read it after the window closes. A Start
   menu or desktop shortcut called NitroLearn that you changed to open something else is no longer replaced by
@@ -97,13 +94,13 @@ The newest version's changes are at the top of NitroLearn's README.
 
 ## What's new in 1.0.2
 - **NitroLearn tells you when an update is out.** When the dashboard opens (at most once a day) it asks GitHub
-  for the newest version; when there is one, the Garage says so, with what is new and an **Update now**
+  for the newest version; when there is one, the Bots page says so, with what is new and an **Update now**
   button. Nothing about you or your PC is sent. You can turn the check off in App settings.
 - **Ball prediction (new setting, off by default):** a bot can see where the ball will be a moment ahead, as
   Rocket League's own prediction shows it. Turn it on for a new bot under Settings, Games (advanced). It costs some
   training speed (about 15% on one test PC); whether it makes a better bot is not measured yet.
-- **Bot plates take letters too:** a bot's plate shows one or two letters or digits (like 07 or AB), in the
-  colours you pick.
+- **Two letters for a bot, too:** the sign a bot is known by could show letters as well as digits, in the
+  colours you pick. Emblems have since taken its place.
 
 ## What's new in 1.0.1
 - **RTX 50 cards install again.** 1.0.0 asked PyTorch's site for a CUDA 12.8 build of PyTorch 2.14.1, which

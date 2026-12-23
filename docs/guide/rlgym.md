@@ -1,12 +1,9 @@
 # Bringing an RLGym-PPO bot over
-If you trained a bot with RLGym-PPO (on rlgym-sim), NitroLearn can take it over so it keeps training here as
-the same bot. From a terminal:
-```powershell
-.\nitro import-rlgym D:\MyRlgymBot\data\checkpoints --source D:\MyRlgymBot --into my-rlgym-bot
-.\nitro resume my-rlgym-bot
-```
-The first path is the bot's checkpoints folder (or one save in it); `--source` is the folder with the `.py`
-file that makes your `Learner`. NitroLearn reads that file without running it.
+If you trained a bot in Python with RLGym-PPO (on rlgym-sim), NitroLearn can take it over so it keeps training
+here as the same bot. Press **+ New bot**, then **From an RLGym-PPO bot**. Choose the folder your bot saves
+into (often `data`, then `checkpoints`) and the folder with your bot's Python files, press **Check what comes
+over** to see the report, give it a name, and press **Make the bot**. When it is made you can start training
+it straight away. NitroLearn reads your Python files without running them.
 
 What comes over: both networks with their trained weights and Adam's running averages; what the bot sees
 (rlgym-sim's `DefaultObs` or `AdvancedObs`, or rlgym-tools' `AdvancedObsPadder`), with RLGym-PPO's
@@ -15,7 +12,7 @@ same as NitroLearn's, in the same order, with no masks, as RLGym-PPO trains); th
 velocity, face-ball, touch, boost, demolition and Liu distance rewards, and `EventReward`'s goal, concede,
 touch, demolition and boost parts) with their weights; the learning settings; how its rewards were scaled;
 and the step count the save had reached. It acts with the lowest action delay (1 tick), with which a bot
-reacts fastest in a real game (`--keep-action-delay` keeps RLGym's own timing).
+reacts fastest in a real game.
 
 Before anything is written, NitroLearn plays a few short games and runs RLGym's own observation code and your
 original networks on the same moments: the new bot must choose exactly as the old one, and its critic must

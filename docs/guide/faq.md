@@ -38,6 +38,11 @@ unless you turn them on. Updates never touch your bots, saves, settings or repla
 **Which bot should I make first?**
 The **1v1 starter**, with the suggested size. Its settings are the best tested.
 
+**Is there a bot I can play against right away?**
+Yes: the ready-trained bot that comes with NitroLearn. Add it on the **Bots** page, then press **Make RLBot bot**
+on its page. It plays 1v1, and you can train it further like a bot of your own. See
+[Your first bot](first-bot.md#no-time-to-wait).
+
 **Should I change the rewards?**
 Not for a first bot: the starters come with a proven mix. Once it plays, see [Rewards](rewards.md).
 

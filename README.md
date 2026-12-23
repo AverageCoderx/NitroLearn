@@ -52,6 +52,10 @@ user name and folder names taken out. Look it over before you post it.
   the simulator on your PC, and a table ranks them all on one scale, with how sure each rating is. Every
   match counts and is kept, so you can stop at any time and play more later. See
   [Measuring your bot](docs/guide/measuring.md#your-bots-against-each-other-the-ladder).
+- **A ready-trained bot (new):** NitroLearn comes with a 1v1 starter bot that is already trained. Press **Add the
+  ready-trained bot…** on the Bots page (**Add a bot that is already trained** if you have none yet) to play
+  against it in RLBot right away, or to train it further. See
+  [No time to wait?](docs/guide/first-bot.md#no-time-to-wait).
 - **Every bot has its own emblem (new):** a sharp two-colour sign instead of a number and a car, so you can
   tell your bots apart at a glance. The bot that trains shows it painted on an arena floor in its colour. It is
   picked once and stays; click it on the bot's page to choose another emblem or other colours. Colours you

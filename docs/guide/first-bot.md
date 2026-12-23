@@ -22,6 +22,14 @@
    folder and paste the address into the folder picker's address bar, then put your bot on a team and start a
    match. Rocket League (Epic Games or Steam) must be installed; RLBot starts it for you.
 
+### No time to wait?
+NitroLearn comes with a ready-trained starter bot for 1v1: it plays, and strong bots still beat it easily. On the
+**Bots** page press **Add a bot that is already trained** (once you have a bot of your own the button is **Add the
+ready-trained bot…**), then **Add it**. From then on it is a bot like any of yours:
+- **Play against it:** steps 5 to 7 above put it into a real match. That needs no NVIDIA card.
+- **Train it further:** press **Carry on training** on its page.
+- **Make your own from it:** **New bot from this one** makes a bot that starts from what it knows.
+
 The rest of this page explains each part in more detail. [Reading the dashboard](dashboard.md) explains
 what the bot's page shows while it trains, and [Playing your bot in RLBot](rlbot.md) has more on step 5 to 7.
 

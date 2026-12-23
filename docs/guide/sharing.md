@@ -11,6 +11,7 @@ the folder when you share it: it holds the licence notices that go with the bot.
 
 Bots you train are yours to share, as long as they are never used online against real players
 (`BOTS-LICENSE.md` in NitroLearn's folder has the exact terms). Bot tournaments and RLBot matches are fine.
+The ready-trained bot that comes with NitroLearn, and any bot made from it, counts as one you trained.
 
 ## To keep training it: pack it
 

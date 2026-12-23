@@ -48,13 +48,14 @@ def about() -> list[str]:
     goals = _card().get("goals") or {}
     chaser, goalie = goals.get("chaser"), goals.get("goalie")
     scored = (
-        f" In our test games it scored {chaser:.0%} of the goals against a scripted ball chaser and "
-        f"{goalie:.0%} against a scripted goalie."
+        f" In our test games it scored {int(chaser * 100)}% of the goals against a scripted ball chaser and "
+        f"{int(goalie * 100)}% against a scripted goalie."  # rounded down: nearly all is not 100%
         if isinstance(chaser, float) and isinstance(goalie, float)
         else ""
     )
     return [
-        f"{TITLE} is a 1v1 bot that is already trained. Play against it in RLBot today, or train it further.",
+        f"{TITLE} is a starter bot for 1v1 that is already trained. Play against it in RLBot today, or train "
+        "it further to make it your own. Strong bots still beat it easily.",
         f"It learned by copying a bigger bot, then trained on with the 1v1 starter's rewards.{scored}",
         "Treat it as a bot you trained yourself: use it, change it, train it further and share it. Never use "
         "it, or a bot made from it, in online matches against real players.",

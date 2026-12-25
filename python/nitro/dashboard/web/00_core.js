@@ -5,7 +5,8 @@
 const BOOT = /*BOOT*/null;
 
 // ---------- the bridge to Python (pywebview; tests put their own in window.__testApi) ----------
-function bridge() { return (window.pywebview && window.pywebview.api) || window.__testApi || null; }
+// pywebview puts an empty `api` there first and its functions a moment later: only then can it be asked.
+function bridge() { const api = window.pywebview && window.pywebview.api; return (api && api.home ? api : window.__testApi) || null; }
 function ready() {
   return new Promise(resolve => {
     if (bridge()) return resolve();

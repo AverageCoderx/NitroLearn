@@ -21,7 +21,10 @@
 
 [run]
 seed = 0                    # Starting point for all randomness; another seed plays different games.
-precision = "fp32"          # "fp16" makes big networks about 2x faster; with these it changes little.
+precision = "fp32"          # "fp16": about 1.2 to 1.5 times as fast at this file's sizes on the two RTX
+                            # cards measured, with no difference seen in what the bot learned; big networks
+                            # gain more, [256, 256, 256] little. A new bot made from this file on a PC with
+                            # an RTX card gets fp16 by itself; fp32 here works on every PC.
 checkpoint_minutes = 15     # Save this often. A stopped run resumes from its last save.
 keep_checkpoints = 5        # The newest saves kept...
 milestone_steps = 1_000_000_000  # ...plus one save per billion steps, to keep older versions of the bot.
@@ -41,10 +44,11 @@ no_touch_seconds = 10       # Restart a game after 10 seconds without a touch.
                             # the start states. Not proven yet.
 
 [model]
-policy = [256, 256, 256]    # Layer sizes of the policy network (which action to take).
-value = [256, 256, 256]     # Layer sizes of the value network (how good the situation is).
+policy = [512, 512, 512]    # Layer sizes of the policy network (which action to take).
+value = [512, 512, 512]     # Layer sizes of the value network (how good the situation is).
 # fused_norm = true         # LayerNorm and ReLU as one graphics-card routine: the same bot. Measured: no
-                            # faster with these networks; 11% faster with large ones in FP16.
+                            # faster at [256, 256, 256]; 11% faster with large ones in FP16; not measured
+                            # by itself at these sizes.
 # The plain network is the one for 1v1: never use encoder = "attention" for a 1v1 bot (it is for 2v2
 # and 3v3; see the 2v2 and 3v3 presets).
 
@@ -212,6 +216,8 @@ matchmaking = "variance"    # "variance" = even matches, "uniform" = any, "harde
 
 # Start a new run from another run's trained bot instead of from scratch (transfer learning),
 # for example after changing the rewards. `.\nitro train <settings> --from my-first-bot` does the same.
+# Its networks need that bot's layer sizes (older starter bots have [256, 256, 256]): --from writes them in by
+# itself; with the lines below, set policy and value under [model] to them.
 # [start_from]
 # enabled = true              # false = from scratch, keeping run for later. Only the first start reads this.
 # run = "my-first-bot"        # The other run's name (its folder in runs).

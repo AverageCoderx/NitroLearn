@@ -4,11 +4,14 @@ uses, and console-free helper processes."""
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import os
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import types
 from collections.abc import Callable
@@ -18,7 +21,9 @@ from typing import Any
 import pytest
 
 import nitro
+from nitro import doctor, windowless
 from nitro.dashboard import app, winapp
+from nitro.dashboard.safe import LOG
 
 ROOT = Path(__file__).parents[1]
 BRAND = ROOT / "python" / "nitro" / "brand"
@@ -76,6 +81,24 @@ def test_icon_holds_every_size() -> None:
             assert len(blob) == 40 + side * side * 4 + mask_row * side
     png = (BRAND / "icon.png").read_bytes()
     assert png.startswith(b"\x89PNG\r\n\x1a\n") and struct.unpack(">II", png[16:24]) == (256, 256)
+
+
+def test_the_new_mark_is_everywhere(tmp_path: Path) -> None:
+    """The slanted N (the website's logo): the .ico's sizes are the plate with the orange N on it, and pages
+    opened in a browser carry the icon inside them."""
+    from nitro import brand, viewer
+    from nitro.metrics import _report
+
+    small = _ico_entries((BRAND / "icon.ico").read_bytes())[32]
+    pixels = small[40 : 40 + 32 * 32 * 4]
+    colours = {pixels[i : i + 4] for i in range(0, len(pixels), 4)}
+    assert bytes((0x29, 0x63, 0xFF, 255)) in colours and bytes((0x0D, 0x0A, 0x08, 255)) in colours
+    assert "#FF6329" in brand.logo() and "#FFD60A" not in brand.logo()
+    link = brand.favicon()
+    assert link.startswith('<link rel="icon"') and "http" not in link
+    assert _report("a bot", [], [], {}).count(link) == 1
+    page = viewer.page({"title": "a game"})
+    assert page.count(link) == 1 and "FAVICON" not in page and brand.logo() in page
 
 
 def test_icon_packing() -> None:
@@ -195,6 +218,21 @@ def test_app_id_is_set_before_the_window(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert winapp.claim(runs) is not None  # the closed window let go
 
 
+def test_problems_while_the_window_is_open_are_kept_in_a_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    log = logging.getLogger("nitro")
+    before = list(log.handlers)
+    webview = fake_webview([])
+    webview.start = lambda **_: log.warning("save_note: the disk said no")
+    monkeypatch.setitem(sys.modules, "webview", webview)
+    assert app.run(ROOT, tmp_path / "runs") == 0
+    kept = (tmp_path / "runs" / winapp.FOLDER / LOG).read_text(encoding="utf-8")
+    assert "save_note: the disk said no" in kept
+    assert "save_note: the disk said no" in capfd.readouterr().err, "a console still shows it"
+    assert log.handlers == before
+
+
 def test_dashboard_opens_elsewhere_with_or_without_the_icon(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -207,6 +245,151 @@ def test_dashboard_opens_elsewhere_with_or_without_the_icon(
     monkeypatch.setitem(sys.modules, "webview", fake_webview(calls, with_icon=False))  # an older pywebview
     assert app.run(ROOT, tmp_path / "b") == 0
     assert calls == [f"create_window {app.TITLE}", "start"]
+
+
+@pytest.mark.parametrize(
+    ("area", "size", "least"),
+    [
+        ((1366, 728), (1366, 728), (1125, 728)),  # 1366x768 at 125%: neither the window nor its minimum fits
+        ((2560, 1392), None, None),  # a large screen: as before
+    ],
+)
+def test_a_window_larger_than_the_screen_opens_maximized(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    area: tuple[int, int],
+    size: tuple[int, int] | None,
+    least: tuple[int, int] | None,
+) -> None:
+    def pair(width: int, height: int) -> Any:
+        return types.SimpleNamespace(Width=width, Height=height)
+
+    screen = types.SimpleNamespace(FromHandle=lambda handle: types.SimpleNamespace(WorkingArea=pair(*area)))
+    drawing, forms = types.ModuleType("System.Drawing"), types.ModuleType("System.Windows.Forms")
+    drawing.Size = pair  # type: ignore[attr-defined]
+    forms.Screen = screen  # type: ignore[attr-defined]
+    forms.FormWindowState = types.SimpleNamespace(Maximized="maximized")  # type: ignore[attr-defined]
+    for name, module in (
+        ("System", types.ModuleType("System")),
+        ("System.Drawing", drawing),
+        ("System.Windows", types.ModuleType("System.Windows")),
+        ("System.Windows.Forms", forms),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    fake_windows(monkeypatch, [])
+    instance = winapp.claim(tmp_path / "runs")
+    assert instance is not None
+    window = FakeWindow([])
+    native = window.native
+    native.Size, native.MinimumSize, native.WindowState = pair(1800, 1150), pair(1125, 800), "normal"
+    winapp.dress(window, instance)
+    window.events.before_show.fire()
+    instance.release()
+    assert native.Size == pair(*(size or (1800, 1150)))
+    assert native.MinimumSize == pair(*(least or (1125, 800)))
+    assert native.WindowState == ("maximized" if size else "normal")
+
+
+# ---- a start with no console (pythonw)
+
+
+class FakeBox:
+    def __init__(self) -> None:
+        self.shown: list[tuple[str, str]] = []
+        self.answer = 7  # No
+
+    def MessageBoxW(self, owner: None, text: str, title: str, style: int) -> int:
+        self.shown.append((title, text))
+        return self.answer
+
+
+def test_a_start_that_fails_without_a_console_says_what_to_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The box is in plain words: nothing is lost, install again (Yes opens the page) or free the disk or the
+    file; the error itself is only in the log."""
+    box = FakeBox()
+    opened: list[str] = []
+    monkeypatch.setattr(windowless, "_user32", lambda: box)
+    monkeypatch.setattr(windowless.webbrowser, "open", opened.append)
+    argv = ["dashboard", "--runs", str(tmp_path / "runs")]
+    log = tmp_path / "runs" / windowless.LOG
+
+    def printed() -> int:
+        print("The dashboard needs pywebview.")
+        return 1
+
+    def crashed() -> int:
+        raise ImportError("no core")
+
+    assert windowless.watched(lambda: 0, argv) == 0
+    assert box.shown == [] and not log.exists(), "a start that went well, or found the window open, is quiet"
+    assert windowless.watched(printed, argv) == 1
+    title, text = box.shown.pop()
+    assert title == "NitroLearn could not open" and text.startswith(windowless.REPAIR)
+    assert "Your bots and saves are safe" in text and f"send this file:\n{log}" in text
+    assert "pywebview" not in text and opened == []
+    box.answer = 6  # Yes
+    assert windowless.watched(crashed, argv) == 1
+    text = box.shown.pop()[1]
+    assert "ImportError" not in text and "download page" in text and opened == [windowless.DOWNLOAD_PAGE]
+
+    def full() -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def held() -> int:
+        raise PermissionError(13, "Permission denied", "x")
+
+    assert windowless.watched(full, argv) == 1
+    text = box.shown.pop()[1]
+    assert "the disk is full. Free some space" in text and "space left" not in text and "page now" not in text
+    assert windowless.watched(held, argv) == 1
+    assert "another program holds one of its files" in box.shown.pop()[1] and len(opened) == 1
+    kept = log.read_text(encoding="utf-8")
+    assert "needs pywebview" in kept and "Traceback" in kept, "each failure is added"
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    (tmp_path / "file").touch()  # a runs folder that cannot be written in
+    windowless.watched(crashed, ["dashboard", "--runs", str(tmp_path / "file")])
+    assert str(tmp_path / "temp" / "nitrolearn-start-log.txt") in box.shown.pop()[1]
+
+
+def test_the_start_log_has_no_user_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(Path, "home", lambda: Path(r"D:\Profiles\sam"))
+    for said in (
+        r'File "C:\Users\Sam Player\nitro\cli.py", line 3',
+        r"'C:\\Users\\Sam\\runs'",
+        "no C:/Users/Sam",
+        r"D:\profiles\Sam\runs",
+        "/home/sam/runs",
+        "/Users/sam/runs",
+    ):
+        kept = windowless._nameless(said)
+        assert "sam" not in kept.lower() and "<" in kept, (said, kept)
+        assert ("cli.py" in kept) == ("cli.py" in said) and ("runs" in kept) == ("runs" in said)
+    file = windowless._write("C:/Users/Sam/x", ["dashboard", "--runs", str(tmp_path)])
+    assert file is not None and file.read_text(encoding="utf-8") == "C:/Users/<you>/x"
+
+
+def test_the_shortcuts_command_is_watched_and_a_console_start_is_not(tmp_path: Path) -> None:
+    """`python -m nitro dashboard` with no window parts, as a real process: silent with no stderr (pythonw's
+    way) but for the log, and in a console as it always was."""
+    runs = tmp_path / "runs"
+    code = (
+        "import runpy, sys; sys.modules['webview'] = None; "
+        "sys.argv = ['nitro', 'dashboard', '--runs', {!r}]; {}runpy.run_module('nitro', run_name='__main__')"
+    )
+    log = runs / windowless.LOG
+    for quiet, said in (("", True), ("sys.stdout = sys.stderr = None; ", False)):
+        done = subprocess.run(
+            [sys.executable, "-c", code.format(str(runs), quiet)],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": PYTHON_DIR},
+        )
+        assert done.returncode == 1 and ("needs pywebview" in done.stdout) == said
+        assert log.exists() != said
+    assert "needs pywebview" in log.read_text(encoding="utf-8")
 
 
 # ---- one window at a time
@@ -489,3 +672,42 @@ def test_helpers_start_with_the_console_python(tmp_path: Path) -> None:
     (tmp_path / "python.exe").write_bytes(b"")
     assert winapp.console_python(str(windowless)) == str(tmp_path / "python.exe")
     assert winapp.console_python(sys.executable) == sys.executable
+
+
+def test_a_pc_without_webview2_is_told_before_an_empty_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Yes opens WebView2's page, not the window; No, or a box that cannot be shown, never blocks it."""
+    said: list[str] = []
+    opened: list[str] = []
+    answer = [6]  # Yes
+
+    def box(owner: None, text: str, title: str, buttons: int) -> int:
+        said.append(text)
+        return answer[0]
+
+    monkeypatch.setattr(winapp, "_dll", lambda name: types.SimpleNamespace(MessageBoxW=box))
+    monkeypatch.setattr(winapp.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(doctor, "webview2_version", lambda: None)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not winapp.goes_for_webview2() and not said, "only Windows needs it"
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert winapp.goes_for_webview2() and opened == [doctor.WEBVIEW2_URL]
+    assert "Microsoft Edge WebView2, a free part of Windows" in said[0]
+    assert "press Download" in said[0] and "https://" not in said[0], "nobody types an address"
+    answer[0] = 7  # No
+    assert not winapp.goes_for_webview2() and len(opened) == 1
+
+    def broken(name: str) -> None:
+        raise OSError("no such library")
+
+    monkeypatch.setattr(winapp, "_dll", broken)
+    assert not winapp.goes_for_webview2()
+    monkeypatch.setattr(doctor, "webview2_version", lambda: "131.0.2903.70")
+    assert doctor.missing_webview2() == ""
+
+    calls: list[str] = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "webview", fake_webview(calls))
+    monkeypatch.setattr(winapp, "goes_for_webview2", lambda: True)
+    assert app.run(ROOT, tmp_path / "runs") == 0 and calls == [], "gone to get it: no window"

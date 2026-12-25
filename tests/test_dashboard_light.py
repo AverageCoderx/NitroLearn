@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from browser import open_bot, open_chromium, playwright_or_skip
-from nitro.dashboard import bots
+from nitro.dashboard import bots, charts
 from nitro.dashboard.api import Api
 from test_dashboard import ROOT, make_bot
 
@@ -161,6 +161,24 @@ def test_parts_the_page_holds_are_not_sent_again_until_they_change(tmp_path: Pat
         "the kinds are the same for any bot"
     )
     assert "catalog" not in other and other["rewards"]
+
+
+def test_one_bots_rows_are_kept_at_a_time_and_never_more_than_the_cap(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    one, two = make_bot(runs, "one"), make_bot(runs, "two")
+    write_rows(one.metrics, 9000)
+    write_rows(two.metrics, 9000, seed=1)
+    first = charts.view(one, 0, None)
+    kept = bots.metrics(one)
+    assert 0 < len(kept.parsed) <= bots._ROWS_KEPT
+    assert all(kept.value("agent_steps", r) == (r + 1) * 1000 for r in range(0, 9000, 7)), (
+        "every row readable"
+    )
+    assert len(kept.parsed) <= bots._ROWS_KEPT
+    charts.view(two, 0, None)
+    assert not kept.parsed, "the other bot's rows are let go"
+    charts._SERIES.clear()
+    assert charts.view(one, 0, None) == first, "and read again the same"
 
 
 def test_a_tab_click_keeps_the_bots_head_and_a_refresh_is_sent_only_what_changed(tmp_path: Path) -> None:

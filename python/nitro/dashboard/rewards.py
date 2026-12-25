@@ -19,7 +19,7 @@ import tomlkit
 from tomlkit.items import AoT, Comment, Table, Whitespace
 
 from nitro.config.rewards import DEFAULT_REWARDS, STATE_REWARDS, Reward, ZeroSum, custom_kinds
-from nitro.config.schema import EnvConfig
+from nitro.config.schema import PROJECT, EnvConfig
 from nitro.dashboard import bots, describe, edits, reward_guide
 from nitro.runs import RunFolder, numbered
 
@@ -182,7 +182,9 @@ def catalog() -> list[dict[str, Any]]:
             {
                 "name": kind.name,
                 "title": describe.label(kind.name),
-                "about": kind.about or "A reward of your own.",
+                "about": reward_guide.PLAIN.get(kind.name) or kind.about or "A reward of your own.",
+                # The file's own words, behind "Nerd explanation" where `about` is the plain line.
+                "notes": kind.about if kind.name in reward_guide.PLAIN else "",
                 "every_step": kind.every_step,
                 "group": False,
                 "own": True,
@@ -210,7 +212,32 @@ def catalog() -> list[dict[str, Any]]:
                 ],
             }
         )
-    return out
+    usual = usual_weights()
+    return [{**kind, "usual": usual.get(str(kind["name"]), "")} for kind in out]
+
+
+@functools.cache
+def usual_weights() -> dict[str, str]:
+    """What the files that come with NitroLearn give each reward as its weight, in words that name the file:
+    the starter bots', else the reward set's that weighs it most."""
+    top: dict[str, tuple[float, str]] = {}
+    for path in sorted((PROJECT / "configs" / "reward-sets").glob("*.toml")):
+        for name, weight in _plain_weights(path).items():
+            if name not in top or abs(weight) > abs(top[name][0]):
+                top[name] = (weight, f"the {path.stem.replace('_', ' ')} set uses {_show(weight)}")
+    starter = _plain_weights(PROJECT / "configs" / "presets" / "1v1_starter.toml")
+    return {name: words for name, (_, words) in top.items()} | {
+        name: f"the starter mix uses {_show(weight)}" for name, weight in starter.items()
+    }
+
+
+def _plain_weights(path: Path) -> dict[str, float]:
+    """The weights a settings file gives its rewards."""
+    try:
+        listed, in_file = read(path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return {}
+    return {item["name"]: item["weight"] for item in listed if in_file}
 
 
 def _nerd(name: str) -> str:
@@ -545,6 +572,10 @@ def _patch_lines(table: Table, data: dict[str, Any], fresh: bool, kinds: dict[st
             now = table[key].unwrap() if hasattr(table[key], "unwrap") else table[key]
             if now != defaults.get(key):
                 del table[key]
+    own = custom_kinds().get(str(data.get("name")))
+    for key, *_ in own.params if own else ():  # a setting of one's own reward cleared: back to its default
+        if key in table and key not in data:
+            del table[key]
 
 
 def _add_line(table: Table, key: str, item: Any) -> None:
@@ -836,6 +867,8 @@ def _shared_changes(name: str, old: dict[str, Any], new: dict[str, Any]) -> list
 
 def _show(value: Any) -> str:
     value = _number(value)
+    if value is None or value == "":
+        return "its default"
     if isinstance(value, int) and abs(value) >= 10_000:
         return f"{value:,}"
     return f"{value:g}" if isinstance(value, float) else str(value)

@@ -31,7 +31,7 @@ installs (about 3.5 GB with an NVIDIA card, mostly PyTorch; about 10 GB on disk)
 NitroLearn's folder, as with the zip below. NitroLearn then appears in Windows' **Settings > Apps**, for
 uninstalling.
 
-**From the zip, or on Linux:**
+**From the zip** (for people who do not want a setup program):
 1. **Get NitroLearn.** On the [latest release](https://github.com/AverageCoderx/NitroLearn/releases/latest)
    page, under **Assets**, click **Source code (zip)**: that is the code of exactly this release, which its
    ready-made files fit. Extract the whole zip (right-click it, **Extract All**). Put the folder somewhere
@@ -39,22 +39,22 @@ uninstalling.
    paths can break the install on Windows, and a folder OneDrive syncs (often Desktop and Documents) causes
    trouble too. (The green **Code** button on the main page gives the newest code instead, which may not match
    a release and then needs build tools.)
-2. **Run the installer.**
-   - **Windows:** open the folder and double-click **`Install NitroLearn.cmd`**. If Windows warns you
-     about a downloaded file, choose **More info**, then **Run anyway** (or **Run**). A window shows each
-     step. Before downloading, it shows the optional parts to choose (below). It ends with a check of your
-     PC and then "Done" (or what to fix), and opens the dashboard.
-   - **Linux:** open a terminal in the folder and run `bash install.sh`.
-3. **Start it.** On Windows, use the Start menu's **NitroLearn**, or double-click **Open the dashboard** in
-   the `Shortcuts` folder. On Linux, run `./nitro.sh dashboard`.
+2. **Run the installer.** Open the folder and double-click **`Install NitroLearn.cmd`**. If Windows warns you
+   about a downloaded file, choose **More info**, then **Run anyway** (or **Run**). A window shows each step.
+   Before downloading, it shows the optional parts to choose (below). At the end it checks your PC and opens
+   NitroLearn.
+3. **Start it** with **NitroLearn** in the Start menu, or double-click **Open the dashboard** in the
+   `Shortcuts` folder.
+
+**On Linux,** NitroLearn is installed and opened by typing two lines: [All
+commands](commands.md#installing-on-linux) has them.
 
 The first install takes a while, mostly to download PyTorch. You can run the installer again whenever you
 like: steps that are already done are skipped. To update, see **Update** below.
 
 ### Choosing what to install
 Python, NitroLearn's core and programs, and the arena files are always installed. The rest is a list like
-this (Windows; on Linux only 1, 5, 6 and 7, numbered 1 to 4). NitroLearn-Setup shows the same parts as
-tick boxes on its "Select Components" page:
+this. NitroLearn-Setup shows the same parts as tick boxes on its "Select Components" page:
 
 ```
   [x] 1  PyTorch for the graphics card, <your NVIDIA card> (9 GB on disk; off: for the processor, 1.5 GB)
@@ -66,29 +66,22 @@ tick boxes on its "Select Components" page:
   [ ] 7  RocketSim's game recordings now (119 MB; else downloaded the first time a feature needs them)
 ```
 
-Type a number to switch a part on or off, then press Enter to install. Without an NVIDIA card, line 1 says
-so and PyTorch for the processor is installed. When NitroLearn has to be built from its code on your PC, Rust
-is shown as required. With RLBot v5 installed already, its line says so (NitroLearn-Setup shows it greyed
-out). Run the installer again and the list shows what is installed ticked: switch a part off to remove it
-(RLBot v5 stays; remove it from Windows' Apps list), or on to add it. Nothing else is redone.
-
-Switches set parts without the list (in a PowerShell terminal in the folder, for example
-`& ".\Install NitroLearn.cmd" -Desktop -Recordings`): `-CPU`, `-RLBot` / `-NoRLBot`, `-Desktop` (Start menu
-and desktop) / `-NoShortcuts`, `-Rust`, `-Dev`, `-Recordings`, or `-Parts` with exactly the parts wanted (for
-example `-Parts gpu,start_menu`; NitroLearn-Setup passes its ticks this way). On Linux: `--cpu`, `--rust`, `--dev`,
-`--recordings`. Without a window to answer in (`Install NitroLearn.cmd < nul`), nothing is asked: parts stay
-as they are, and a first install makes no shortcuts and installs no RLBot unless a switch says so.
+In the setup program, tick or untick them. In the zip's installer, type a number to switch a part on or off,
+then press Enter to install. Without an NVIDIA card, line 1 says so and PyTorch for the processor is
+installed. When NitroLearn has to be built from its code on your PC, Rust is shown as required. With RLBot v5
+installed already, its line says so (NitroLearn-Setup shows it greyed out). Run NitroLearn-Setup again into
+the same folder (or the zip's installer) and the list shows what is installed ticked: switch a part off to
+remove it (RLBot v5 stays; remove it from Windows' Apps list), or on to add it. Nothing else is redone.
 
 ### Update
-When a new version is out, the dashboard says so at the top of the Garage (and with a yellow dot on **App
+When a new version is out, the dashboard says so at the top of the Bots page (and with a yellow dot on **App
 settings**): it asks GitHub for the newest version number when it opens, at most once a day, and sends nothing
 about you. **Not now** hides the notice until the next version; to stop the check, turn off **Check for new
 versions when NitroLearn opens** in **App settings**. You can also check there any time with **Check for
 updates**. **Update now** brings the new version in and runs the installer again with the parts you chose
-before, without asking anything; on Windows, NitroLearn closes, a window shows the installer working, and
-NitroLearn opens again when it is done. From a terminal: `.\nitro update` (Linux: `./nitro.sh update`), or
-`.\nitro update --check` to only look. Training must be stopped first. If you have your own Rust rewards and
-Rust in the folder, the installer builds them in again by itself.
+before, without asking anything; NitroLearn closes, a window shows how it goes, and NitroLearn opens again
+when it is done. Training must be stopped first. If you have your own Rust rewards and Rust in the folder, the
+installer builds them in again by itself.
 
 Everything of yours stays: your bots and their saves (`runs`), exported and packed bots, replays,
 `my-settings`, the arena meshes and the tool folders. Files NitroLearn itself no longer has in the new
@@ -135,8 +128,7 @@ every copy and its licence.
 **Installing without internet** (except PyTorch and the arena meshes): download the release's files for your
 system (and `SHA256SUMS.txt`) from the release page into one folder with `NitroLearn-Setup.exe` and run
 it from there, or into a folder named `release-files` inside the NitroLearn folder or next to
-`NitroLearn-Setup.exe`, and run the installer. It then downloads nothing else
-(`bash install.sh --bundles <folder>` or `-Bundles <folder>` for a folder elsewhere). With PyTorch already
+`NitroLearn-Setup.exe`, and run the installer. It then downloads nothing else. With PyTorch already
 installed in the folder and the meshes already there, it needs no internet at all.
 
 **Which PyTorch?** The installer asks the NVIDIA driver which card you have (it finds the driver's
@@ -145,37 +137,34 @@ were measured with), RTX 50 cards get CUDA 13.0 (CUDA 13.2 if PyTorch's site lac
 NVIDIA card gets the build for the processor. A driver too old for the build a card needs is named, with how to
 update it; a card Windows lists without a working driver gets the processor build and a note to install the
 driver first. If PyTorch's site has no build that fits, the installer tries the next one that does and, only
-as a last resort, installs the processor build and says so. To pick another build, run the installer from a
-terminal in the folder with `-Torch` and one of `cpu`, `cu126`, `cu130` or `cu132`, for example
-`& ".\Install NitroLearn.cmd" -Torch cu130` (Linux: `bash install.sh --torch cu130`). The choice is
-remembered.
+as a last resort, installs the processor build and says so. You never have to choose; for people who want
+another build all the same, [the installer's switches](commands.md#the-installers-switches) have it.
 
 ### What it does not install
-These change Windows itself, so the installer leaves them to you. `nitro doctor` (the **Check this PC**
-shortcut) says when one is missing and where to get it.
+These change Windows itself, so the installer leaves them to you. **Check this PC** says when one is missing and
+where to get it.
 - **Visual C++ Redistributable** (Windows): PyTorch needs it. Most PCs have it, because games install it
   too. If not, get it from <https://aka.ms/vs/17/release/vc_redist.x64.exe>.
-- **Microsoft Edge WebView2** (Windows): draws the dashboard's window. Windows 11 has it. If not, get the
-  "Evergreen Bootstrapper" from <https://developer.microsoft.com/microsoft-edge/webview2/>.
+- **Microsoft Edge WebView2** (Windows): draws the dashboard's window. Windows 11 has it. If it is missing,
+  NitroLearn asks to open Microsoft's page: press **Yes**, press Download under "Evergreen Bootstrapper" and
+  open the file.
 - **The NVIDIA driver**: keep it up to date with the NVIDIA app or <https://www.nvidia.com/drivers>.
-- **RLBot v5**: to play your bots in Rocket League. It is a separate program with its own licence, not part
-  of NitroLearn. On Windows, it is part 2 of the installer's list, ticked when it is not found: the
-  installer then downloads **RLBot's own official v5 installer** from RLBot's releases on GitHub, checks it is
-  a whole installer file for RLBot v5, and opens it, so you go through RLBot's installer windows. RLBot
-  installs itself in `%LOCALAPPDATA%\RLBot5`, outside NitroLearn's folder. Later, `.\nitro install-rlbot` does
-  the same. You can also get it yourself from <https://rlbot.org>. On Linux, see <https://rlbot.org>: its
-  installer is for Windows. NitroLearn's bots are RLBot v5 bots: the older RLBot v4 (RLBotGUI) does not run
-  them, so NitroLearn never takes it for RLBot. It can stay installed next to v5.
+- **RLBot v5**: to play your bots in Rocket League. It is a separate program with its own licence, not part of
+  NitroLearn. On Windows, it is part 2 of the installer's list, ticked when it is not found: the installer
+  then downloads **RLBot's own official v5 installer** from RLBot's releases on GitHub, checks it is a whole
+  installer file for RLBot v5, and opens it, so you go through RLBot's installer windows. RLBot installs
+  itself in `%LOCALAPPDATA%\RLBot5`, outside NitroLearn's folder. To add it later, press **Check this PC**,
+  then **Install RLBot v5**. You can also get it yourself from <https://rlbot.org>. On Linux, see
+  <https://rlbot.org>: its installer is for Windows. NitroLearn's bots are RLBot v5 bots: the older RLBot v4
+  (RLBotGUI) does not run them, so NitroLearn never takes it for RLBot. It can stay installed next to v5.
 
 **Only for your own Rust rewards** (most people never need this): they are built with Rust, which the
-installer puts in the folder (`.tools`, about 1.5 GB) when you tick part 5 of its list or run it with `-Rust`
-(`& ".\Install NitroLearn.cmd" -Rust` in a PowerShell terminal in the folder; Linux:
-`bash install.sh --rust`). On Windows, building also needs Microsoft's C++ build tools, which the
-installer never installs: get **Build Tools for Visual Studio 2022** from
-<https://visualstudio.microsoft.com/downloads/> and tick **Desktop development with C++**. On Linux,
-install your system's build tools (on Ubuntu: `sudo apt install build-essential`). The same applies when no
-ready-made NitroLearn exists for your version or computer: then the installer builds it from its code,
-installs Rust in the folder by itself, and stops with these instructions if the build tools are missing.
+installer puts in the folder (`.tools`, about 1.5 GB) when you tick **Tools to build your own Rust rewards**.
+On Windows, building also needs Microsoft's C++ build tools, which the installer never installs: get **Build
+Tools for Visual Studio 2022** from <https://visualstudio.microsoft.com/downloads/> and tick **Desktop
+development with C++**. The same applies when no ready-made NitroLearn exists for your version or computer:
+then the installer builds it from its code, installs Rust in the folder by itself, and stops with these
+instructions if the build tools are missing.
 
 ### Uninstall
 **Installed with NitroLearn-Setup:** open Windows' **Settings > Apps**, find **NitroLearn**, and choose
@@ -194,14 +183,15 @@ Your bots live in `runs` inside the folder, so copy that first if you want to ke
 another computer**).
 
 A few things can still end up outside the folder, and stay after you delete it:
-- If you log in to Weights & Biases (`wandb login`), W&B keeps your key in your user folder (`_netrc` on
+- If you log in to Weights & Biases, W&B keeps your key in your user folder (`_netrc` on
   Windows, `.netrc` on Linux), where other programs can use it too. Delete that file to remove the key.
 - Windows' own records: the file dialogs remember recently used folders, and Windows may keep crash reports
   or a note that you allowed `Install NitroLearn.cmd` to run.
 - What RLBot, Rocket League and the NVIDIA driver store is their own.
 
 Do not move the folder after installing: its private Python environment remembers where it is. If you
-moved it, run the installer again and it repairs that.
+moved it, install NitroLearn again into the new place (NitroLearn-Setup, or `Install NitroLearn.cmd` in the
+folder) and it repairs that. Your bots stay.
 
 ### Troubleshooting
 See [Troubleshooting](troubleshooting.md#installing) for what to do when the install stops, a download

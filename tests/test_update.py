@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -106,8 +107,9 @@ def test_the_installed_version_is_cargo_tomls_as_the_installer_reads_it(tmp_path
     assert update.installed_version(root) == "1.0.0"
     assert update.installed_version(PROJECT) == update._install_steps(PROJECT).project_version(PROJECT)
     (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-    with pytest.raises(update.UpdateError, match="installed version could not be read"):
+    with pytest.raises(update.UpdateError, match="own files are missing") as caught:
         update.installed_version(root)
+    assert "installed version could not be read: Cargo.toml" in caught.value.details
     order = ["0.9.9", "1.0.0-rc1", "1.0.0", "1.0.1", "1.9.2", "1.10.0", "2.0"]
     assert sorted(order, key=update.version_key) == order
 
@@ -141,12 +143,13 @@ def test_the_check_compares_the_newest_release_with_this_folder(
         (http_error(404), "no release was found"),
         (http_error(403, remaining="0"), "only a few checks an hour"),
         (http_error(429), "only a few checks an hour"),
-        (http_error(403), "A firewall or proxy on this network may block GitHub"),
-        (http_error(500), "GitHub answered 500"),
-        (urllib.error.URLError(OSError("Name or service not known")), "GitHub cannot be reached"),
-        (TimeoutError("timed out"), "GitHub cannot be reached (timed out)"),
-        (b"<html>not json", "GitHub's answer could not be read"),
-        (b'{"tag_name": "nightly"}', "GitHub's answer could not be read"),
+        (http_error(403), "A firewall on this network may block it"),
+        (http_error(500), "GitHub has a problem of its own"),
+        (urllib.error.URLError(OSError("Name or service not known")), "no answer from the internet"),
+        (urllib.error.URLError(ssl.SSLError("CERTIFICATE_VERIFY_FAILED")), "blocks the secure connection"),
+        (TimeoutError("timed out"), "no answer from the internet"),
+        (b"<html>not json", "If this wifi asks you to log in"),
+        (b'{"tag_name": "nightly"}', "something else answered in place of GitHub"),
     ],
 )
 def test_a_check_that_cannot_be_answered_says_so_plainly(
@@ -156,6 +159,7 @@ def test_a_check_that_cannot_be_answered_says_so_plainly(
     with pytest.raises(update.UpdateError) as caught:
         update.check(root, GitHub({update.LATEST: answer}))
     assert str(caught.value).startswith("Could not check for updates: ") and said in str(caught.value)
+    assert caught.value.details and caught.value.details not in str(caught.value), "raw words: behind Details"
 
 
 def test_a_request_names_no_one_and_has_a_short_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,7 +283,7 @@ def test_an_update_from_the_archive_writes_only_the_releases_files_and_keeps_eve
     assert ran == [update.installer_command(root, dev=update.developer_install())]
     assert ran[0][:2] == ["bash", str(root / "install.sh")] or sys.platform == "win32"
     assert not (root / ".tmp/update/new").exists() and not (root / ".tmp/update/old").exists()
-    assert said[-1] == "Updated from 1.0.0 to 1.1.0. Restart the dashboard to use it."
+    assert said[-1] == "Updated from 1.0.0 to 1.1.0. Close NitroLearn and open it again to use it."
 
 
 def test_files_the_new_version_dropped_go_but_never_the_users(tmp_path: Path) -> None:
@@ -424,6 +428,14 @@ def test_release_notes_are_shown_as_plain_text() -> None:
     assert update.first_lines("#\n\n- " + "x" * 800).endswith("…")
 
 
+def _notes(folder: Path, version: str = "9.9.9") -> subprocess.CompletedProcess[str]:
+    """Runs the release's notes step on `folder`'s README for Cargo.toml's `version`."""
+    return subprocess.run(
+        ["bash", "-e", "-c", _notes_step()],
+        cwd=folder, capture_output=True, text=True, check=False, env={**os.environ, "VERSION": version},
+    )  # fmt: skip
+
+
 def _notes_step() -> str:
     """The release workflow's Release notes step, as the script it runs."""
     workflow = (PROJECT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -439,8 +451,11 @@ def test_the_release_notes_are_the_readmes_whats_new_as_plain_text(tmp_path: Pat
     """The newest What's new section, plain (1.0.2's update notice shows the notes as they are written), then
     the Install section."""
     readme = (PROJECT / "README.md").read_text(encoding="utf-8")
+    unnumbered = "## What's new in the next version\n"  # between releases; refused below
+    readme = readme.replace(unnumbered, "## What's new in 9.9.9\n")
     (tmp_path / "README.md").write_text(readme, encoding="utf-8")
-    subprocess.run(["bash", "-e", "-c", _notes_step()], cwd=tmp_path, check=True, capture_output=True)
+    newest = re.search(r"^## What.s new in (\S+)$", readme, re.MULTILINE)
+    assert newest is not None and _notes(tmp_path, newest[1]).returncode == 0
     notes = (tmp_path / "notes.md").read_text(encoding="utf-8")
     news, install = notes.split("\n## Install\n")
     first = re.search(r"^## What.s new in [^\n]+\n.*?(?=^## )", readme, re.MULTILINE | re.DOTALL)
@@ -455,11 +470,17 @@ def test_the_release_notes_are_the_readmes_whats_new_as_plain_text(tmp_path: Pat
         "- Second\n\n## Older\n- not this\n"
     )
     (tmp_path / "README.md").write_text(sample, encoding="utf-8")
-    subprocess.run(["bash", "-e", "-c", _notes_step()], cwd=tmp_path, check=True, capture_output=True)
+    assert _notes(tmp_path).returncode == 0
     notes = (tmp_path / "notes.md").read_text(encoding="utf-8")
     assert notes.startswith(
         "## What's new in 9.9.9\n- Bold item with code and a link wrapped on.\n- Second\n\n\n## Install\n"
     )
+    (tmp_path / "README.md").write_text(f"{unnumbered}- One\n\n{sample}", encoding="utf-8")
+    refused = _notes(tmp_path)
+    assert refused.returncode == 1 and "write this release's version number" in refused.stderr
+    (tmp_path / "README.md").write_text(sample, encoding="utf-8")
+    refused = _notes(tmp_path, "9.9.8")  # Cargo.toml was forgotten: nobody would be offered the update
+    assert refused.returncode == 1 and "Cargo.toml's version (9.9.8) differ" in refused.stderr
 
 
 def test_an_update_stopped_part_way_is_finished_by_the_next_one(
@@ -495,7 +516,8 @@ def test_an_update_stopped_part_way_is_finished_by_the_next_one(
         "run_installer": lambda command, cwd: ran.append(command) or 0,
     }
     assert update.command(root, root / "runs", **options) == 1
-    assert "trainer.py" in said[-1] and "again" in said[-1], said[-1]
+    assert "trainer.py" in said[-1] and "again" in said[-1] and "Errno" not in said[-1], said[-1]
+    assert said[-2].startswith("Details: [Errno 13]")
     assert update.installed_version(root) == "1.0.0", "a half-copied folder is not the new version"
     assert ran == []
     monkeypatch.setattr(update, "_write", write)
@@ -513,9 +535,14 @@ def test_a_strange_or_missing_download_changes_nothing(tmp_path: Path) -> None:
     with zipfile.ZipFile(bad, "w") as zipped:
         zipped.writestr("NitroLearn-1.1.0/README.md", "x")
         zipped.writestr("NitroLearn-1.1.0/../../outside.txt", "x")
+    whole = io.BytesIO()
+    with zipfile.ZipFile(whole, "w") as zipped:
+        zipped.writestr("NitroLearn-1.1.0/README.md", "the readme's text")
+    damaged = whole.getvalue().replace(b"the readme's", b"the reaXme's")
     for answer, said in (
-        (bad.getvalue(), "strange path"),
-        (b"not a zip", "not a zip archive"),
+        (bad.getvalue(), "did not arrive whole. Nothing was changed"),
+        (damaged, "did not arrive whole"),
+        (b"not a zip", "did not arrive whole"),
         (urllib.error.URLError("no route"), "could not be downloaded"),
         (http.client.IncompleteRead(b"part", 100), "could not be downloaded"),
     ):
@@ -527,7 +554,7 @@ def test_a_strange_or_missing_download_changes_nothing(tmp_path: Path) -> None:
     assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and ".tmp" not in p.parts} == before
     assert not (tmp_path / "outside.txt").exists()
     cut_off = GitHub({update.LATEST: http.client.IncompleteRead(b"{", 100)})
-    with pytest.raises(update.UpdateError, match="GitHub cannot be reached"):
+    with pytest.raises(update.UpdateError, match="no answer from the internet"):
         update.check(root, cut_off)
 
 
@@ -597,9 +624,10 @@ def test_a_git_checkout_moves_to_the_release_only_when_its_code_is_unchanged(tmp
     (work / "README.md").write_text("my change\n", encoding="utf-8")
     found = update.check(work, github)
     assert found.git and found.state == "newer"
-    assert "There are changes to the code in this folder (README.md)" in found.blocked
-    with pytest.raises(update.UpdateError, match="changes to the code"):
+    assert "with changes of its own" in found.blocked and "Nothing was changed" in found.blocked
+    with pytest.raises(update.UpdateError, match="developer's copy") as blocked:
         update.apply(work, found, github, lambda _: None)
+    assert "README.md" in blocked.value.details
     assert (work / "README.md").read_text(encoding="utf-8") == "my change\n", "never overwritten"
     assert update.installed_version(work) == "1.0.0" and git(work, "stash", "list") == "", "nothing stashed"
 
@@ -621,8 +649,9 @@ def test_a_git_checkout_moves_to_the_release_only_when_its_code_is_unchanged(tmp
     git(work, "add", "mine.py")
     git(work, "commit", "-q", "-m", "Mine")
     github = GitHub({update.LATEST: release_answer("1.2.0")})
-    with pytest.raises(update.UpdateError, match="commits the release does not have"):
+    with pytest.raises(update.UpdateError, match="developer's copy") as own:
         update.apply(work, update.check(work, github), github, lambda _: None)
+    assert "commits the release does not have" in own.value.details
     assert update.installed_version(work) == "1.1.0"
 
     # No branch checked out (a tag): the newer tag is checked out.
@@ -706,6 +735,8 @@ def test_the_installer_runs_as_the_install_scripts_run_it(tmp_path: Path) -> Non
     assert script.index("Wait-Process -Id 4321") < script.index("install.ps1") < script.index("Start-Process")
     assert f"-WorkingDirectory '{str(folder).replace(chr(39), chr(39) * 2)}'" in script
     assert "'-m', 'nitro', 'dashboard'" in script and "Read-Host" in script
+    assert "Repair NitroLearn" in script and "Your bots are safe" in script and "cleanly" not in script
+    assert "$code -eq 2" in script, "installed, but the final check found something: said as that"
     assert "install.ps1" not in update.finisher_command(1, None, None, folder)[-1]
     # PowerShell also ends a '...' string at a typographic quote (U+2018 to U+201B): each is doubled too.
     curly = update.finisher_command(1, None, ["python", "-m"], Path("C:/Sam\u2019s \u2018bots\u201b"))[-1]
@@ -755,8 +786,8 @@ def test_an_update_installs_the_parts_chosen_before_without_asking(tmp_path: Pat
 
 def test_the_updates_installer_run_is_added_to_install_log(tmp_path: Path) -> None:
     """Run as an update runs it (-Parts, -NoLaunch, no -Progress), install.ps1 runs itself again piped and
-    adds every line to the end of install-log.txt (UTF-8) while showing it; the setup wizard (-Progress)
-    writes that log itself. Windows PowerShell only: checked here as text."""
+    adds every line to the end of install-log.txt (UTF-8) while showing its steps; the setup wizard
+    (-Progress) writes that log itself. Windows PowerShell only: checked here as text."""
     record = tmp_path / update.CHOICES
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"gpu": True}), encoding="utf-8")

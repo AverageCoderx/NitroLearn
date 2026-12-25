@@ -72,7 +72,7 @@ function controlHTML(item) {
     const opts = (item.nullable ? [""] : []).concat(item.options);
     return `<select id="${id}" class="field" data-set="${esc(item.path)}" ${dis} ${label}>${opts.map(o => `<option value="${esc(o)}" ${String(o) === show(v) ? "selected" : ""}>${o === "" ? "not set" : esc(o)}</option>`).join("")}</select>`;
   }
-  if (item.kind === "other") return `<div class="muted" style="font-size:13px;">Changed in the settings file for now.</div><code class="mono" style="font-size:12px;">${esc(JSON.stringify(v))}</code>`;
+  if (item.kind === "other") return `<div class="muted" style="font-size:13px;">This one cannot be changed here yet. Its value:</div><code class="mono" style="font-size:12px;">${esc(JSON.stringify(v))}</code>`;
   const numeric = item.kind === "int" || item.kind === "float";
   const hint = numeric && limitWords(item) ? `placeholder="${esc(limitWords(item).toLowerCase())}"` : item.nullable ? 'placeholder="not set"' : "";
   return `<input id="${id}" class="field${numeric ? " mono number" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} data-set="${esc(item.path)}" value="${esc(typed != null ? typed : showValue(item, v))}" ${hint} ${dis} ${label}>`;
@@ -106,7 +106,7 @@ function myBotsEdit(name, on) {
 }
 ACTIONS["set-pick-bot"] = async () => {
   const bot = S.bot, out = await call("choose_folder");
-  if (S.bot !== bot || !out.folder) return out.error ? toast(out.error, true) : undefined;
+  if (S.bot !== bot || !out.folder) return out.error ? toast(out, true) : undefined;
   return stage("opponents.bot", out.folder);
 };
 
@@ -150,11 +150,6 @@ function settingFileBlock(item) {
   const now = valueOf(item), written = tomlValue(item.kind, now == null ? item.default : now);
   return `[${section}]\n` + (written === "" ? `# ${key} is left out: not set` : `${key} = ${written}`);
 }
-function botCommands() {
-  const runs = String((S.home && S.home.runs) || "runs"), sep = runs.includes("\\") ? "\\" : "/";
-  const file = runs + sep + S.bot + sep + "settings.toml";
-  return `nitro check-settings ${/\s/.test(file) ? `"${file}"` : file}\nnitro resume ${S.bot}`;
-}
 function settingNerdHTML(item) {
   const at = item.path.lastIndexOf("."), section = item.path.slice(0, at), key = item.path.slice(at + 1);
   const when = item.applies === "saves" ? (item.fixed ? "Fixed: this bot has a save, and its saved networks were made with this value." : "Until the bot's first save. After that it is fixed: its saved networks are made with this value.")
@@ -173,11 +168,26 @@ function settingNerdHTML(item) {
     ${item.plain && item.help ? `<div class="nerd-text" data-full-help><p>${esc(item.help)}</p></div>` : ""}
     <dl class="facts">${facts.map(([k, v]) => `<div><dt class="cap">${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
     <span class="cap muted">In the bot's settings file</span>${codeBlockHTML(settingFileBlock(item))}
-    <span class="cap muted">Check the file, then carry on training</span>${codeBlockHTML(botCommands())}
   </div>`;
 }
 
 // ---------- one setting's row ----------
+// The value to compare a setting with: the one in the starter the bot was made from, which was tested, else
+// NitroLearn's built-in one, which only fills a line a settings file leaves out.
+function usualValue(item) { return item.starter !== undefined ? item.starter : item.default; }
+// Each PC has its own folder, and what the console shows is a taste: neither is better put back.
+const NOT_COMPARED = ["paths.collision_meshes", "run.console"];
+// A waiting change worth a second look (edits.cautions), or "".
+function cautionHTML(path) {
+  const said = settingPending(path) && (S.data.cautions || {})[path];
+  return said ? `<span class="caution">${esc(said)}</span>` : "";
+}
+// The half-life as the gamma other trainers ask for (gigalearn_import._half_life the other way round).
+function gammaHTML(item) {
+  const skip = settingItem("env.tick_skip"), ticks = skip ? Number(valueOf(skip)) : 0, seconds = Number(valueOf(item));
+  if (!(ticks > 0 && seconds > 0)) return "";
+  return `<span class="was">Gamma ${Number((0.5 ** (ticks / 120 / seconds)).toPrecision(5))} at ${ticks} ${ticks === 1 ? "tick" : "ticks"} per decision</span>`;
+}
 // `quiet`: why a fixed setting is fixed is said once above it (the transfer card), not on every row.
 // `own`: a card's own words or control for the row ({ name, help, control }), in place of the setting's.
 function settingHTML(item, quiet, own) {
@@ -187,8 +197,10 @@ function settingHTML(item, quiet, own) {
   const said = S.errors[path] || "", err = said.startsWith(item.label + ": ") ? said.slice(item.label.length + 2) : said;
   const helpOpen = S.helpOpen[path], nerdOpen = S.nerdOpen[path];
   const help = (own && own.help) || item.plain || item.help || "";
-  // The default shows beside a value that differs from it, unless the row is a card's own or already says "Was".
-  const offDefault = !item.fixed && item.kind !== "other" && !path.startsWith("start_from.") && !(own && own.control) && !sameValue(valueOf(item), item.default) && !(changed && sameValue(item.value, item.default));
+  // The starter's value (see usualValue) shows beside one that differs from it, unless the row is a card's own
+  // or already says "Was".
+  const usual = usualValue(item);
+  const offUsual = !item.fixed && item.kind !== "other" && !path.startsWith("start_from.") && !NOT_COMPARED.includes(path) && !(own && own.control) && !sameValue(valueOf(item), usual) && !(changed && sameValue(item.value, usual));
   const wide = ["words", "numbers", "path", "text"].includes(item.kind) || (path.startsWith("start_from.") && item.kind !== "bool");
   const tags = (changed ? '<span class="tag hot">Changed</span>' : "")
     + (item.fixed ? `<span class="tag" title="${esc(item.why_fixed)}">${ICON.lock}Fixed</span>` : item.applies === "saves" ? `<span class="tag" title="The bot's saved networks are made with this, so it cannot change after the first save.">${ICON.lock}Fixed once it has a save</span>` : "")
@@ -197,8 +209,11 @@ function settingHTML(item, quiet, own) {
     <div class="what"><div class="name">${esc(name)}${tags}</div><div class="path mono">${esc(path)}</div></div>
     <div class="control">${own && own.control ? own.control : controlHTML(item)}
       ${changed ? `<span class="was">Was ${esc(showValue(item, item.value) || "not set")} · <button type="button" class="more" data-undo="${esc(path)}" aria-label="Undo the change to ${esc(name)}">Undo</button></span>` : ""}
-      ${offDefault ? `<span class="was">Default ${esc(showValue(item, item.default) || "not set")} · <button type="button" class="more" data-default="${esc(path)}" aria-label="Put ${esc(name)} back to its default">Back to default</button></span>` : ""}
+      ${offUsual ? `<span class="was">${item.starter !== undefined ? "Starter's value" : "Built-in value"} ${esc(showValue(item, usual) || "not set")} · <button type="button" class="more" data-default="${esc(path)}" aria-label="Put ${esc(name)} back to ${item.starter !== undefined ? "the starter's" : "the built-in"} value">Put it back</button></span>` : ""}
       ${item.fixed && !quiet ? `<span class="was">${esc(item.why_fixed)}</span>` : ""}
+      ${path === "ppo.discount_half_life" ? gammaHTML(item) : ""}
+      ${cautionHTML(path)}
+      ${path === "wandb.enabled" ? '<span class="was"><button type="button" class="btn small" data-act="wb-login">Log in to W&amp;B…</button> <button type="button" class="btn small" data-act="wb-send">Send what is missing</button></span>' : ""}
       ${err ? `<span class="err" role="alert">${esc(err)}</span>` : ""}
     </div>
     ${help ? `<div class="help${helpOpen || (own && own.help) ? " full" : ""}">${esc(help)}</div>` : ""}
@@ -237,10 +252,6 @@ function renderSettings(box) {
   if (S.setBot !== S.bot) { S.setBot = S.bot; S.setGroup = "basics"; S.nerdOpen = {}; }
   if (S.setAdvanced == null) S.setAdvanced = !!(((S.home && S.home.prefs) || {}).settings_advanced);
   const secs = S.data.settings || [];
-  if (!secs.length && S.data.problem) {
-    box.innerHTML = `<div class="banner bad"><div class="grow">The settings file has a mistake, so its settings cannot be shown here until it is fixed:<pre>${esc(S.data.problem)}</pre></div><button type="button" class="btn small" data-act="open-settings">Open the settings file</button></div>`;
-    return;
-  }
   if (!SET_LAYOUT) { box.innerHTML = '<div class="card empty">Loading the settings…</div>'; return; }
   const target = takeSearchTarget();
   const scroll = window.scrollY;
@@ -387,11 +398,12 @@ function setAdvanced(on) {
   if (box) box.checked = S.setAdvanced;
   renderSettingsParts();
 }
-async function backToDefault(path) {
+async function backToUsual(path) {
   const item = settingItem(path);
   if (!item) return;
-  if (sameValue(item.value, item.default)) return unstage(path);
-  return stage(path, item.default == null ? "" : item.default);
+  const usual = usualValue(item);
+  if (sameValue(item.value, usual)) return unstage(path);
+  return stage(path, usual == null ? "" : usual);
 }
 
 // ---------- self-play ----------
@@ -507,8 +519,8 @@ function copyFoldersHTML() {
     return `<div class="cp-folder"><span class="mono grow" title="${esc(f)}">${esc(f)}</span><span class="muted">${one ? (one.missing ? "not found" : n(one.replays) + " replays") : "counting…"}</span><button type="button" class="btn small" data-act="cp-remove" data-i="${i}">Remove</button></div>`;
   }).join("");
   const own = c && c.default ? `<div class="muted small">None chosen: the game's own replay folders (Documents\\My Games\\Rocket League\\TAGame\\DemosEpic and Demos), ${n(c.total)} replays there.</div>` : list.length ? "" : '<div class="muted small">None chosen: the game\'s own replay folders.</div>';
-  const total = c && list.length > 1 ? `<span class="muted">${n(c.total)} replays in all</span>` : "";
-  return cpRow("pretrain.replays", "Replay folders", "The .replay files directly in these folders (not in folders inside them). Add the folder your replays are in; with several, they are taken in turn.",
+  const total = c && (list.length > 1 || c.left_out) ? `<span class="muted">${n(c.total)} replays in all${c.left_out ? `; ${n(c.left_out)} converted ones of your own are left out` : ""}</span>` : "";
+  return cpRow("pretrain.replays", "Replay folders", "The .replay files directly in these folders (not in folders inside them), and the converted games that Download replays brought into them. Add the folder your replays are in; with several, they are taken in turn.",
     `<div class="cp-list">${rows}${own}<div class="row"><button type="button" class="btn small" data-act="cp-add">Add a folder…</button>${total}</div></div>`, true);
 }
 function copySizesHTML() {
@@ -561,7 +573,7 @@ function renderCopySetup() { const box = $("#copysetup"); if (box) keepFocus(() 
 async function countReplays(list) {
   const key = JSON.stringify(list), bot = S.bot;
   S.cpCounting = key;
-  const out = await call("count_replays", list);
+  const out = await call("count_replays", list, true);
   if (S.bot !== bot || S.cpCounting !== key) return;
   S.cpCounting = null;
   if (!out.error) { S.cpCount = { key, out }; renderCopySetup(); }
@@ -590,7 +602,7 @@ async function copyEdit(what, value) {
 
 ACTIONS["cp-add"] = async () => {
   const out = await call("choose_replay_folder");
-  if (out.error) return toast(out.error, true);
+  if (out.error) return toast(out, true);
   if (out.folder && !cpFolders().includes(out.folder)) return copyEdit("folders", cpFolders().concat([out.folder]));
   return;
 };
@@ -601,13 +613,13 @@ on("click", t => {
   if (t.dataset.setgroup) return openSettingsGroup(t.dataset.setgroup);
   if (t.dataset.help) { S.helpOpen[t.dataset.help] = !S.helpOpen[t.dataset.help]; return rerenderSetting(t.dataset.help); }
   if (t.dataset.nerd) { S.nerdOpen[t.dataset.nerd] = !S.nerdOpen[t.dataset.nerd]; return rerenderSetting(t.dataset.nerd); }
-  if (t.dataset.default) return backToDefault(t.dataset.default);
+  if (t.dataset.default) return backToUsual(t.dataset.default);
   if (t.dataset.copy) { const pre = t.parentElement.querySelector("pre"); return pre ? copyLines(pre.textContent) : undefined; }
   if (t.dataset.noteopen) { S.notesOpen[t.dataset.noteopen] = true; rerenderSetting(t.dataset.noteopen); const ta = document.querySelector(`[data-note="${CSS.escape(t.dataset.noteopen)}"]`); if (ta) ta.focus(); return; }
   if (t.dataset.noteClose) { delete S.notesOpen[t.dataset.noteClose]; delete S.drafts["setting:" + t.dataset.noteClose]; return rerenderSetting(t.dataset.noteClose); }
   if (t.dataset.savenote) {
     const path = t.dataset.savenote, ta = document.querySelector(`[data-note="${CSS.escape(path)}"]`);
-    return call("set_note", S.bot, "setting:" + path, ta ? ta.value : "").then(out => { if (out.error) return toast(out.error, true); S.data.notes = out.notes; delete S.notesOpen[path]; delete S.drafts["setting:" + path]; rerenderSetting(path); });
+    return call("set_note", S.bot, "setting:" + path, ta ? ta.value : "").then(out => { if (out.error) return toast(out, true); if (out.note) toast(out.note); S.data.notes = out.notes; delete S.notesOpen[path]; delete S.drafts["setting:" + path]; rerenderSetting(path); });
   }
   return SKIP;
 });
@@ -637,3 +649,30 @@ on("input", el => {
   if (el.id === "settings-search") { S.query = el.value; renderSettingsParts(); }
 });
 TAB_VIEWS.settings = renderSettings;
+
+// ---------- Weights & Biases: its login, and sending what it does not have yet ----------
+ACTIONS["wb-login"] = async () => {
+  const now = await call("wandb_state");
+  if (now.error) return toast(now, true);
+  if (!now.installed) return toast({ error: "The part that talks to Weights & Biases is not installed. Repair NitroLearn: that brings it", actions: [{ do: "repair", label: "Repair NitroLearn", part: "" }] }, true);
+  modal(`<h2 class="display">Log in to Weights &amp; Biases</h2>
+    ${now.logged_in ? '<div class="banner"><span class="tag good">Logged in</span><span>This PC is logged in already. A new key takes the place of the old one.</span></div>' : ""}
+    <div>Weights &amp; Biases shows your bot's charts online. You need a free account there and its key.</div>
+    <ol class="plain"><li><button type="button" class="weblink" data-url="https://wandb.ai/authorize">Open W&amp;B's key page</button> and log in.</li><li>Copy the key it shows and paste it here.</li></ol>
+    <label class="f">Your key<input id="wb-key" class="field mono" type="password" autocomplete="off" spellcheck="false"></label>
+    <div class="muted" style="font-size:13px;">W&amp;B's own login keeps the key on this PC. NitroLearn does not keep it, and it is never in a report.</div>
+    <div id="wb-error"></div>
+    <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" data-act="wb-login-go">Log in</button></div>`);
+};
+ACTIONS["wb-login-go"] = async () => {
+  const out = await call("wandb_login", $("#wb-key").value);
+  if (out.error) return put($("#wb-error"), troubleHTML(out, { key: "wandb" }));
+  closeModal(); return toast("This PC is logged in to Weights & Biases.");
+};
+ACTIONS["wb-send"] = async () => {
+  const bot = S.bot, out = await call("wandb_send", bot);
+  if (out.login) return ACTIONS["wb-login"]();
+  if (out.error) return toast(out, true);
+  toast(`Sending ${bot}'s charts to Weights & Biases…`);
+  return watchJob("wandb", () => toast(`${bot}'s charts are on Weights & Biases.`), "Sending its charts", bot);
+};

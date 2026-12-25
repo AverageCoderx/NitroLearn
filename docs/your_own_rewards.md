@@ -10,14 +10,13 @@ weight, zero-sum, the share it is paid and everything else, like the built-in re
 Building needs two things that most people do not have yet. Both are needed only once.
 
 - **Rust, in NitroLearn's folder:** run the installer again (NitroLearn-Setup into the same folder, or
-  `Install NitroLearn.cmd` in NitroLearn's folder) and tick **Tools to build your own Rust rewards** (part 5
-  of its list; on Linux: `bash install.sh --rust`). It puts Rust inside NitroLearn's folder (about 1.5 GB)
-  and changes nothing else on the PC.
-- **On Windows, Microsoft's C++ build tools:** NitroLearn's installer never installs them, because they
-  change Windows itself. Get **Build Tools for Visual Studio 2022** from
-  <https://visualstudio.microsoft.com/downloads/> (under "Tools for Visual Studio"), and in its installer
-  tick **Desktop development with C++**. On Linux, install your system's build tools instead (on Ubuntu or
-  Debian: `sudo apt install build-essential`).
+  `Install NitroLearn.cmd` in NitroLearn's folder) and tick **Tools to build your own Rust rewards**. It puts
+  Rust inside NitroLearn's folder (about 1.5 GB) and changes nothing else on the PC.
+- **On Windows, Microsoft's C++ build tools:** NitroLearn's installer never installs them, because they change
+  Windows itself. Get **Build Tools for Visual Studio 2022** from
+  <https://visualstudio.microsoft.com/downloads/> (under "Tools for Visual Studio"), and in its installer tick
+  **Desktop development with C++**. On Linux, see [Installing on
+  Linux](guide/commands.md#installing-on-linux).
 
 **Check this PC** on the dashboard says whether Rust is there, and the **Build** button says exactly what is
 missing if a build cannot start.
@@ -27,9 +26,9 @@ missing if a build cannot start.
 1. **Write the file.** Copy the example, `crates/nitro_core/src/custom/example.rs`, somewhere of your own
    (for example `my-settings\rewards\flip_reset.rs`), rename the struct and change the maths.
 2. **Add it** on the dashboard's Resources page (**Add a file…**). It is recognised as a Rust reward.
-3. **Build.** The Resources page's **Build** button compiles NitroLearn again with your rewards
-   (a few minutes; `.\nitro rebuild` does the same in a console). A mistake in your file is shown with
-   its file and line. When it says Built, close the dashboard and open it again.
+3. **Build.** The Resources page's **Build** button compiles NitroLearn again with your rewards (a few
+   minutes). A mistake in your file is shown with its file and line. When it says Built, close the dashboard
+   and open it again.
 
 ## What a reward file looks like
 

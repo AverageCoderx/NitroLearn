@@ -20,14 +20,26 @@ _FACES = (
 
 
 def logo() -> str:
-    """The mark as SVG text (a boost gauge at full on a cut-corner plate)."""
+    """The mark as SVG text (the slanted N, as on the website), without a plate: for a page's own band."""
     return (HERE / "logo.svg").read_text(encoding="utf-8").strip()
 
 
-def font_faces() -> str:
-    """The @font-face rules of the brand fonts, with the font files inside them."""
+def favicon() -> str:
+    """The `<link>` that gives a page its browser-tab icon, with the icon inside it."""
+    svg = (HERE / "icon-small.svg").read_bytes().strip()
+    return (
+        '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,'
+        f'{base64.b64encode(svg).decode("ascii")}">'
+    )
+
+
+def font_faces(*names: str) -> str:
+    """The @font-face rules of the brand fonts, with the font files inside; only those of the files `names`
+    (`Archivo`, `Archivo-Italic`, `JetBrainsMono`), when named."""
     rules = []
     for family, file, style, weights, widths in _FACES:
+        if names and Path(file).stem not in names:
+            continue
         data = base64.b64encode((FONTS / file).read_bytes()).decode("ascii")
         stretch = f"font-stretch: {widths}; " if widths else ""
         rules.append(

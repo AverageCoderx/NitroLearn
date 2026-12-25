@@ -17,6 +17,7 @@ import logging
 import math
 import shutil
 import time
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,11 @@ def trial_settings(folder: RunFolder, rewards_file: Path | None) -> str:
 
     views, listed = editor.read(rewards_file.read_text(encoding="utf-8-sig"))
     if not listed:
-        raise CheckError(f"{rewards_file.name} lists no [[rewards]] to try")
+        try:
+            tomllib.loads(rewards_file.read_text(encoding="utf-8-sig"))
+        except tomllib.TOMLDecodeError as err:
+            raise CheckError(f"The settings file has a mistake: fix that first ({err})") from None
+        raise CheckError("There are no rewards to try yet: add one first")
     return editor.written(text, [{"from": None, "view": view} for view in views])
 
 
@@ -62,12 +67,13 @@ def check(
     state = folder.load_latest()
     if state is None:
         raise CheckError(
-            f"'{folder.root.name}' has no save yet. A bot that copies replays saves every "
-            "pretrain.save_every replays and when the copy is ready (press Start, or nitro resume, once); "
-            "any other bot saves a few minutes into training"
+            f"'{folder.root.name}' has no save yet. Start it once: a bot that copies replays saves as it "
+            "goes and when the copy is ready, any other bot some minutes into training"
         )
     if "pretrained" in state:
-        raise CheckError(f"'{folder.root.name}' is a copy made by nitro pretrain; start a run from it first")
+        raise CheckError(
+            f"'{folder.root.name}' only copied recordings: make a new bot from it first, then try its rewards"
+        )
     settings_dir = Path(json.loads(folder.info.read_text(encoding="utf-8"))["settings_dir"])
     # Mistakes in the rewards tried are named as theirs, not as the run's settings file's.
     parse_toml(settings_text, NitroConfig, file=Path("the rewards tried"), base_dir=settings_dir)

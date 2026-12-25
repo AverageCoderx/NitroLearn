@@ -55,7 +55,9 @@ def test_the_tab_counts_the_replays_to_copy_and_reads_the_newest_copy_steps(
     assert [f["replays"] for f in src["folders"]] == [4, 0] and src["folders"][1]["missing"]
     api.stage("mixer", "replay_mix.enabled", True)
     api.stage("mixer", "replay_mix.lr", 0.001)
-    assert any("replay_mix.lr" in note for note in api.replay_mix("mixer")["advice"]), "not below policy_lr"
+    assert any("usually well below" in note for note in api.replay_mix("mixer")["advice"]), (
+        "not below policy_lr"
+    )
     folder.metrics.write_text(HEADER + "100,1,2,1.5,0.25,0.0\n200,2,0,,,\n", encoding="utf-8")
     progress = api.replay_mix_progress("mixer")["progress"]
     assert progress["newest"] == {

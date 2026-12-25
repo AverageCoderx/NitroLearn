@@ -15,6 +15,7 @@ from nitro import cli
 from nitro import recordings as rec
 from nitro.cli import main
 from nitro.config.state_setters import Replay
+from nitro.typed import COMMAND
 
 PROJECT = Path(__file__).resolve().parents[1]
 Download = Callable[[str, Path], str]
@@ -84,7 +85,7 @@ def test_fetching_downloads_only_whats_missing_and_checks_each_file(stand_ins: d
 
 def test_a_file_that_does_not_match_its_hash_is_not_kept(stand_ins: dict[str, bytes]) -> None:
     wrong = dict(stand_ins) | {"rec_1.rlpr.zst": b"something else entirely"}
-    with pytest.raises(rec.RecordingFetchError, match=r"hash differs.*nitro fetch-recordings"):
+    with pytest.raises(rec.RecordingFetchError, match=r"hash differs.* fetch-recordings"):
         rec.fetch_recordings(say=lambda text: None, download=_serving(wrong, []))
     assert not (rec.FOLDER / "rec_1.rlpr.zst").exists() and not list(rec.FOLDER.glob("*.part"))
     assert rec.bundled_recordings() == []
@@ -101,7 +102,8 @@ def test_offline_the_fetch_fails_with_a_plain_message(stand_ins: dict[str, bytes
         rec.fetch_recordings(say=lambda text: None, download=offline)
     assert len(tries) == rec.ATTEMPTS and rec.TIMEOUT_SECONDS == 120
     text = str(caught.value)
-    assert "could not download" in text and "internet connection" in text and "nitro fetch-recordings" in text
+    assert "could not download" in text and "internet connection" in text
+    assert f"{COMMAND} fetch-recordings" in text
     assert not list(rec.FOLDER.glob("*.part"))
 
 
@@ -132,7 +134,7 @@ def test_a_run_downloads_them_the_first_time_but_checking_settings_never_does(
     monkeypatch.setattr(rec, "_download", _offline)
     for path in rec.FOLDER.iterdir():
         path.unlink()
-    with pytest.raises(rec.RecordingFetchError, match="nitro fetch-recordings"):
+    with pytest.raises(rec.RecordingFetchError, match="fetch-recordings"):
         rec.replay_files(setter)
 
 
@@ -166,7 +168,7 @@ def test_a_run_that_cannot_download_them_stops_with_the_message(
     assert main(["check-settings", "bot.toml"]) == 1
     err = capsys.readouterr().err
     assert "RocketSim's recordings (bundled = true) are not on this computer: could not download" in err
-    assert "nitro fetch-recordings" in err
+    assert f"{COMMAND} fetch-recordings" in err
 
 
 def test_pretrain_rocketsim_offline_says_what_to_do(
@@ -179,4 +181,4 @@ def test_pretrain_rocketsim_offline_says_what_to_do(
     assert err.startswith(
         "Cannot pretrain: RocketSim's recordings are not on this computer: could not download"
     )
-    assert "nitro fetch-recordings" in err
+    assert f"{COMMAND} fetch-recordings" in err

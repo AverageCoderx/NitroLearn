@@ -7,6 +7,8 @@ press **Help** in its top band.
 - [Getting started](getting-started.md): what you need, installing, updating and uninstalling.
 - [Your first bot](first-bot.md): make a bot, train it, stop it and carry on.
 - [Reading the dashboard](dashboard.md): what every page, tab and chart tells you.
+- [Training overnight or on a laptop](overnight.md): sleep, the screen, the lid, the battery, heat and room
+  on the disk.
 - [The training coach](coach.md): a plan in four stages and hints when training goes wrong.
 
 ## Making a better bot

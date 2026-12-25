@@ -39,7 +39,7 @@ def test_random_70_kickoff_30_waits_for_apply_and_keeps_the_file(tmp_path: Path)
     assert staged["changes"] == ["kickoff: weight 1 -> 30", "random: added, weight 70"]
     assert api.bot("b")["start_changes"] == staged["changes"]
     assert folder.settings.read_text(encoding="utf-8") == before, "nothing written before Apply"
-    assert "apply or discard" in api.start("b")["error"]
+    assert "press Apply or Discard first" in api.start("b")["error"]
     assert api.apply("b")["applied"] == 2
     after = folder.settings.read_text(encoding="utf-8")
     assert [(s.name, s.weight) for s in load_config(folder.settings).state_setters] == [
@@ -139,3 +139,43 @@ def test_removing_the_last_start_or_reward_shows_an_empty_list(tmp_path: Path) -
     shown = api.stage_rewards("b", [])
     assert shown["rewards"] == [] and shown["changes"] == api.bot("b")["reward_changes"] != []
     assert api.rewards("b")["rewards"] == []
+
+
+def test_a_removed_start_comes_back_with_its_weight(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    from nitro.dashboard.app import page
+
+    api, _ = _bot(tmp_path)
+    entries = _entries(api.starts("b"))
+    entries[0]["view"]["weight"] = "0,5"
+    dot = "Weight: use a dot for the decimal point (0.5, not 0,5)"
+    assert api.stage_starts("b", entries)["starts"][0]["problems"] == [dot]
+    entries[0]["view"]["weight"] = 30
+    api.stage_starts("b", entries)
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page(viewport={"width": 1400, "height": 900})
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+            tab.expose_function("__py", lambda method, args: getattr(api, method)(*args))
+            tab.add_init_script(
+                "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
+            )
+            tab.goto("about:blank")
+            tab.set_content(page(api))
+            open_bot(tab)
+            tab.click("[data-tab=starts]")
+            tab.click("[data-stdel='0']")
+            tab.wait_for_selector("[data-start]", state="detached")
+            tab.click(".toast:has-text('Kickoff removed') >> text=Undo")
+            tab.wait_for_selector("[data-start='0']")
+            assert tab.input_value("#st-0-weight") == "30"
+            tab.click("[data-stdel='0']")
+            tab.wait_for_selector("[data-start]", state="detached")
+            tab.select_option("#st-add", "kickoff")
+            tab.wait_for_selector("[data-start='0']")
+            assert api.starts("b")["changes"] == ["kickoff: weight 1 -> 30"], "not added and removed"
+        finally:
+            browser.close()
+    assert errors == []

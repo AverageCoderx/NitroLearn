@@ -35,8 +35,9 @@ from nitro.config.schema import ModelConfig
 from nitro.learner import Learner
 from nitro.model import ActorCritic
 from nitro.ppo import discount_from_half_life
-from nitro.runs import UNREADABLE, RunFolder, all_settings, fixed_settings, resume_command
+from nitro.runs import UNREADABLE, RunFolder, all_settings, fixed_settings, no_run, resume_command
 from nitro.selector import not_yet
+from nitro.typed import COMMAND, in_window
 
 # Random observations the old and the new network are compared on after a widening, in FP32 on the CPU.
 # The largest difference allowed is this share of the largest output (logit or value), or this much when
@@ -50,6 +51,11 @@ SPREAD = 0.5
 
 class SurgeryError(Exception):
     """A plain-English reason the surgery cannot be done."""
+
+
+def _named(what: str) -> str:
+    """The settings a message is about, in brackets, for a terminal; the window's own words need none."""
+    return "" if in_window() else f" ({what})"
 
 
 def widened_config(model: ModelConfig, factor: int) -> ModelConfig:
@@ -219,7 +225,11 @@ class SurgeryReport:
                 if self.pool_versions
                 else "."
             ),
-            f"  Continue with: {self.resume or f'nitro resume {self.target}'}",
+            *(
+                []
+                if in_window()
+                else [f"  Continue with: {self.resume or f'{COMMAND} resume {self.target}'}"]
+            ),
         ]
 
 
@@ -229,10 +239,12 @@ def widen_run(
     """Creates run `target` from `source`'s save at `at` agent steps (newest by default) with every hidden
     layer `factor` times as wide; see the module docstring."""
     if factor < 2:
-        raise SurgeryError("--widen must be a whole number of 2 or more (2 doubles every hidden layer)")
+        raise SurgeryError(
+            "The width goes up by a whole number of 2 or more (--widen 2 doubles every hidden layer)."
+        )
     folder = RunFolder(runs / source)
     if not folder.info.is_file():
-        raise SurgeryError(f"There is no run called '{source}' in {runs}.")
+        raise SurgeryError(no_run(source, runs))
     state = folder.load_checkpoint(at) if at is not None else folder.load_latest()
     if state is None:
         saves = ", ".join(f"{int(p.name):,}" for p in folder.complete_checkpoints()) or "none"
@@ -244,27 +256,26 @@ def widen_run(
     target = target or f"{source}-x{factor}"
     final = runs / target
     if final.exists():
-        raise SurgeryError(
-            f"a run called '{target}' already exists in {runs}; choose another name with --as."
-        )
+        raise SurgeryError(f"a run called '{target}' already exists in {runs}; choose another name.")
     if widened_config(config.model, factor) == config.model:
         raise SurgeryError(
-            f"'{source}' has no hidden layers to widen (model.shared, model.policy and model.value are all "
-            "empty)."
+            f"'{source}' has no hidden layers to widen"
+            f"{_named('model.shared, model.policy and model.value are all empty')}."
         )
 
     if config.model.uses_attention:
         raise SurgeryError(
-            f"'{source}' has attention networks (model.encoder); widening works on plain networks only."
+            f"'{source}' has attention networks{_named('model.encoder')}; widening works on plain networks "
+            "only."
         )
     if config.model.input_map:
         raise SurgeryError(
-            f"'{source}' was brought over from another framework (model.input_map); widening it is not "
-            "built yet."
+            f"'{source}' was brought over from another framework{_named('model.input_map')}; widening it is "
+            "not built yet."
         )
     if config.model.residual or config.model.value_heads_apart:
         raise SurgeryError(
-            f"'{source}' has residual blocks or value heads (model.residual, model.value_heads); "
+            f"'{source}' has residual blocks or value heads{_named('model.residual, model.value_heads')}; "
             "widening works on plain networks only."
         )
     model_state = state["learner"]["model"]
@@ -276,8 +287,8 @@ def widen_run(
     if difference > allowed(scale):
         raise SurgeryError(
             f"the widened network does not match the old one (largest difference {difference:.3g} on outputs "
-            f"up to {scale:.3g}); nothing was written. This should not happen: please report it with the "
-            "run's settings."
+            f"up to {scale:.3g}); nothing was written. This should not happen: copy a report on the Help "
+            "page and ask for help."
         )
     # The new settings file, checked before anything is written: it must read back with the new widths.
     new_text = widen_settings_text(folder.settings.read_text(encoding="utf-8-sig"), config.model, factor)
@@ -290,9 +301,13 @@ def widen_run(
         reread, reason = None, str(err)
     if reread != new.config:
         raise SurgeryError(
-            "the new widths could not be written into the settings file automatically "
-            f"({reason}). Put shared, policy and value in the [model] section of {folder.settings}, each on "
-            "one line (for example: policy = [256, 256]), and run the surgery again. Nothing was written."
+            "This bot's settings are written in a way NitroLearn cannot widen by itself. Nothing was changed."
+            + (
+                ""
+                if in_window()
+                else f" ({reason}) Put shared, policy and value in the [model] section of {folder.settings}, "
+                "each on one line (for example: policy = [256, 256]), and run the surgery again."
+            )
         )
     new_config = dataclasses.replace(config, model=new.config)
     gamma = discount_from_half_life(config.ppo.discount_half_life, config.env.tick_skip)
@@ -368,7 +383,8 @@ def _write_run(
     info = json.loads(folder.info.read_text(encoding="utf-8"))
     own = _inside(info.get("settings_dir"), folder.root)
     if own is not None and own.parts:  # an unpacked bot's settings read files in its folder: copied
-        shutil.copytree(folder.root / own.parts[0], new_folder.root / own.parts[0])
+        if (folder.root / own.parts[0]).is_dir():  # there only when its pack carried any
+            shutil.copytree(folder.root / own.parts[0], new_folder.root / own.parts[0])
         info["settings_dir"] = str(new_folder.root.resolve() / own)
     new_folder.info.write_text(json.dumps(info), encoding="utf-8")
     if folder.metrics.is_file():

@@ -90,3 +90,8 @@ ignore_missing_imports = true
 # Playwright is installed only where the viewer's pictures are taken (tools/viewer_shots.py).
 module = ["playwright", "playwright.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# shapely ships no type information (tools/draw_emblems.py only).
+module = ["shapely", "shapely.*"]
+ignore_missing_imports = true

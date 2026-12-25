@@ -9,8 +9,8 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var
 button, input, select, textarea { font: inherit; color: inherit; border-radius: 0; }
 button { cursor: pointer; }
 ::selection { background: var(--yellow); color: var(--on-yellow); }
-/* Keyboard focus: a yellow outline with a dark line inside it, so it shows on light and dark surfaces. */
-:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; box-shadow: 0 0 0 2px #141413; }
+/* Keyboard focus: an orange outline with a dark line inside it, so it shows on light and dark surfaces. */
+:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; box-shadow: 0 0 0 2px #080A0D; }
 /* Selectable even where the window turns selection off for the page (pywebview's text_select). */
 pre, .console, .banner, input, textarea { -webkit-user-select: text; user-select: text; }
 
@@ -108,7 +108,20 @@ button.chip:hover::before { background: var(--rule2); }
 .banner.warn::before { background: var(--yellow); }
 .banner.bad { padding: 18px 16px 12px; }
 .banner.bad::before { right: 0; bottom: auto; width: auto; height: 6px; background: var(--hazard); }
+.modal p.bad, .sv-page p.bad, .sv-page div.bad:not(.banner) { color: var(--bad-text); }
 .banner pre { margin: 0; white-space: pre-wrap; font-size: 12.5px; }
+.trouble { flex-wrap: wrap; }
+.trouble > .grow { min-width: min(100%, 300px); }
+.trouble .said { white-space: pre-line; }
+.arena-get { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.arena-get .watch-run { width: 90px; }
+.trouble .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.tech { margin-top: 6px; font-weight: 400; }
+.tech summary { cursor: pointer; list-style: none; width: max-content; }
+.tech summary::-webkit-details-marker { display: none; }
+.tech pre { margin: 6px 0; padding: 9px 12px; max-height: 240px; overflow: auto; background: var(--code); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.toast .tech pre { max-height: 160px; }
+.toast .tech summary { color: var(--yellow); background: none; }
 .guide { margin-top: 8px; padding: 12px 14px; background: var(--raised); font-size: 13px; display: flex; flex-direction: column; gap: 8px; max-width: 72ch; }
 .guide p { margin: 0; line-height: 1.5; color: var(--dim); }
 .guide b { color: var(--text); }
@@ -160,13 +173,18 @@ input[type="checkbox"]:not(.sw):disabled { opacity: 0.45; cursor: default; }
 /* modal(html) in 10_shell.js draws one: a flat panel whose first child, an h2, is its black title band;
    .foot holds its buttons. */
 .modal-back { position: fixed; inset: 0; background: var(--shade); display: grid; place-items: center; z-index: 50; padding: 20px; }
-.modal { width: min(580px, 100%); max-height: 90vh; overflow: auto; background: var(--panel); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+/* Its title and buttons stay in sight while the rest scrolls. */
+.modal { width: min(580px, 100%); max-height: 90vh; overflow: auto; scroll-padding: 60px 0 80px; background: var(--panel); padding: 22px; display: flex; flex-direction: column; gap: 14px; }
 .modal.wide { width: min(800px, 100%); }
-.modal > h2:first-child { margin: -22px -22px 2px; padding: 15px 22px 12px; background: var(--band); color: var(--band-text); border-bottom: 3px solid var(--yellow); font-size: 19px; overflow-wrap: anywhere; }
+.modal > h2:first-child { position: sticky; top: -22px; z-index: 3; margin: -22px -22px 2px; padding: 15px 22px 12px; background: var(--band); color: var(--band-text); border-bottom: 3px solid var(--yellow); font-size: 19px; overflow-wrap: anywhere; }
 .modal > h2:first-child .cap { float: right; margin: 4px 0 0 16px; color: var(--band-dim); }
 .modal label.f { display: flex; flex-direction: column; gap: 6px; font-weight: 700; }
 .modal label.f span.h { font-weight: 400; font-size: 13px; color: var(--dim); }
+#cp-more summary { cursor: pointer; font-weight: 700; }
+.cp-more { display: flex; flex-direction: column; gap: 14px; padding-top: 12px; }
+#held:empty { display: none; }
 .modal .foot { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--rule); }
+.modal > .foot:last-child { position: sticky; bottom: -22px; z-index: 3; margin: 0 -22px -22px; padding: 14px 22px 22px; background: var(--panel); }
 
 /* Installing RLBot v5 (65_rlbot.js): its button, the note under it, what it is doing and its console text. */
 .rli { display: flex; flex-direction: column; gap: 8px; }
@@ -182,4 +200,19 @@ input[type="checkbox"]:not(.sw):disabled { opacity: 0.45; cursor: default; }
 .toast { position: relative; padding: 11px 16px 11px 24px; background: var(--band); color: var(--band-text); border: 1px solid var(--band-rule); max-width: 440px; font-weight: 600; }
 .toast::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--yellow); }
 .toast.bad::before { background: var(--bad); }
+.toast .btn { margin-left: 14px; color: var(--yellow); background: none; }
 body.has-pending #toasts { bottom: 92px; }
+/* ---------- Windows contrast themes ---------- */
+/* Such a theme drops every background: edges and marks are drawn so buttons, switches and what is chosen show. */
+@media (forced-colors: active) {
+  .btn:not(.link), #band .band-btn, .seg button, .sw { border: 1px solid ButtonText; }
+  .sw::after { background: ButtonText; }
+  .sw:checked { background: Highlight; border-color: Highlight; forced-color-adjust: none; }
+  .sw:checked::after { background: HighlightText; }
+  :is([aria-checked="true"], [aria-pressed="true"]):not(:focus-visible) { outline: 3px solid Highlight; outline-offset: -3px; }
+  .tabs button, #band .nav button { border-bottom-color: Canvas; }
+  .tabs button[aria-selected="true"], #band .nav button[aria-current="page"] { border-bottom-color: Highlight; }
+  .bar, .swatch, .arena { forced-color-adjust: none; }
+  .bar { background: Canvas; border: 1px solid CanvasText; }
+  .bar > span { background: CanvasText; }
+}

@@ -172,15 +172,15 @@ def test_the_commands_record_moments_and_add_one_to_the_bot(
     assert main([*watch, "--live", "--rewards"]) == 1
     assert main([*watch]) == 0
     assert main(["practice", "my-bot", "--runs", str(runs), "--at", "1.0"]) == 1
-    assert "keeps no moments" in capsys.readouterr().err
+    assert "has no moments to practise" in capsys.readouterr().err
     assert practice.count(folder) == 1
 
 
 def test_the_viewers_command_finds_the_file_in_the_downloads_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The page saves a moments file as a download and shows `nitro practice BOT "practice-....csv"`, to run
-    in NitroLearn's folder: the bare name is looked for in the Downloads folder too."""
+    """The page saves a moments file as a download and says where one button adds it; for who types
+    `nitro practice BOT "practice-....csv"` the bare name is looked for in the Downloads folder too."""
     folder = saved_run(tmp_path, 500)
     runs = folder.root.parent
     _, _, game = recorded(moments=True)
@@ -219,10 +219,10 @@ def test_the_page_charts_the_rewards_jumps_to_a_spike_and_saves_exact_starts(tmp
             tab.on("pageerror", lambda error: problems.append(f"page error: {error}"))
             tab.on("console", lambda said: problems.append(said.text) if said.type == "error" else None)
             tab.goto(file.as_uri())
-            tab.wait_for_function(
-                "typeof NV !== 'undefined' && NV.frames > 2 && NV.rewards.state.ready && NV.practice.ready",
-                timeout=120_000,
+            ready = (
+                "typeof NV !== 'undefined' && NV.frames > 2 && NV.rewards.state.ready && NV.practice.ready"
             )
+            tab.wait_for_function(ready, timeout=120_000)
             tab.evaluate("NV.player.playing = false")
             # The chart reads what Python wrote, step by step.
             step = 40
@@ -233,6 +233,9 @@ def test_the_page_charts_the_rewards_jumps_to_a_spike_and_saves_exact_starts(tmp
             names = tab.evaluate("NV.rewards.series.map((s) => s.name)")
             assert names and set(names) <= {*timeline.labels, "Other"}
             assert tab.locator(".nv-rewards-chip").count() == len(names)
+            # The legend and the bubble write them as words, as the dashboard does.
+            words = [name.replace("_", " ").capitalize() for name in names]
+            assert tab.locator(".nv-rewards-chip span").all_inner_texts() == words
             # A click near a spike goes to the start of the biggest step there.
             sizes = np.abs(timeline.pay[:, :, 0].sum(axis=1))
             spike = int(np.argmax(sizes))
@@ -244,14 +247,21 @@ def test_the_page_charts_the_rewards_jumps_to_a_spike_and_saves_exact_starts(tmp
             start = timeline.frames[spike - 1] if spike else 0
             assert tab.evaluate("Math.round(NV.player.t * NV.rec.fps)") == start
             assert tab.locator(".nv-rewards-peek").is_visible()
+            assert "_" not in tab.locator(".nv-rewards-peek").inner_text()
             # Hiding a reward takes it off the chart and the legend says so.
             first = tab.locator(".nv-rewards-chip").first
             first.click()
             assert first.get_attribute("aria-pressed") == "false"
             tab.keyboard.press("r")
             assert tab.locator(".nv-rewards-plot").is_hidden()
-            tab.keyboard.press("r")
+            # Hidden stays hidden the next time a game is opened, until it is asked for again.
+            tab.reload()
+            tab.wait_for_function(ready, timeout=120_000)
+            tab.evaluate("NV.player.playing = false")
+            assert tab.locator(".nv-rewards-plot").is_hidden()
+            tab.click(".nv-rewards-toggle")
             assert tab.locator(".nv-rewards-plot").is_visible()
+            assert tab.evaluate("NV.store.load().rewardsChart") is True
 
             # Practice this moment: the followed car's exact moment, in a file nitro practice reads.
             tab.evaluate("NV.player.seek(2)")
@@ -264,10 +274,10 @@ def test_the_page_charts_the_rewards_jumps_to_a_spike_and_saves_exact_starts(tmp
             [(group, values)] = practice.read_moments(saved)
             assert group == "practice"
             np.testing.assert_array_equal(np.float32(values), game.moments[decision, car])
-            command = tab.locator(".nv-practice-command").inner_text()
-            assert re.fullmatch(
-                r'(\.\\nitro|\./nitro\.sh) practice my-bot "practice-\d{14}\.csv" --weight 0\.2', command
-            )
+            said = tab.locator(".nv-practice-result").inner_text()
+            assert re.search(r"saved as practice-\d{14}\.csv", said)
+            assert "my-bot's page, Watch it play" in said
+            assert "nitro " not in said, "no command to type"
 
             # A start placed by hand is exactly the start the arena then gives.
             tab.get_by_role("button", name="Place a start by hand").click()
@@ -327,7 +337,6 @@ def test_the_dashboards_viewer_adds_a_moment_straight_to_the_bot(
                 "document.querySelector('.nv-practice-result p').textContent.includes('Added')"
             )
             assert "1 in all" in tab.locator(".nv-practice-result p").inner_text()
-            assert tab.locator(".nv-practice-command").inner_text() == ""
         finally:
             browser.close()
     car = 0

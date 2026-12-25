@@ -111,7 +111,7 @@ def test_a_check_plays_the_newest_save_learning_nothing_and_keeps_only_its_resul
 
     trial.write_text("[run]\nseed = 3\n", encoding="utf-8")
     assert main(command) == 1
-    assert "lists no [[rewards]] to try" in capsys.readouterr().err
+    assert "There are no rewards to try yet" in capsys.readouterr().err
     trial.write_text('[[rewards]]\nname = "no_such_reward"\n', encoding="utf-8")
     assert main(command) == 1
     assert "the rewards tried" in capsys.readouterr().err, "the mistake is named as the rewards tried"

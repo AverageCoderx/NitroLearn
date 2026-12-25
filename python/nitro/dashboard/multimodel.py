@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from nitro import problems
 from nitro.config.loader import ConfigError
 from nitro.config.schema import NitroConfig
 from nitro.dashboard import bots, edits
@@ -46,8 +47,11 @@ def describe_bot(folder: RunFolder) -> dict[str, Any]:
     out: dict[str, Any] = {"name": folder.root.name, "problems": []}
     try:
         config = folder.load_settings()
-    except (ConfigError, OSError, ValueError) as err:
-        out["problems"].append(f"its settings cannot be read: {err}")
+    except ConfigError:
+        out["problems"].append("its settings file has a mistake: its own page says where")
+        return out
+    except (OSError, ValueError) as err:
+        out["problems"].append(f"its settings cannot be read. {problems.from_error(err).text}")
         return out
     out |= {
         "kind": _kind(config),
@@ -156,8 +160,8 @@ def create(runs: Path, name: str, form: dict[str, Any]) -> dict[str, Any]:
         import shutil
 
         shutil.rmtree(folder.root)
-        return {"errors": [str(err)]}
-    return {"made": name, "advice": config.advice()}
+        return {"errors": [problems.mistakes(str(err)).removesuffix(" Its saves are safe.")]}
+    return {"made": name, "advice": [problems.plain_words(note) for note in config.advice()]}
 
 
 def live(folder: RunFolder, config: NitroConfig) -> dict[str, Any] | None:

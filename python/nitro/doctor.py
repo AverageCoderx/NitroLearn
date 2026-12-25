@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import json
+import math
 import os
 import re
 import shutil
@@ -15,27 +16,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nitro import nvidia_smi, rlbot_find, toolchain
+from nitro import nvidia_smi, problems, rlbot_find, toolchain
+from nitro.typed import COMMAND
 
 MIN_PYTHON = (3, 11)
-MIN_VRAM_GB = 6.0
+MIN_VRAM_GB = 5.5  # a 6 GB card reports a little less (6141 MB is 5.997)
 MIN_FREE_DISK_GB = 10.0  # the install itself is about 10 GB; this is room for saves and logs
 MIN_FREE_TEMP_GB = 10.0
 PROJECT = Path(__file__).resolve().parents[2]
-INSTALLER = (
-    "Run the installer again (NitroLearn-Setup into the same folder, or Install NitroLearn.cmd in "
-    "NitroLearn's folder; on Linux: bash install.sh)."
-)
+INSTALLER = "Repair NitroLearn, or install it again into the same folder. Your bots and saves stay."
+INSTALL_TYPED = "install.sh" if sys.platform != "win32" else "Install NitroLearn.cmd"
 # How Rust gets into NitroLearn's folder (only own Rust rewards and building from the code need it).
 ADD_RUST = (
-    'run the installer again with its part "Tools to build your own Rust rewards" ticked (NitroLearn-Setup, '
-    "or Install NitroLearn.cmd in NitroLearn's folder; on Linux: bash install.sh --rust)"
+    'install NitroLearn again into the same folder with its part "Tools to build your own Rust rewards" '
+    "ticked"
 )
 GPU = "Graphics card"  # the graphics card check's name
 # Said after a fix: the dashboard's Check this PC and `nitro doctor` show the same text.
 CHECK_AGAIN = "check this PC again."
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
+DRIVERS: problems.Action = {
+    "do": "open_url",
+    "url": "https://www.nvidia.com/drivers",
+    "label": "Open NVIDIA's driver page",
+}
 # Edge WebView2 Runtime's id in EdgeUpdate's registry keys.
 WEBVIEW2_ID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -52,6 +57,9 @@ class CheckResult:
     status: Status
     detail: str
     fix: str = ""
+    raw: str = ""  # the system's own words, for "Show details" and the report
+    actions: tuple[problems.Action, ...] = ()  # the buttons that fix it (nitro.problems)
+    typed: str = ""  # the same fix for a terminal
 
 
 def python_result(version: tuple[int, int, int]) -> CheckResult:
@@ -62,7 +70,9 @@ def python_result(version: tuple[int, int, int]) -> CheckResult:
         "Python",
         Status.FAIL,
         f"{text} is too old",
-        "Start NitroLearn with nitro.cmd (nitro.sh on Linux), which uses its own Python. " + INSTALLER,
+        INSTALLER,
+        actions=(problems.REPAIR,),
+        typed="start NitroLearn with nitro.cmd (nitro.sh on Linux), which uses its own Python",
     )
 
 
@@ -95,35 +105,46 @@ def runs_on(arch_list: Sequence[str], major: int, minor: int) -> bool:
 
 
 def gpu_result(facts: GpuFacts) -> CheckResult:
-    reinstall = INSTALLER + " It picks the PyTorch build for this card."
+    reinstall = INSTALLER + " That picks the learning engine for this card."
     # Training works on the processor too (far slower), so a missing card is a warning, not a failure.
-    cpu_only = "Training will run on the processor, which is many times slower. "
+    cpu_only = (
+        "NitroLearn trains on NVIDIA cards only; AMD and Intel cards are not used. Bots still train here on "
+        "the processor, many times slower. "
+    )
     if facts.torch_cuda is None:
         return CheckResult(
             GPU,
             Status.WARN,
             f"PyTorch {facts.torch_version} is the build for the processor",
-            cpu_only + f"For an NVIDIA card: {reinstall}",
+            cpu_only + f"With an NVIDIA card in this PC: {reinstall}",
+            actions=(problems.REPAIR,),
+            typed=INSTALL_TYPED,
         )
     if not facts.available:
         return CheckResult(
             GPU,
             Status.WARN,
-            "PyTorch cannot see an NVIDIA graphics card",
+            "No NVIDIA graphics card found",
             cpu_only + "If this PC has an NVIDIA card: update its driver and restart, then " + CHECK_AGAIN,
+            actions=(DRIVERS,),
         )
     major, minor = facts.capability
     detail = f"{facts.name}, {facts.vram_gb:.1f} GB, compute {major}.{minor}, PyTorch {facts.torch_version}"
     if not runs_on(facts.arch_list, major, minor):
         return CheckResult(
-            GPU, Status.FAIL, f"{detail} - this PyTorch build has no code for this card", reinstall
+            GPU,
+            Status.FAIL,
+            f"{detail} - this PyTorch build has no code for this card",
+            reinstall,
+            actions=(problems.REPAIR,),
+            typed=INSTALL_TYPED,
         )
     if facts.vram_gb < MIN_VRAM_GB:
         return CheckResult(
             GPU,
             Status.WARN,
-            f"{detail} - less than {MIN_VRAM_GB:g} GB",
-            "Use smaller networks and batches.",
+            f"{detail} - less than 6 GB",
+            "The starter bots with the Small brain suit it best; bigger brains can run out of memory.",
         )
     return CheckResult(GPU, Status.OK, detail)
 
@@ -150,42 +171,49 @@ def core_result(package_version: str) -> CheckResult:
     try:
         from nitro import _core
     except ImportError as err:
-        return CheckResult("Rust core", Status.FAIL, f"not built ({err})", INSTALLER)
+        return _core_problem("missing or cannot be opened (an antivirus may have removed it)", str(err))
     if _core.__version__ != package_version:
-        return CheckResult(
-            "Rust core",
-            Status.FAIL,
+        return _core_problem(
+            "of another version than the rest of NitroLearn",
             f"version {_core.__version__} does not match the Python package {package_version}",
-            INSTALLER,
         )
     from nitro.build_info import core_status
 
     current, sentence = core_status()
     if not current:
-        return CheckResult("Rust core", Status.FAIL, "older than the code in this folder", INSTALLER)
+        return _core_problem("older than the rest of NitroLearn: an update was not finished", sentence)
     return CheckResult("Rust core", Status.OK, f"{_core.__version__}, {sentence}")
 
 
+def _core_problem(what: str, raw: str) -> CheckResult:
+    return CheckResult(
+        "Rust core", Status.FAIL, what, INSTALLER, raw, (problems.REPAIR,), typed=INSTALL_TYPED
+    )
+
+
 def meshes_result(folder: Path) -> CheckResult:
+    """The arena files (its collision meshes)."""
     from nitro import _core
 
-    fix = (
-        'Run "nitro fetch-meshes" (the installer does it too), or point [paths] collision_meshes in your '
-        "settings file at a folder that contains a 'soccar' subfolder."
-    )
-    try:
-        report = _core.load_collision_meshes(folder)
-    except _core.MeshLoadError as err:
-        return CheckResult("Collision meshes", Status.FAIL, str(err), fix)
-    detail = f"{report.soccar_recognized}/{report.soccar_expected} soccar meshes in {report.folder}"
-    if not report.is_complete():
+    def missing(what: str, raw: str) -> CheckResult:
         return CheckResult(
             "Collision meshes",
             Status.FAIL,
-            f"{detail} ({report.soccar_files} files found)",
-            'Some files are not genuine soccar meshes: run "nitro fetch-meshes --dest <that folder>" to put '
-            "the right ones there.",
+            what,
+            "Bots cannot train or play without them. Get the arena files (a small download), then "
+            + CHECK_AGAIN,
+            raw,
+            (problems.GET_ARENA,),
+            typed=f'{COMMAND} fetch-meshes --dest "{folder}"',
         )
+
+    try:
+        report = _core.load_collision_meshes(folder)
+    except _core.MeshLoadError as err:
+        return missing("missing or damaged", str(err))
+    detail = f"{report.soccar_recognized}/{report.soccar_expected} soccar meshes in {report.folder}"
+    if not report.is_complete():
+        return missing("some are missing or damaged", f"{detail} ({report.soccar_files} files found)")
     return CheckResult("Collision meshes", Status.OK, detail)
 
 
@@ -195,8 +223,11 @@ def rust_toolchain_result(cargo: Path | None) -> CheckResult:
     return CheckResult(
         "Rust toolchain",
         Status.WARN,
+        "not installed",
+        f"Only needed for your own Rust rewards: {ADD_RUST}.",
         "cargo not found",
-        f"Only needed for your own Rust rewards (or to build NitroLearn from its code): {ADD_RUST}.",
+        (problems.ADD_RUST,),
+        typed="bash install.sh --rust" if sys.platform != "win32" else "",
     )
 
 
@@ -217,9 +248,11 @@ def driver_result(driver: DriverFacts | None, torch_cuda: str | None) -> CheckRe
         return CheckResult(
             "NVIDIA driver",
             Status.WARN,
-            "not found (nvidia-smi is missing or does not answer)",
+            "not found",
             "Only for an NVIDIA card: install its driver from https://www.nvidia.com/drivers, restart the "
-            "PC, then run the installer again (it then installs the PyTorch build for the card).",
+            "PC, then repair NitroLearn (that picks the learning engine for the card).",
+            "nvidia-smi is missing or does not answer",
+            (DRIVERS, problems.REPAIR),
         )
     runs = f"{driver.cuda[0]}.{driver.cuda[1]}" if driver.cuda else "an unknown CUDA version"
     detail = f"version {driver.version}, runs CUDA {runs}"
@@ -228,7 +261,9 @@ def driver_result(driver: DriverFacts | None, torch_cuda: str | None) -> CheckRe
             "NVIDIA driver",
             Status.WARN,
             f"{detail}, but PyTorch is the build for the processor",
-            INSTALLER + " It installs the PyTorch build for the card.",
+            INSTALLER + " That installs the PyTorch build for the card.",
+            actions=(problems.REPAIR,),
+            typed=INSTALL_TYPED,
         )
     wanted = tuple(int(part) for part in torch_cuda.split(".")[:2])
     if driver.cuda is not None and driver.cuda < wanted:
@@ -238,6 +273,7 @@ def driver_result(driver: DriverFacts | None, torch_cuda: str | None) -> CheckRe
             f"{detail}; this PyTorch is built for CUDA {torch_cuda}",
             "Update the NVIDIA driver (https://www.nvidia.com/drivers, or the NVIDIA app), restart the PC, "
             "then " + CHECK_AGAIN,
+            actions=(DRIVERS,),
         )
     return CheckResult("NVIDIA driver", Status.OK, detail)
 
@@ -270,10 +306,12 @@ def vc_runtime_result(found: bool) -> CheckResult:
     return CheckResult(
         "Visual C++ runtime",
         Status.FAIL,
-        "msvcp140.dll not found: PyTorch cannot load without it",
+        "not found: the learning engine cannot start without it",
         f"Install Microsoft's Visual C++ Redistributable (x64) from {VC_REDIST_URL}, then {CHECK_AGAIN} It "
         "is a small part of Windows that many games install too; NitroLearn does not install it for you "
         "because it changes Windows itself.",
+        "msvcp140.dll not found",
+        ({"do": "open_url", "url": VC_REDIST_URL, "label": "Get it from Microsoft"},),
     )
 
 
@@ -298,9 +336,21 @@ def webview2_result(version: str | None) -> CheckResult:
         "Dashboard window",
         Status.WARN,
         "Microsoft Edge WebView2 Runtime not found",
-        "Only the dashboard needs it. Install the WebView2 Runtime (Evergreen Bootstrapper) from "
-        f"{WEBVIEW2_URL}, then open the dashboard again. Windows 11 has it already; training and the "
-        "commands work without it.",
+        "NitroLearn's window needs it. Install the WebView2 Runtime (Evergreen Bootstrapper) from "
+        f"{WEBVIEW2_URL}, then open NitroLearn again. Windows 11 has it already; bots train without it.",
+        actions=({"do": "open_url", "url": WEBVIEW2_URL, "label": "Get it from Microsoft"},),
+    )
+
+
+def missing_webview2() -> str:
+    """What to tell someone whose Windows PC has no WebView2 (setup's last box, and the box before the window
+    opens); "" when it is there, or on another system."""
+    if sys.platform != "win32" or webview2_version():
+        return ""
+    return (
+        "NitroLearn's window needs Microsoft Edge WebView2, a free part of Windows that this PC does not "
+        'seem to have. On Microsoft\'s page, press Download under "Evergreen Bootstrapper", open the file it '
+        "saves, then open NitroLearn again."
     )
 
 
@@ -334,10 +384,11 @@ class RLBotFound:
 
 
 def rlbot_result(found: RLBotFound) -> CheckResult:
-    get_v5 = (
-        'run "nitro install-rlbot" (RLBot\'s own installer, from its official download) or get RLBot v5 from '
-        "https://rlbot.org"
-    )
+    get_v5 = "press Install RLBot v5, or get it from https://rlbot.org"
+    how: dict[str, Any] = {
+        "actions": ({"do": "install_rlbot", "label": "Install RLBot v5"},),
+        "typed": f"{COMMAND} install-rlbot",
+    }
     ignored = (
         f"; the program chosen in the dashboard, {found.not_v5_choice}, is not RLBot v5's and is not used"
         if found.not_v5_choice
@@ -351,6 +402,7 @@ def rlbot_result(found: RLBotFound) -> CheckResult:
             Status.WARN,
             f"RLBot v4 found at {found.older}; NitroLearn's bots need RLBot v5{ignored}",
             f"RLBot v5 installs next to RLBot v4 (which stays as it is): {get_v5}.",
+            **how,
         )
     if found.not_v5_choice is not None:
         return CheckResult(
@@ -358,12 +410,14 @@ def rlbot_result(found: RLBotFound) -> CheckResult:
             Status.WARN,
             f"RLBot v5 not found{ignored}",
             f"NitroLearn's bots need RLBot v5: {get_v5}.",
+            **how,
         )
     return CheckResult(
         "RLBot",
         Status.WARN,
         "not found yet",
         f"Only needed to play your bots in Rocket League: {get_v5}. NitroLearn finds it by itself.",
+        **how,
     )
 
 
@@ -391,27 +445,36 @@ def find_rlbot(runs_folders: Sequence[Path], local_app_data: Path | None) -> Pat
     return look_for_rlbot(runs_folders, local_app_data).program
 
 
+def _gb(free: float) -> str:
+    """Free space as shown: never rounded up, or "10 GB free" would stand beside "at least 10 GB"."""
+    return f"{math.floor(free * 10) / 10:g}" if free < MIN_FREE_DISK_GB else f"{math.floor(free)}"
+
+
 def disk_result(folder: Path, free_gb: float) -> CheckResult:
-    detail = f"{free_gb:.0f} GB free at {folder.anchor or folder}"
+    detail = f"{_gb(free_gb)} GB free at {folder.anchor or folder}"
     if free_gb < MIN_FREE_DISK_GB:
         return CheckResult(
             "Disk space",
             Status.WARN,
             detail,
-            f"Your bots' saves and logs need room: free up space to at least {MIN_FREE_DISK_GB:g} GB.",
+            f"Your bots' saves need room: delete what you do not need until at least {MIN_FREE_DISK_GB:g} GB "
+            "is free, then " + CHECK_AGAIN,
         )
     return CheckResult("Disk space", Status.OK, detail)
 
 
 def temp_space_result(folder: Path, free_gb: float) -> CheckResult:
-    detail = f"{free_gb:.1f} GB free at {folder}"
+    drive = folder.anchor or str(folder)
+    detail = f"{_gb(free_gb)} GB free on {drive}"
     if free_gb < MIN_FREE_TEMP_GB:
         return CheckResult(
             "Temp folder",
             Status.WARN,
             detail,
-            f"PyTorch and the installer write temporary files here; free up {MIN_FREE_TEMP_GB:g} GB on "
-            f"{folder.anchor} or point the TEMP and TMP environment variables at a bigger drive.",
+            f"Training and updates write temporary files there: free up space until {drive} has at least "
+            f"{MIN_FREE_TEMP_GB:g} GB, then {CHECK_AGAIN}",
+            str(folder),
+            typed="or point the TEMP and TMP environment variables at a bigger drive",
         )
     return CheckResult("Temp folder", Status.OK, detail)
 
@@ -419,7 +482,8 @@ def temp_space_result(folder: Path, free_gb: float) -> CheckResult:
 def torch_result(err: BaseException, vc_found: bool) -> CheckResult:
     """PyTorch itself could not be loaded."""
     fix = "Install the Visual C++ runtime first (see its check)." if not vc_found else INSTALLER
-    return CheckResult("PyTorch", Status.FAIL, f"cannot be loaded ({err})", fix)
+    actions = (problems.REPAIR,) if vc_found else ()
+    return CheckResult("PyTorch", Status.FAIL, "missing or cannot be opened", fix, str(err), actions)
 
 
 def run_checks(meshes: Path, package_version: str) -> list[CheckResult]:
@@ -462,6 +526,10 @@ def format_report(results: Sequence[CheckResult], package_version: str) -> str:
         lines.append(f"  [{result.status.value:^4}] {result.name:<{width}}  {result.detail}")
         if result.fix and result.status is not Status.OK:
             lines.append(f"  {'':6} {'':<{width}}  fix: {result.fix}")
+            if result.typed:
+                lines.append(f"  {'':6} {'':<{width}}  in a terminal: {result.typed}")
+            if result.raw:
+                lines.append(f"  {'':6} {'':<{width}}  details: {result.raw}")
     lines.append(verdict(results))
     return "\n".join(lines)
 
@@ -485,6 +553,8 @@ def as_data(results: Sequence[CheckResult], package_version: str) -> dict[str, A
                 "status": result.status.value,
                 "detail": result.detail,
                 "fix": result.fix if result.status is not Status.OK else "",
+                "details": result.raw if result.status is not Status.OK else "",
+                "actions": list(result.actions) if result.status is not Status.OK else [],
             }
             for result in results
         ],

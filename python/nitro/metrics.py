@@ -18,6 +18,8 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
+from nitro import brand
+
 _TEMPLATE = string.Template(Path(__file__).with_name("report.html").read_text(encoding="utf-8"))
 # Points kept per metric for the report; when full, every other point is dropped.
 _SAMPLE_POINTS = 512
@@ -214,6 +216,21 @@ class MetricsLog:
 
     def __init__(self, path: Path, columns: list[str], until: int = 0) -> None:
         self.path = path
+        self.set_aside: Path | None = None  # where a damaged file went: training goes on with a new one
+        try:
+            self._take_over(columns, until)
+        except (ValueError, KeyError, TypeError, csv.Error):
+            self.set_aside = path.with_name(
+                f"{path.stem}-damaged-{time.strftime('%Y%m%d-%H%M%S')}{path.suffix}"
+            )
+            _swap(path, self.set_aside)
+            self._take_over(columns, until)
+        self._file = path.open("a", newline="", encoding="utf-8")
+        self._writer = csv.DictWriter(self._file, fieldnames=self.columns)
+
+    def _take_over(self, columns: list[str], until: int) -> None:
+        """Writes the file anew with `columns` and the rows it has up to `until`; the samples from them."""
+        path = self.path
         if path.exists():
             # Columns the run had before (a reward removed since) keep their history.
             with path.open(encoding="utf-8") as file:
@@ -234,8 +251,6 @@ class MetricsLog:
                         writer.writerow(row)
                         self._sample(row)
         _swap(partial, path)
-        self._file = path.open("a", newline="", encoding="utf-8")
-        self._writer = csv.DictWriter(self._file, fieldnames=columns)
 
     def _sample(self, row: dict[str, str] | dict[str, float]) -> None:
         x = float(row["agent_steps"])
@@ -364,6 +379,7 @@ def _report(title: str, notes: list[str], warnings: list[str], samples: dict[str
     order = [c for c in CHARTS if c in samples] + sorted(c for c in charted if c not in CHARTS)
     return _TEMPLATE.substitute(
         title=html.escape(title),
+        favicon=brand.favicon(),
         notes="".join(f"<li>{html.escape(n)}</li>" for n in notes),
         warnings="".join(f'<li><span class="badge">Warning</span> {html.escape(w)}</li>' for w in warnings),
         charts="".join(_chart(column, samples[column]) for column in order),

@@ -39,7 +39,7 @@ WizardStyle=modern
 WizardImageFile=wizard-100.png,wizard-125.png,wizard-150.png,wizard-200.png,wizard-250.png
 WizardSmallImageFile=wizard-small-100.png,wizard-small-125.png,wizard-small-150.png,wizard-small-200.png,wizard-small-250.png
 WizardImageStretch=no
-WizardImageBackColor=$131414
+WizardImageBackColor=$0D0A08
 SetupIconFile=..\python\nitro\brand\icon.ico
 LicenseFile=build\license.rtf
 OutputDir=build\output
@@ -153,6 +153,11 @@ const
   { The Components page's lines, in [Components] order. }
   GpuItem = 1;
   RLBotItem = 2;
+  { NitroLearn's own folders an uninstall looks for afterwards. }
+  OwnFolders = '.venv,.tools,python,tools,crates';
+  { Longer than this, Windows can fail on the paths deep inside the folder (install.ps1 says the same). }
+  LongestFolder = 80;
+  NoPowerShell = 'Setup could not start a part of Windows it needs (PowerShell). An antivirus or the rules of a work or school PC may block it: allow NitroLearn-Setup there, then press Retry.';
   MarkPending = #$00B7;
   MarkRunning = #$2026;
   MarkDone = #$2713;
@@ -213,8 +218,31 @@ begin
   end;
 end;
 
+{ Whether OneDrive syncs Dir: the folders install.ps1 looks at too. }
+function InOneDrive(const Dir: String): Boolean;
+var
+  Names: TArrayOfString;
+  Synced: String;
+  I: Integer;
+begin
+  Result := False;
+  SetArrayLength(Names, 3);
+  Names[0] := 'OneDrive';
+  Names[1] := 'OneDriveConsumer';
+  Names[2] := 'OneDriveCommercial';
+  for I := 0 to GetArrayLength(Names) - 1 do
+  begin
+    Synced := GetEnv(Names[I]);
+    if Synced <> '' then
+      if Pos(Lowercase(AddBackslash(Synced)), Lowercase(AddBackslash(Dir))) = 1 then
+        Result := True;
+  end;
+end;
+
 { Uninstalling removes the folder's contents, so it must be NitroLearn's own: new, empty, NitroLearn, or what
-  an uninstall kept of it. }
+  an uninstall kept of it. A folder that can break the install (OneDrive, a very long path) is asked about,
+  but not in a silent install, and not when NitroLearn is there already: another folder would leave the
+  bots behind. }
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Dir: String;
@@ -227,6 +255,13 @@ begin
     begin
       MsgBox('This folder already holds other files. Choose a new or empty folder for NitroLearn: uninstalling NitroLearn later removes its folder.', mbError, MB_OK);
       Result := False;
+    end
+    else if not WizardSilent and not FileExists(AddBackslash(Dir) + 'Install NitroLearn.cmd') then
+    begin
+      if InOneDrive(Dir) then
+        Result := SuppressibleMsgBox('OneDrive syncs this folder. It would upload several GB and can break NitroLearn.' + #13#10#13#10 + 'Choose another folder?', mbConfirmation, MB_YESNO, IDNO) <> IDYES;
+      if Result and (Length(RemoveBackslashUnlessRoot(Dir)) > LongestFolder) then
+        Result := SuppressibleMsgBox('This folder''s path is very long, and Windows can fail on it during the install.' + #13#10#13#10 + 'Choose a shorter one?', mbConfirmation, MB_YESNO, IDNO) <> IDYES;
     end;
   end;
 end;
@@ -277,7 +312,7 @@ begin
   Running := RunningFrom(Dir);
   while Result and (Running <> '') do
   begin
-    Result := SuppressibleMsgBox('NitroLearn is still running (' + Running + '), so ' + Doing + ' would fail half way.' + #13#10#13#10 + 'Close the dashboard, and stop any bot that is training: training goes on in the background after the window closes, so open the dashboard and press Stop and save on each training bot (or restart the PC).' + #13#10#13#10 + 'Then press Retry.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+    Result := SuppressibleMsgBox('NitroLearn is still running, so ' + Doing + ' would fail half way.' + #13#10#13#10 + 'Training goes on in the background after the window closes: open NitroLearn, press Stop and save on each bot that is training, then close NitroLearn. (Or restart the PC.)' + #13#10#13#10 + 'Then press Retry.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
     if Result then
       Running := RunningFrom(Dir);
   end;
@@ -442,6 +477,9 @@ end;
 { The parts in the order install_steps.py does them; its "@@nitro <key> <state>" lines tick them. }
 procedure ListSteps;
 begin
+  SetArrayLength(StepKeys, 0);
+  SetArrayLength(StepTexts, 0);
+  SetArrayLength(StepStates, 0);
   AddStep('pc', 'Checked this PC');
   AddStep('python', 'Python 3.11 in NitroLearn''s folder (nothing else on the PC changed)');
   if WizardIsComponentSelected('gpu') then
@@ -450,7 +488,7 @@ begin
     AddStep('torch', 'PyTorch for the processor');
   AddStep('core', 'NitroLearn''s core and programs');
   if WizardIsComponentSelected('rust') or WizardIsComponentSelected('dev') then
-    AddStep('rust', 'Rust in NitroLearn''s folder');
+    AddStep('rust', 'Tools to build your own Rust rewards');
   AddStep('meshes', 'The arena files (from RLGym, hash checked)');
   if WizardIsComponentSelected('recordings') then
     AddStep('recordings', 'RocketSim''s game recordings');
@@ -468,7 +506,7 @@ var
   I, Done: Integer;
   Shown, Mark: String;
 begin
-  Shown := 'This takes about 20 minutes on a normal connection, longer on a slow one. It cannot be' + #13#10 + 'cancelled part way: let it finish (what was downloaded is kept if it stops).' + #13#10#13#10;
+  Shown := 'This takes about 20 minutes on a normal connection, longer on a slow one. It cannot be' + #13#10 + 'cancelled part way: let it finish (what was downloaded is kept if it stops).' + #13#10 + 'PyTorch is most of the wait: the bar stands still while it downloads.' + #13#10#13#10;
   Done := 0;
   for I := 0 to GetArrayLength(StepKeys) - 1 do
   begin
@@ -520,9 +558,13 @@ begin
     SetStep(Copy(Line, 9, Length(Line)));
     Exit;
   end;
+  { The page shows the step and how far a long download is; every other line is only in the log. }
   if Copy(Line, 1, 4) = '==> ' then
-    WizardForm.StatusLabel.Caption := Copy(Line, 5, Length(Line)) + '...'
-  else if Line <> '' then
+  begin
+    WizardForm.StatusLabel.Caption := Copy(Line, 5, Length(Line)) + '...';
+    WizardForm.FilenameLabel.Caption := '';
+  end
+  else if (Pos(': still going, ', Line) > 0) or (Pos('Trying again in ', Line) > 0) then
     WizardForm.FilenameLabel.Caption := Line;
   if Copy(Line, 1, 15) = 'SETUP STOPPED: ' then
     StopText := Copy(Line, 16, Length(Line));
@@ -567,11 +609,43 @@ begin
       Result := StepStates[I];
 end;
 
-procedure RunInstallSteps;
+{ A stop's reason as the Retry box says it: the scripts' own words are for a run by hand, where the installer
+  is started again. Another drive needs the wizard from its start, so Cancel. }
+function ReasonWithRetry(const Reason: String): String;
+begin
+  Result := Reason;
+  StringChangeEx(Result, ', or install NitroLearn on a drive with more room, then run the installer again', ' and press Retry, or press Cancel and install NitroLearn on a drive with more room', True);
+  StringChangeEx(Result, ', or put NitroLearn on a drive with more room, then run the installer again', ' and press Retry, or press Cancel and install NitroLearn on a drive with more room', True);
+  StringChangeEx(Result, 'run the installer again', 'press Retry', True);
+  StringChangeEx(Result, 'Run the installer again', 'Press Retry', True);
+end;
+
+{ A note as the setup says it: the person started NitroLearn-Setup, not an installer in the folder. }
+function NoteFromSetup(const Note: String): String;
+begin
+  Result := Note;
+  StringChangeEx(Result, 'run the installer again', 'run NitroLearn-Setup again', True);
+end;
+
+{ Shows the log in its folder, for someone who asks for help. }
+procedure OfferLog;
+var
+  Code: Integer;
+begin
+  if FileExists(LogFile) and (SuppressibleMsgBox('Do you want help with this?' + #13#10#13#10 + 'Yes shows the file install-log.txt: send it in NitroLearn''s Discord (https://discord.gg/MNGn6vKPMC) and someone can tell you what went wrong. Look it over first: it can name folders on this PC.', mbConfirmation, MB_YESNO, IDNO) = IDYES) then
+    Exec(ExpandConstant('{win}\explorer.exe'), '/select,"' + LogFile + '"', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+{ True when it stopped and the person pressed Retry: to be run again, which carries on from what is there. }
+function RunInstallSteps: Boolean;
 var
   Params, Folder: String;
   Code, I: Integer;
 begin
+  Result := False;
+  StopText := '';
+  NoteText := '';
+  DoctorText := '';
   LogFile := ExpandConstant('{app}\install-log.txt');
   DeleteFile(LogFile);
   ListSteps;
@@ -591,9 +665,13 @@ begin
   Code := -1;
   try
     if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code, @InstallOutput) then
-      StopText := 'Windows PowerShell could not be started (' + SysErrorMessage(Code) + ').';
+    begin
+      SaveStringToFile(LogFile, 'powershell.exe could not be started: ' + SysErrorMessage(Code) + #13#10, True);
+      StopText := NoPowerShell;
+    end;
   except
-    StopText := GetExceptionMessage;
+    SaveStringToFile(LogFile, GetExceptionMessage + #13#10, True);
+    StopText := NoPowerShell;
   end;
   Succeeded := Code = 0;
   if Succeeded then
@@ -613,16 +691,18 @@ begin
   { What the install could not do as chosen (PyTorch for the processor in place of the graphics card's,
     the driver to update): said once it is done. }
   if (Succeeded or (DoctorText <> '')) and (NoteText <> '') then
-    SuppressibleMsgBox('NitroLearn is installed. Please read this:' + #13#10#13#10 + NoteText + 'The whole log is install-log.txt in NitroLearn''s folder. ' + OpenFolderHint, mbInformation, MB_OK, IDOK);
+    SuppressibleMsgBox('NitroLearn is installed. Please read this:' + #13#10#13#10 + NoteFromSetup(NoteText) + 'If you need help, NitroLearn''s Help page has a report to copy.', mbInformation, MB_OK, IDOK);
   if not Succeeded then
   begin
     if DoctorText <> '' then
-      SuppressibleMsgBox('NitroLearn is installed, but its final check found something to fix.' + #13#10#13#10 + 'Open NitroLearn (Finish opens it) and press "Check this PC" at the top: it says what to fix.' + #13#10#13#10 + 'The whole log is install-log.txt in NitroLearn''s folder. ' + OpenFolderHint, mbInformation, MB_OK, IDOK)
+      SuppressibleMsgBox('NitroLearn is installed, but its final check found something to fix.' + #13#10#13#10 + 'Open NitroLearn (Finish opens it) and press "Check this PC" at the top: it says what, with the button that fixes it.', mbInformation, MB_OK, IDOK)
     else
     begin
       if StopText = '' then
-        StopText := 'Setup did not finish.';
-      SuppressibleMsgBox('Setup stopped: ' + StopText + #13#10#13#10 + 'What was downloaded is kept: fix this, then run NitroLearn-Setup again.' + #13#10#13#10 + 'The whole log is install-log.txt in NitroLearn''s folder. ' + OpenFolderHint, mbError, MB_OK, IDOK);
+        StopText := 'Something unexpected stopped setup. Press Retry.';
+      Result := SuppressibleMsgBox('Setup stopped: ' + ReasonWithRetry(StopText) + #13#10#13#10 + 'Retry carries on from here. Cancel ends setup. Any bots you have are safe.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+      if not Result then
+        OfferLog;
     end;
   end;
   WizardForm.CancelButton.Enabled := True;
@@ -657,15 +737,22 @@ begin
   { A stopped install says so; with no Start menu shortcut (not chosen, or it could not be made), the
     folder's own one and how to get there. }
   if (CurPageID = wpFinished) and not InstallSucceeded then
-    WizardForm.FinishedLabel.Caption := 'Setup stopped before NitroLearn was fully installed (the message before this page said why). What was downloaded is kept: fix that, then run NitroLearn-Setup again and choose the same folder.'
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'Setup did not finish';
+    WizardForm.FinishedLabel.Caption := 'Setup stopped before NitroLearn was fully installed (the message before this page said why). What was downloaded is kept, and any bots you have are safe. To carry on, run NitroLearn-Setup again and choose the same folder.'
+  end
   else if (CurPageID = wpFinished) and (StepState('shortcuts') <> 'done') then
     WizardForm.FinishedLabel.Caption := 'NitroLearn is installed. Open it with "Open the dashboard" in its Shortcuts folder. ' + OpenFolderHint + #13#10#13#10 + 'The first time it opens, a short welcome walks you through making your first bot.' + #13#10#13#10 + 'To uninstall, use Windows'' Settings > Apps. It asks whether to keep your bots first.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Again: Boolean;
 begin
   if CurStep = ssPostInstall then
-    RunInstallSteps;
+    repeat
+      Again := RunInstallSteps;
+    until not Again;
 end;
 
 { ---------- uninstall: the user's own folders stay unless they say otherwise ---------- }
@@ -779,7 +866,7 @@ var
   Comma: Integer;
 begin
   Result := '';
-  Rest := '.venv,.tools,python,tools,crates,';
+  Rest := OwnFolders + ',';
   while Rest <> '' do
   begin
     Comma := Pos(',', Rest);
@@ -792,6 +879,21 @@ begin
       Result := Result + Name;
     end;
   end;
+end;
+
+procedure DeleteLeftBehind(const App: String);
+var
+  Rest: String;
+  Comma: Integer;
+begin
+  Rest := OwnFolders + ',';
+  while Rest <> '' do
+  begin
+    Comma := Pos(',', Rest);
+    DelTree(AddBackslash(App) + Copy(Rest, 1, Comma - 1), True, True, True);
+    Rest := Copy(Rest, Comma + 1, Length(Rest));
+  end;
+  RemoveDir(App);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -821,8 +923,13 @@ begin
     end;
     RemoveDir(App);
     Left := LeftBehind(App);
-    if Left <> '' then
-      SuppressibleMsgBox('Some of NitroLearn''s files could not be deleted (' + Left + '): a program was still using them.' + #13#10#13#10 + 'Restart the PC, then delete those folders in ' + App + ' yourself.', mbError, MB_OK, IDOK);
+    while Left <> '' do
+    begin
+      if SuppressibleMsgBox('Some of NitroLearn''s files could not be deleted: a program is still using them.' + #13#10#13#10 + 'Close every program that may use them, then press Retry.' + #13#10#13#10 + 'Cancel leaves them. They do no harm; after a restart of the PC you can delete these folders in ' + App + ': ' + Left + '.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+        Break;
+      DeleteLeftBehind(App);
+      Left := LeftBehind(App);
+    end;
   end;
   if (CurUninstallStep = usDone) and KeepUserFiles then
     SuppressibleMsgBox('Your bots and settings are still in ' + App + '.' + #13#10#13#10 + 'Install NitroLearn into that folder again and they are there, as you left them.', mbInformation, MB_OK, IDOK);

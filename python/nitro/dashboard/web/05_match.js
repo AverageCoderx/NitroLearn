@@ -6,22 +6,26 @@
 // "<section>." a section's, after the ones named.
 const SETTING_WORDS = [
   [["learning rate", "lr", "learn faster", "learning speed", "step size"], ["ppo.policy_lr", "ppo.value_lr"]],
+  [["critic lr", "value lr"], ["ppo.value_lr"]],
   [["replay learning rate", "replays learning rate", "learning rate replays", "learning rate for replays", "copy learning rate", "learning rate copy"], ["pretrain.lr", "replay_mix.lr"]],
   [["how often it saves", "how often to save", "save every", "save often", "saving", "saves", "save", "checkpoint", "checkpoints", "autosave"], ["run.checkpoint_minutes", "run.checkpoint_steps", "run.keep_checkpoints", "run.milestone_steps"]],
-  [["keep saves", "old saves", "how many saves", "delete saves", "disk space"], ["run.keep_checkpoints", "run.milestone_steps", "selfplay.pool_disk_mb"]],
-  [["games at once", "how many games", "number of games", "more games", "parallel games", "arenas", "arena", "games"], ["env.num_arenas", "env.threads"]],
+  [["keep saves", "old saves", "how many saves", "delete saves", "disk space", "backup", "backups"], ["run.keep_checkpoints", "run.milestone_steps", "selfplay.pool_disk_mb"]],
+  [["games at once", "how many games", "number of games", "more games", "parallel games", "n proc", "arenas", "arena", "games"], ["env.num_arenas", "env.threads"]],
   [["speed", "faster", "fast", "slow", "slower", "training speed", "train faster", "steps per second", "performance"], ["env.num_arenas", "env.threads", "run.precision", "ppo.steps_per_iteration", "run.device", "group:speed"]],
-  [["decisions per second", "how often it decides", "decisions", "reaction", "reaction time", "react", "tick skip", "ticks"], ["env.tick_skip", "env.action_delay"]],
+  [["decisions per second", "how often it decides", "decisions", "reaction", "reaction time", "react", "tick skip", "ticks", "fps"], ["env.tick_skip", "env.action_delay"]],
   [["self play", "self-play", "past versions", "old versions", "against itself", "play itself", "past selves"], ["selfplay.enabled", "selfplay.past_share", "selfplay."]],
-  [["randomness", "random choices", "exploration", "explore", "entropy", "try new things", "curiosity"], ["ppo.entropy", "ppo.entropy_target", "ppo.entropy_normalization", "ppo.entropy_target_rate", "ppo.entropy_target_min"]],
-  [["network size", "network", "brain", "brain size", "bigger network", "bigger brain", "model size", "neurons", "layers"], ["model.policy", "model.value", "model.shared", "model.encoder", "model."]],
+  [["randomness", "random choices", "exploration", "explore", "entropy", "try new things", "curiosity", "stuck", "ppo ent coef"], ["ppo.entropy", "ppo.entropy_target", "ppo.entropy_normalization", "ppo.entropy_target_rate", "ppo.entropy_target_min"]],
+  [["network size", "network", "brain", "brain size", "bigger network", "bigger brain", "model size", "neurons", "layers", "smarter"], ["model.policy", "model.value", "model.shared", "model.encoder", "model."]],
   [["replays", "replay", "learn from replays", "copy players", "copy replays", "pretrain", "pretraining", "human games"], ["pretrain.enabled", "pretrain.replays", "replay_mix.enabled", "replay_mix.share", "pretrain.", "replay_mix."]],
   [["team size", "game size", "players", "how many players", "1v1", "2v2", "3v3"], ["env.team_size", "env.team_sizes", "env.obs_team_size"]],
   [["game length", "how long a game", "episode", "episode length", "restart", "reset", "timeout", "no touch"], ["terminals.no_touch_seconds", "terminals.max_episode_seconds", "terminals."]],
+  [["time limit", "longest game"], ["terminals.max_episode_seconds"]],
   [["graphics card", "gpu", "cuda", "cpu", "device"], ["run.device", "run.precision", "run.cards"]],
-  [["precision", "fp16", "fp32", "half precision", "memory"], ["run.precision", "run.fp16_sums"]],
+  [["precision", "fp16", "fp32", "half precision"], ["run.precision", "run.fp16_sums"]],
+  [["memory", "vram", "ram", "out of memory", "card memory", "graphics memory"], ["env.num_arenas", "ppo.microbatch", "ppo.steps_per_iteration", "model.policy", "run.precision"]],
   [["threads", "cores", "processor", "cpu cores"], ["env.threads"]],
-  [["batch size", "batch", "steps per update", "update size", "rollout"], ["ppo.steps_per_iteration", "ppo.minibatches", "ppo.epochs"]],
+  [["batch size", "batch", "steps per update", "update size", "rollout", "ts per itr", "ts per iteration"], ["ppo.steps_per_iteration", "ppo.minibatches", "ppo.epochs"]],
+  [["mini batch size", "minibatch size"], ["ppo.minibatches", "ppo.microbatch"]],
   [["discount", "gamma", "horizon", "plan ahead", "how far ahead", "future rewards"], ["ppo.discount_half_life", "ppo.gae_lambda"]],
   [["wandb", "weights and biases", "weights & biases", "online charts", "tracking"], ["wandb.enabled", "wandb.project", "wandb."]],
   [["transfer", "transfer learning", "start from", "another bot", "start from a bot"], ["start_from.enabled", "start_from.run", "start_from."]],
@@ -64,6 +68,12 @@ function synonymScores(q, items) {
   MATCH_CACHE.q = q; MATCH_CACHE.items = items; MATCH_CACHE.out = out;
   return out;
 }
+// Whether `text` holds `word`; a word of three letters or fewer counts only at the start of one of its words
+// ("ram" is not in "frame"), and only whole when the synonyms already know what is meant.
+function holds(text, word, known) {
+  if (word.length > 3) return text.includes(word);
+  return text.split(/[^a-z0-9]+/).some(w => known ? w === word : w.startsWith(word));
+}
 // How well the setting `item` ({ path, title, label, help, level, group }) fits `query`, among `items` (all
 // the settings searched): 0 when it does not. A synonym or the exact plain title first, then words of the
 // title, then the name in the file, then the help; a Basic setting before an Advanced one on a tie.
@@ -72,19 +82,19 @@ function settingMatch(item, query, items) {
   if (!q) return 0;
   const title = matchText(item.title || item.label), label = matchText(item.label), path = item.path.toLowerCase();
   const words = matchWords(q), plain = words.join(" ");
-  const hasAll = text => words.every(w => text.includes(w));
-  const said = synonymScores(q, items || [item]);
+  const said = synonymScores(q, items || [item]), known = said.size > 0;
+  const has = (text, w) => holds(text, w, known), hasAll = text => words.every(w => has(text, w));
   let score = said.get(item.path) || 0;
   if (title === q) score = Math.max(score, 3500);
   else if (!score) {
-    if (title.includes(q) || title.includes(plain)) score = title.startsWith(plain) ? 2100 : 2000;
-    else if (words.every(w => title.split(" ").some(t => t.startsWith(w)))) score = 1800;
-    else if (path.includes(q) || label.includes(q) || label.includes(plain)) score = 1000;
+    if (has(title, q) || has(title, plain)) score = title.startsWith(plain) ? 2100 : 2000;
+    else if (words.every(w => title.split(" ").some(t => known && w.length <= 3 ? t === w : t.startsWith(w)))) score = 1800;
+    else if (has(path, q) || has(label, q) || has(label, plain)) score = 1000;
     else if (hasAll(title + " " + label + " " + path)) score = 800;
-    else if (said.size === 0) {
+    else if (!known) {
       // The help counts only when no plain word was recognised: it names many settings in passing.
       const help = matchText(item.help);
-      if (help.includes(q) || help.includes(plain)) score = 500;
+      if (has(help, q) || has(help, plain)) score = 500;
       else if (words.length > 1 && hasAll(help)) score = 300;
     }
   }
@@ -93,8 +103,13 @@ function settingMatch(item, query, items) {
   if (side && !MATCH_REPLAYS.test(q)) score -= 20;
   return score + (item.level === "advanced" ? 0 : 3);
 }
-// `items` that fit `query`, the best first: [{ item, score }].
+// `items` that fit `query`, the best first: [{ item, score }]. A name from another trainer's file (gaeGamma,
+// ppo_ent_coef) that finds nothing as typed is tried again as separate words.
 function rankSettings(items, query) {
+  const found = rankAs(items, query);
+  return found.length ? found : rankAs(items, String(query).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " "));
+}
+function rankAs(items, query) {
   return items.map(item => ({ item, score: settingMatch(item, query, items) })).filter(x => x.score > 0)
     .sort((a, b) => b.score - a.score || (a.item.order || 0) - (b.item.order || 0));
 }

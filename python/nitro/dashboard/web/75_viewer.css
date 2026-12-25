@@ -16,12 +16,13 @@
 @keyframes watch-run { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 @media (prefers-reduced-motion: reduce) { .watch-run .bar > span { width: 100%; animation: none; opacity: 0.5; } }
 
-/* The viewer's box is dark in both themes, as the viewer is (its asphalt: #141413). */
+/* The viewer's box is dark in both themes, as the viewer is (its asphalt: #080A0D). */
 html[data-watching] { overflow: hidden; }
-#watching { position: fixed; inset: 0; z-index: 55; background: #141413; color: #F3F1EC; color-scheme: dark;
-  --text: #F3F1EC; --dim: #ACA9A1; --block: #33312D; --rule2: #4D4A44; }
+#watching { position: fixed; inset: 0; z-index: 55; background: #080A0D; color: #F8F9FA; color-scheme: dark;
+  --text: #F8F9FA; --dim: #AEB4BD; --block: #20252A; --rule: #262B31; --rule2: #4A5058; }
 /* The page's focus mark has a dark line inside it; the viewer draws its own. */
-#watching .nv-root :focus-visible { box-shadow: 0 0 0 0px #141413; }
-.watch-wait { position: absolute; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; background: #141413; text-align: center; }
+#watching .nv-root :focus-visible { box-shadow: 0 0 0 0px #080A0D; }
+.watch-wait { position: absolute; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; background: #080A0D; text-align: center; }
 .watch-wait .display { font-size: 26px; }
+.watch-wait .watch-run { width: min(320px, 80vw); color: var(--dim); }
 .watch-wait .watch-note { color: var(--dim); max-width: 46ch; }

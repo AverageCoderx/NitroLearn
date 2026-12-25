@@ -37,6 +37,7 @@ from nitro.gigalearn_import import (
     checked_settings,
     imported_state,
     nitro_probs,
+    report_lines,
     write_run,
 )
 from nitro.learner import Learner
@@ -51,6 +52,8 @@ from nitro.rlgym_reference.physics_object import PhysicsObject
 from nitro.rlgym_reference.player_data import PlayerData
 from nitro.rlgym_source import PyCall, RlgymSource, SourceError, Unread
 from nitro.rlgym_source import read as read_source
+from nitro.runs import name_problem
+from nitro.typed import COMMAND, in_window
 
 PROB_TOLERANCE = 1e-5
 VALUE_TOLERANCE = 1e-4  # float32 sums over a few hundred numbers
@@ -113,7 +116,10 @@ def _newest(folder: Path, has: Callable[[Path], bool]) -> Path | None:
         found = [p for p in folder.glob(pattern) if p.is_dir() and p.name.isdigit() and has(p)]
         if len({p.parent for p in found}) > 1:
             runs = ", ".join(sorted({p.parent.name for p in found}))
-            raise RlgymImportError(f"{folder} holds several runs ({runs}); point at the one to import")
+            raise RlgymImportError(
+                f"{folder.name} holds several bots' saves ({runs}). Choose the folder of the one to bring "
+                "over."
+            )
         if found:
             return max(found, key=lambda p: int(p.name))
     return None
@@ -202,6 +208,8 @@ def read_save(path: Path) -> RlgymSave:
     """The save at `path` (or the newest below it); files not as RLGym writes them are refused."""
     try:
         return _read_save(path)
+    except RlgymImportError:  # it says what is wrong itself
+        raise
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as err:
         raise RlgymImportError(
             f"the save in {path} is not as RLGym-PPO or rlgym-learn write it ({type(err).__name__}: {err})"
@@ -231,9 +239,18 @@ def _read_save(path: Path) -> RlgymSave:
         )
     folder = _newest(path, _rlgym_learn)
     if folder is None:
+        files = (
+            ""
+            if in_window()
+            else " (PPO_POLICY.pt and PPO_VALUE_NET.pt, or rlgym-learn's ppo_learner/actor_critic.pt)"
+        )
         raise RlgymImportError(
-            f"{path} holds no RLGym-PPO save (PPO_POLICY.pt and PPO_VALUE_NET.pt) and no rlgym-learn save "
-            "(ppo_learner/actor_critic.pt). Point at the bot's checkpoints folder or at one save in it."
+            "Choose the folder of its saves first."
+            if path == Path()
+            else f"There is no RLGym-PPO bot in {path.name}{files}. Choose the folder your bot saves into "
+            "(often data or checkpoints), or one save inside it."
+            if path.is_dir()
+            else f"The folder {path.name} is not there. Choose the folder your bot saves into."
         )
     learner = folder / "ppo_learner"
     if (learner / "actor_critic.pt").is_file():
@@ -288,19 +305,13 @@ class RlgymPlan:
     refused: list[str] = field(default_factory=list)
     builder: Any = None  # RLGym's own builder object, for the parity check
 
-    def lines(self) -> list[str]:
-        out: list[str] = []
-        for title, items in (
+    def sections(self) -> tuple[tuple[str, list[str]], ...]:
+        return (
             ("Carried over exactly", self.exact),
             ("Carried over, not exactly the same", self.changed),
             ("Not carried over", self.left_out),
             ("Your own code to port by hand (the bot was not changed for these)", self.to_port),
-            ("Cannot import", self.refused),
-        ):
-            if items:
-                out.append(f"{title}:")
-                out += [f"  - {item}" for item in items]
-        return out
+        )
 
 
 def _number(value: Any) -> float | None:
@@ -1073,14 +1084,14 @@ class Report:
     agent_steps: int
 
     def lines(self) -> list[str]:
-        out = self.plan.lines()
-        if self.parity is not None:
-            out.append(self.parity.line())
+        out = report_lines(
+            self.plan.sections(), self.plan.refused, self.parity.line() if self.parity else None
+        )
         if self.run is not None:
             out.append(
                 f"Done: '{self.run.name}' starts at {self.agent_steps:,} agent steps. Continue training "
                 "with: "
-                f"nitro resume {self.run.name}"
+                f"{COMMAND} resume {self.run.name}"
             )
         return out
 
@@ -1098,13 +1109,16 @@ def import_bot(
 ) -> Report:
     """Imports the RLGym save at `checkpoint` (with its project at `source_path`) as run `name` in `runs`;
     refuses before writing anything when a part cannot be brought over or the parity check fails."""
-    if not name.strip() or name.startswith(".") or any(c in name for c in "/\\:"):
-        raise RlgymImportError(
-            f"'{name}' cannot be a bot's name: use a plain folder name, without / \\ : or a leading dot"
-        )
+    if why := name_problem(name):
+        raise RlgymImportError(f"{why}. For example: my-bot")
     if (runs / name).exists():
         raise RlgymImportError(f"a run called '{name}' already exists in {runs}; choose another name")
     save = read_save(checkpoint)
+    if not source_path.exists():
+        raise RlgymImportError(
+            f"The project folder {source_path.name} is not there. Choose the folder with your bot's Python "
+            "files, or the .py file that makes the Learner."
+        )
     try:
         source = read_source(source_path)
     except SourceError as err:

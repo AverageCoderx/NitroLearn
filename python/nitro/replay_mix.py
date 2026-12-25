@@ -249,8 +249,8 @@ class ReplayMix:
 
     def _remedy(self) -> str:
         if self.named:
-            return "Copy the replays there (or point replay_mix.replays at where they are)"
-        return "Convert some with nitro convert-replays (or the dashboard's Converted replays card)"
+            return "Copy the replays there, or choose the folder they are in"
+        return "Convert some on the Resources page (Converted replays)"
 
     def missing(self) -> str:
         """Why no replay would be copied, found without starting anything (run.missing_data = 'stop');

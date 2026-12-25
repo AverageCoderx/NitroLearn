@@ -653,7 +653,7 @@ def test_the_page_is_dark_and_names_its_encoding_before_anything_else() -> None:
     assert page.index('<meta charset="utf-8">') < 1024, "where a browser looks for it"
     head = page[: page.index("<script>")]
     assert '<meta name="color-scheme" content="dark">' in head
-    assert "<style>html, body { background: #141413;" in head, "dark from the first paint"
+    assert "<style>html, body { background: #080A0D;" in head, "dark from the first paint"
     assert page.index("window.NV_GUARD") < page.index("var THREE="), "the guard runs before any other script"
 
 
@@ -666,7 +666,7 @@ def open_page(sync_api: Any, play: Any, args: list[str], **context: Any) -> tupl
     return browser, browser.new_context(viewport={"width": 1280, "height": 720}, **context).new_page()
 
 
-ASPHALT = "rgb(20, 20, 19)"
+ASPHALT = "rgb(8, 10, 13)"
 
 
 def test_a_page_whose_scripts_never_run_is_dark_and_says_why(tmp_path: Path) -> None:
@@ -723,7 +723,7 @@ def test_a_view_that_cannot_start_says_so_on_a_dark_page(
                 " const top = document.elementFromPoint(640, 360);"
                 " return [style.backgroundColor, style.color, at.width, at.height, box.contains(top)]; }"
             )
-            assert look[:2] == [ASPHALT, "rgb(243, 241, 236)"], "light words on the dark page"
+            assert look[:2] == [ASPHALT, "rgb(248, 249, 250)"], "light words on the dark page"
             assert look[2:] == [1280, 720, True], "over the whole page, on top"
         finally:
             browser.close()
@@ -751,7 +751,7 @@ def test_a_broken_script_beside_the_page_does_not_stop_it(tmp_path: Path) -> Non
                 "() => { const row = getComputedStyle(document.querySelector('.nv-title'));"
                 " return [row.backgroundColor, row.borderRadius, row.display]; }"
             )
-            assert backing == ["rgba(20, 20, 19, 0.86)", "0px", "flex"]
+            assert backing == ["rgba(8, 10, 13, 0.86)", "0px", "flex"]
             assert tab.inner_text(".nv-subtitle") == "1v1, played here"
         finally:
             browser.close()
@@ -774,3 +774,262 @@ def test_a_page_opened_behind_other_tabs_waits_without_a_message(tmp_path: Path)
             assert tab.query_selector(".nv-fail") is None
         finally:
             browser.close()
+
+
+def test_shader_powers_never_take_a_negative_base() -> None:
+    """GLSL leaves pow(x, y) undefined for x < 0 (some GPUs give NaN: white haze, grey blocks), and mix()
+    passes a NaN on even where it weighs it 0: every pow in the page's shaders takes a clamped base."""
+    unclamped = re.compile(r"(?<![.\w])pow\(\s*(?!max\(|abs\(|clamp\(|saturate\()")
+    found = [
+        f"{path.name}:{number}"
+        for path in sorted(viewer.WEB.glob("*.js"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if unclamped.search(line)
+    ]
+    assert not found, found
+
+
+# Every kick-off spot a team has (uu, Blue's half), the corners first: a 3v3 uses the first three.
+KICKOFF_SPOTS = [(-2048, -2560), (2048, -2560), (0, -4608), (-256, -3840), (256, -3840)]
+
+
+def kickoff_game(cars: int = 6, seconds: float = 30.0, fps: int = 30) -> dict[str, Any]:
+    """A made-up game whose cars wait at their kick-off spots with the ball at rest on the centre spot, and
+    whose goals are 10 and 20 seconds in."""
+    count = int(seconds * fps)
+    frames = np.zeros((count, recording.width(cars)), dtype=np.float32)
+    frames[:, 3] = 93.15  # ball height
+    frames[:, 7] = frames[:, 12] = 1  # ball forward and up
+    frames[10 * fps, 0], frames[20 * fps, 0] = 2.0, 3.0
+    for car in range(cars):
+        at, team = recording.HEAD + car * recording.CAR, car * 2 // cars
+        side = -1 if team else 1
+        x, y = KICKOFF_SPOTS[car % (cars // 2)]
+        frames[:, at] = team
+        frames[:, at + 1], frames[:, at + 2], frames[:, at + 3] = x * side, y * side, 17
+        frames[:, at + 8] = side  # forward
+        frames[:, at + 12] = 1  # up
+        frames[:, at + 17] = 1  # on the ground
+        frames[:, at + 26] = 15  # four wheels down
+    return recording.data(
+        frames,
+        fps=fps,
+        pads=PADS,
+        decisions=[],
+        decisions_per_second=15,
+        title="kick-offs",
+        subtitle="3v3, a long line about how it was played",
+        short="3v3, against itself",
+    )
+
+
+def test_a_kickoff_shows_every_car_and_the_keys_lead_from_goal_to_goal(tmp_path: Path) -> None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    file = tmp_path / "game.html"
+    problems: list[str] = []
+    with sync_api.sync_playwright() as play:
+        browser, tab = open_page(sync_api, play, GRAPHICS)
+        tab.set_default_timeout(120_000)
+        tab.on("pageerror", lambda error: problems.append(f"page error: {error}"))
+        tab.on("console", lambda said: problems.append(said.text) if said.type == "error" else None)
+        try:
+            # Where each car is on the picture: both numbers within -1 to 1 are inside it.
+            places = "NV.world.cars.map((c) => c.pos.clone().project(NV.camera)).map((p) => [p.x, p.y])"
+            for cars in (2, 6):
+                data = kickoff_game(cars)
+                file.write_text(viewer.page(data), encoding="utf-8")
+                tab.goto(file.as_uri())
+                tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 2")
+                tab.evaluate("NV.player.playing = false; NV.ui.setQuality('low'); NV.cams.cut()")
+                for width, height in ((1280, 720), (900, 640)):
+                    tab.set_viewport_size({"width": width, "height": height})
+                    tab.wait_for_function("(n) => NV.frames >= n", arg=tab.evaluate("NV.frames") + 3)
+                    tab.evaluate("NV.cams.cut()")
+                    tab.wait_for_function("(n) => NV.frames >= n", arg=tab.evaluate("NV.frames") + 2)
+                    seen = tab.evaluate(places)
+                    assert len(seen) == cars and np.abs(seen).max() < 0.97, (cars, width, seen)
+
+            # The short line under the score; the long one is its tooltip.
+            assert tab.inner_text("[data-nv=subtitle]") == "3v3, against itself"
+            assert tab.get_attribute("[data-nv=subtitle]", "data-tip") == data["subtitle"]
+
+            # N and P (and their buttons) go to 3 seconds before a goal; P again goes one goal further.
+            at = "Math.round(NV.player.t * 10) / 10"
+            for key, second in (("n", 7), ("n", 17), ("n", 17), ("p", 7), ("p", 7)):
+                tab.keyboard.press(key)
+                assert tab.evaluate(at) == second, key
+            tab.click("[data-nv=goalNext]")
+            assert tab.evaluate(at) == 17
+            tab.evaluate("NV.player.seek(19)")
+            tab.click("[data-nv=goalBefore]")
+            assert tab.evaluate(at) == 17, "in the middle of a goal: that goal again"
+            assert tab.evaluate("NV.player.playing") is False, "a paused game stays paused"
+
+            # At every width the bar keeps every control inside the picture.
+            for width in (1080, 900, 700, 360):
+                tab.set_viewport_size({"width": width, "height": 640})
+                boxes = tab.evaluate(
+                    "Object.fromEntries([...document.querySelectorAll('.nv-controls button')].map((b, k) =>"
+                    " { const at = b.getBoundingClientRect(); return [b.dataset.nv || k,"
+                    " [at.left, at.right, (at.top + at.bottom) / 2]]; }))"
+                )
+                assert all(left >= 0 and right <= width for left, right, _ in boxes.values()), width
+                if width == 900:  # the dashboard window's smallest
+                    assert abs(boxes["goalNext"][2] - boxes["camGear"][2]) < 2, "still one row"
+        finally:
+            browser.close()
+    assert problems == []
+
+
+def test_a_game_without_goals_has_no_goal_buttons_and_the_first_hint_shows_once(tmp_path: Path) -> None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    file = tmp_path / "game.html"
+    file.write_text(viewer.page(circling_game(4.0)), encoding="utf-8")
+    with sync_api.sync_playwright() as play:
+        browser, tab = open_page(sync_api, play, GRAPHICS)
+        tab.set_default_timeout(120_000)
+        try:
+            tab.goto(file.as_uri())
+            tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 2")
+            assert tab.locator("[data-nv=goalNext], [data-nv=goalBefore]").count() == 2
+            assert tab.locator("[data-nv=goalNext]").is_hidden()
+            assert tab.locator("[data-nv=goalBefore]").is_hidden()
+            assert "Move the mouse to bring the buttons back." in tab.inner_text("[data-nv=hint]")
+            assert "Esc closes" not in tab.inner_text("[data-nv=hint]"), "nothing to close to on its own page"
+            tab.evaluate("NV.player.playing = false")
+
+            # The Practice panel, the View menu, the camera settings and Help close one another, and Esc
+            # closes the one that is open.
+            panel = tab.locator("[data-nv=practice]")
+            tab.click(".nv-practice-open")
+            assert panel.is_visible()
+            assert "choose Record and watch" in panel.inner_text(), "the page alone says where it can"
+            tab.click("[data-nv=menuButton]")
+            assert panel.is_hidden() and tab.locator("[data-nv=menu]").is_visible()
+            tab.click(".nv-practice-open")
+            assert panel.is_visible() and tab.locator("[data-nv=menu]").is_hidden()
+            tab.click("[data-nv=camGear]")
+            assert panel.is_hidden() and tab.locator("[data-nv=camPanel]").is_visible()
+            tab.click(".nv-practice-open")
+            assert panel.is_visible() and tab.locator("[data-nv=camPanel]").is_hidden()
+            tab.keyboard.press("?")
+            assert panel.is_hidden() and tab.locator("[data-nv=help]").is_visible()
+            tab.keyboard.press("Escape")
+            tab.click(".nv-practice-open")
+            tab.get_by_role("button", name="Place a start by hand").click()
+            tab.focus("[data-field=boost]")
+            tab.keyboard.press("Escape")
+            assert panel.is_hidden(), "from a number field too"
+        finally:
+            browser.close()
+
+
+def test_tab_moves_between_the_viewers_buttons_and_the_brackets_change_the_car(tmp_path: Path) -> None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    file = tmp_path / "game.html"
+    file.write_text(viewer.page(kickoff_game(2)), encoding="utf-8")
+    problems: list[str] = []
+    focused = "document.activeElement.dataset.nv || document.activeElement.className"
+    # What the keyboard is on shows a frame: its own outline, or that of the block drawn behind it.
+    framed = """() => { const on = document.activeElement;
+        return [null, "::before"].some((part) => getComputedStyle(on, part).outlineStyle === "solid"); }"""
+    with sync_api.sync_playwright() as play:
+        browser, tab = open_page(sync_api, play, GRAPHICS)
+        tab.set_default_timeout(120_000)
+        tab.on("pageerror", lambda error: problems.append(f"page error: {error}"))
+        try:
+            tab.goto(file.as_uri())
+            tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 2")
+            tab.evaluate("NV.ui.setQuality('low')")
+            assert "Tab moves between them" in tab.inner_text("[data-nv=hint]")
+            tab.click("[data-nv=hintOk]")
+            tab.mouse.move(640, 400)  # over no control: the mouse on one keeps them too
+            tab.keyboard.press("2")
+            first = tab.evaluate("NV.cams.car")
+            # Every button in turn, each framed, and the followed car stays; Shift+Tab goes back.
+            order = []
+            for _ in range(12):
+                tab.keyboard.press("Tab")
+                assert tab.evaluate(framed), tab.evaluate(focused)
+                order.append(tab.evaluate(focused))
+            assert len(set(order)) > 6, order
+            assert tab.evaluate("NV.cams.car") == first
+            tab.keyboard.press("Shift+Tab")
+            assert tab.evaluate(focused) == order[-2]
+            # ] and [ change the car wherever the keyboard is, typed with AltGr too.
+            tab.keyboard.press("]")
+            assert tab.evaluate("NV.cams.car") != first
+            tab.keyboard.press("[")
+            assert tab.evaluate("NV.cams.car") == first
+            tab.evaluate("""document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "]",
+                bubbles: true, ctrlKey: true, altKey: true, modifierAltGraph: true }))""")
+            assert tab.evaluate("NV.cams.car") != first
+            # Space presses the button it is on and does nothing else; on no button it plays and pauses.
+            tab.focus("[data-nv=menuButton]")
+            playing = tab.evaluate("NV.player.playing")
+            tab.keyboard.press("Space")
+            assert tab.is_visible("[data-nv=menu]") and tab.evaluate("NV.player.playing") == playing
+            tab.keyboard.press("Space")
+            assert tab.is_hidden("[data-nv=menu]")
+            tab.focus("[data-nv=play]")
+            tab.keyboard.press("Space")
+            assert tab.evaluate("NV.player.playing") != playing, "once, not twice"
+            tab.focus("[data-nv=timeline]")
+            tab.keyboard.press("Space")
+            assert tab.evaluate("NV.player.playing") == playing
+            # The controls stay while the keyboard is in them, and fade once it is not.
+            tab.evaluate("NV.player.playing = true")
+            tab.keyboard.press("Shift+Tab")
+            tab.wait_for_timeout(5000)
+            assert not tab.evaluate("NV.host.classList.contains('nv-idle')")
+            tab.evaluate("NV.host.focus()")
+            tab.wait_for_function("NV.host.classList.contains('nv-idle')")
+            # Hidden controls: Tab reaches the button that brings them back.
+            tab.keyboard.press("h")
+            tab.evaluate("document.querySelector('[data-nv=show]').hidden = true")
+            tab.keyboard.press("Tab")
+            assert tab.evaluate(focused) == "show"
+            tab.wait_for_timeout(4500)
+            assert tab.evaluate(focused) == "show" and tab.is_visible("[data-nv=show]")
+            tab.keyboard.press("Enter")
+            assert tab.is_visible("[data-nv=bar]")
+            # The help keeps the keyboard, and says which key does what.
+            tab.keyboard.press("?")
+            for key in ("Tab", "Shift+Tab"):
+                tab.keyboard.press(key)
+                assert tab.evaluate(focused) == "helpClose"
+            keys = tab.evaluate(
+                "[...document.querySelectorAll('.nv-help dt')]"
+                ".map((n) => [n.innerText, n.nextElementSibling.innerText])"
+            )
+            assert ["]", "Follow the next car"] in keys and ["[", "Follow the car before"] in keys
+            assert any(key == "Tab" and "next button" in does for key, does in keys)
+            tab.keyboard.press("Escape")
+            # In the app's window the last button leads back to the first, and the first to the last.
+            tab.evaluate("NV.options = { ...NV.options, embedded: true }; NV.host.focus()")
+            tab.keyboard.press("Tab")
+            start = tab.evaluate(focused)
+            tab.keyboard.press("Shift+Tab")
+            assert tab.evaluate("NV.host.contains(document.activeElement)") and tab.evaluate(focused) != start
+            tab.keyboard.press("Tab")
+            assert tab.evaluate(focused) == start
+            # A button that goes when it is pressed leaves the keyboard with the viewer: the next key works.
+            for box, button, key in (
+                ("hint", "[data-nv=hintOk]", "Enter"),
+                ("", "[data-nv=menuButton]", "h"),
+                ("", "[data-nv=show]", "Enter"),
+                ("menu", "[data-nv=menu] :is(button, input)", "Escape"),
+            ):
+                if box:
+                    tab.evaluate("box => { document.querySelector(`[data-nv=${box}]`).hidden = false; }", box)
+                tab.focus(f"{button} >> nth=0")
+                tab.keyboard.press(key)
+                assert tab.is_hidden(f"{button} >> nth=0"), button
+                tab.wait_for_timeout(200)  # the browser takes the keyboard off a hidden button a frame later
+                assert tab.evaluate("document.activeElement === NV.host"), button
+                car = tab.evaluate("NV.cams.car")
+                tab.keyboard.press("]")
+                assert tab.evaluate("NV.cams.car") != car, button
+        finally:
+            browser.close()
+    assert problems == []

@@ -42,6 +42,7 @@ import dataclasses
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 from nitro.config.loader import setting
@@ -241,6 +242,18 @@ class CustomKind:
     params: tuple[tuple[str, str, bool, str, str], ...]
 
 
+_PROJECT = Path(__file__).resolve().parents[3]
+_SHIPPED = "crates/nitro_core/src/custom/"  # where the rewards that come with NitroLearn are
+
+
+def source_here(file: str) -> str:
+    """A compiled-in reward's source file: the core names it as the computer that built it did, and a
+    ready-made core was built on another one, so NitroLearn's own come from this folder's copy."""
+    _, found, inside = file.replace("\\", "/").rpartition(_SHIPPED)
+    here = _PROJECT / _SHIPPED / inside
+    return str(here) if found and here.is_file() else file
+
+
 @functools.cache
 def custom_kinds() -> dict[str, CustomKind]:
     """The rewards of one's own compiled into the core; none without a core."""
@@ -251,7 +264,7 @@ def custom_kinds() -> dict[str, CustomKind]:
     except (ImportError, AttributeError):
         return {}
     return {
-        name: CustomKind(name, about, every_step, file, tuple((*p, "")[:5] for p in params))
+        name: CustomKind(name, about, every_step, source_here(file), tuple((*p, "")[:5] for p in params))
         for name, about, every_step, file, params in listed
     }
 

@@ -3,7 +3,7 @@
 async function openRLBot() {
   const out = await call("open_rlbot");
   if (out.need_program) return rlbotModal();
-  if (out.error) toast(out.error, true);
+  if (out.error) toast(out, true);
   else toast("Opening RLBot…");
 }
 function rlbotModal() {
@@ -15,7 +15,7 @@ function rlbotModal() {
 }
 ACTIONS["rlbot-choose"] = async () => {
   const out = await call("choose_rlbot");
-  if (out.error) toast(out.error, true);
+  if (out.error) toast(out, true);
   else if (out.opened) toast("RLBot is remembered. Opening it…");
   else if (out.need_program) toast("That file cannot be opened. Choose RLBot's program.", true);
   await loadHome();
@@ -36,9 +36,10 @@ function rlbotFound() { return !!(S.home && S.home.rlbot_ready); }
 function rliBusy(r) { return !!r && (r.state === "starting" || r.state === "running"); }
 // Why the install did not end with RLBot found: the last line it printed says it in plain words.
 function rliProblem(r) {
+  if (r.why) return r.why;
   const lines = String(r.text || "").split("\n").map(l => l.trim()).filter(Boolean);
   const last = lines.length ? lines[lines.length - 1] : "";
-  return /^RLBot/.test(last) ? last : "RLBot was not installed." + (last ? " " + last : "");
+  return /^RLBot/.test(last) ? last : "RLBot was not installed. Press Install RLBot v5 to try again.";
 }
 // Whether this PC runs Windows: RLBot's installer is a Windows program, so elsewhere only Choose RLBot is
 // offered (true when the page does not know).
@@ -50,10 +51,10 @@ function rlbotInstallHTML(where) {
     if (where === "dialog") return `<div class="rli-note">${esc(RLI_ELSEWHERE)}</div><div class="foot"><button type="button" class="btn" data-close="1">Not now</button><button type="button" class="btn primary" data-act="rlbot-choose-close">Choose RLBot…</button></div>`;
     return r.state === "done" || rlbotFound() ? "" : `<div class="rli-note">${esc(RLI_ELSEWHERE)}</div>`;
   }
-  const toggle = r.text ? `<button type="button" class="btn link rli-toggle" data-act="rlbot-install-details" aria-expanded="${r.details ? "true" : "false"}">Details</button>` : "";
+  const toggle = r.text ? `<button type="button" class="btn link rli-toggle" data-act="rlbot-install-details" aria-expanded="${r.details ? "true" : "false"}">${r.details ? "Hide details" : "Show details"}</button>` : "";
   const text = r.text && r.details ? `<pre class="console mono rli-text">${esc(r.text)}</pre>` : "";
   const said = r.state === "error" ? `<div class="banner warn rli-said" role="alert"><b>${esc(r.error)}</b></div>`
-    : r.state === "failed" ? `<div class="banner bad rli-said" role="alert"><b>${esc(rliProblem(r))}</b></div>`
+    : r.state === "failed" ? `<div class="rli-said">${troubleHTML({ why: rliProblem(r), actions: (r.actions || []).filter(a => a.do !== "install_rlbot") })}</div>`
     : busy ? `<div class="rli-said" role="status"><b>${r.state === "starting" ? "Starting RLBot's installer…" : "Installing RLBot…"}</b> Click through RLBot's installer window.</div>` : "";
   const button = `<button type="button" class="btn${where === "dialog" ? "" : " small"} rli-go" data-act="rlbot-install" ${busy ? "disabled" : ""}>${busy ? "Installing…" : "Install RLBot v5"}</button>`;
   if (where === "dialog") {
@@ -93,7 +94,7 @@ async function pollRLBotInstall() {
   r.asking = false;
   if (out.error || S.rli !== r) return;
   r.text = ((r.text || "") + (out.text || "")).slice(-200000);
-  r.next = out.next;
+  r.next = out.next; r.why = out.why; r.actions = out.actions;
   if (out.state === "done" && out.program) {
     r.state = "done";
     if (((S.home && S.home.prefs) || {}).rlbot_program !== out.program) await call("set_pref", "rlbot_program", out.program);

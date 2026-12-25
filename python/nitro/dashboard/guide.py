@@ -9,18 +9,18 @@ MORE: dict[str, str] = {
     "paths.collision_meshes": (
         "What it does: Tells Nitro where the Rocket League arena shapes are on this PC. The simulator needs them to know where the floor, walls, ramps and goals are. Without them no game can be built, so nothing trains.\n"
         "\n"
-        "When to change it: Only when the meshes live somewhere else. Left out (as in the presets), it is NitroLearn's own collision_meshes folder, or a collision_meshes folder next to the settings file when there is one, so a settings file works wherever you copy it. nitro check-settings says when the folder it points at has no meshes.\n"
+        "When to change it: Only when the meshes live somewhere else. Left out (as in the presets), it is NitroLearn's own collision_meshes folder, or a collision_meshes folder next to the settings file when there is one, so a settings file works wherever you copy it. Check this PC says when they are missing or damaged, and can get them again.\n"
         "\n"
-        'How to use it: Point it at the folder that holds a "soccar" subfolder, not at the soccar folder itself. A relative path counts from the settings file\'s folder; a run remembers where its original file was, so its own copy keeps the same meaning. The installer downloads them for you (nitro fetch-meshes does it again any time). Run nitro doctor to check them: it counts the soccar meshes it recognises and names the fix if any are missing.\n'
+        'How to use it: Point it at the folder that holds a "soccar" subfolder, not at the soccar folder itself. A relative path counts from the settings file\'s folder; a run remembers where its original file was, so its own copy keeps the same meaning. The installer downloads them for you, and Check this PC gets them again with Get the arena files.\n'
         "\n"
-        "Watch out for: The meshes come from RLGym's public package on PyPI and are checked by their fingerprints; meshes dumped from your own game work too. Files that are not genuine soccar meshes are flagged by nitro doctor. On a machine without meshes the tests that need them are skipped and counted, never passed."
+        "Watch out for: The meshes come from RLGym's public package on PyPI and are checked by their fingerprints; meshes dumped from your own game work too. Files that are not genuine soccar meshes are flagged by Check this PC. On a machine without meshes the tests that need them are skipped and counted, never passed."
     ),
     "run.seed": (
         "What it does: The starting number for every random choice in the run: how each arena's games start, the network's starting weights, the order the learner works through its data, and the random picks of actions. Every arena has its own random generator built from it, so the number of CPU threads never changes the games.\n"
         "\n"
         "When to change it: To train the same settings again and see a different version of the bot. Two runs that differ only in their seed show how much of a result is luck.\n"
         "\n"
-        "How to use it: Any whole number from 0 up. The presets use 0. nitro ab already runs seeds 0 to 9 for each side of a comparison, so you do not set seeds there.\n"
+        "How to use it: Any whole number from 0 up. The presets use 0. Compare two settings (Tools tab) already runs seeds 0 to 9 for each side of a comparison, so you do not set seeds there.\n"
         "\n"
         "Watch out for: The same seed alone gives the same games, but bit-for-bit identical learning on the graphics card also needs run.deterministic = true. One seed is one sample: a run that looks better on one seed may simply be lucky, which is why comparisons here always use ten."
     ),
@@ -29,7 +29,7 @@ MORE: dict[str, str] = {
         "\n"
         'When to change it: Almost never. "cpu" is for a machine without a suitable graphics card, or for a quick test that must not touch the card while something else uses it.\n'
         "\n"
-        'How to use it: Leave "auto". Run nitro doctor first on a new machine: it reports whether PyTorch can use the graphics card.\n'
+        'How to use it: Leave "auto". Open Check this PC first on a new computer: it reports whether PyTorch can use the graphics card.\n'
         "\n"
         "Watch out for: Training on the processor works but is many times slower; every speed figure in these explanations was measured on a graphics card. Some speed options only act on the graphics card: fp16 precision, model.fused_norm (falls back with a warning on the CPU) and env.pipelined_inference (nothing to overlap on the CPU). The games themselves always run on the processor (run.threads, env.threads)."
     ),
@@ -91,14 +91,14 @@ MORE: dict[str, str] = {
     "run.precision": (
         'What it does: Chooses the number format for the networks\' hidden layers on the graphics card. "fp32" is full precision everywhere. "fp16" runs the hidden layers in half precision, while the sensitive parts of learning (output layers, probability ratios, losses) stay in full precision and a loss scaler guards against overflow.\n'
         "\n"
-        "When to change it: For large networks, where it saves real time. With the presets' [256, 256, 256] networks it gains nothing.\n"
+        "When to change it: For large networks, where it saves real time. With [256, 256, 256] networks it gains nothing; at the starters' [512, 512, 512] it looked faster in another set-up and is being checked.\n"
         "\n"
         'How to use it: Keep "fp32" for normal-sized networks. For large ones (two layers 1024 wide in a row or bigger) "fp16" is worth it, together with model.fused_norm. The New bot form picks "fp16" and fused_norm by itself when you choose networks that big, and the settings check suggests it for a big bot in "fp32".\n'
         "\n"
         "Watch out for: Fixed once the bot has saves: change it by making a new bot from this one. FP16 is opt-in; the default stays FP32. The console report shows the loss scale and any skipped updates.\n"
         "\n"
         "Measured:\n"
-        "- Speed, presets' networks: no measurable difference, 404,525 against 400,733 agent steps per second.\n"
+        "- Speed, [256, 256, 256] networks: no measurable difference, 404,525 against 400,733 agent steps per second.\n"
         "- Speed, large networks: learning about twice as fast; in the final benchmark, 1v1 with large networks trained about 2.1 times as fast in FP16 as in FP32.\n"
         "- Learning: no measurable difference from FP32 on ball touch, recovery, boost pickup and kickoff, and on large networks."
     ),
@@ -140,14 +140,14 @@ MORE: dict[str, str] = {
         "\n"
         'How to use it: Keep "warn" normally. With "stop", copy what it lists from the other computer (the pool folder, the replays folder), or set "warn" to train on without it.\n'
         "\n"
-        'Watch out for: A save that rates versions lost long ago (a long run may rate dozens of versions it no longer keeps) is always reported, so "stop" would never let such a bot start. Only training is refused: trying rewards (nitro reward-check) and saving a copy of replays work either way. Neither choice changes how the bot learns.'
+        'Watch out for: A save that rates versions lost long ago (a long run may rate dozens of versions it no longer keeps) is always reported, so "stop" would never let such a bot start. Only training is refused: trying rewards and saving a copy of replays work either way. Neither choice changes how the bot learns.'
     ),
     "run.checkpoint_minutes": (
         "What it does: How often, in minutes, the run saves itself. A save holds the networks, the learner's state, the reward scaling and every random generator. Every save also ends all games in progress and builds the arenas afresh, which is what lets a stopped run continue exactly where it left off.\n"
         "\n"
         "When to change it: Lower it if your PC may switch off and losing 15 minutes matters; raise it if saves fill the disk too fast. Use run.checkpoint_steps instead if you think in steps rather than minutes.\n"
         "\n"
-        "How to use it: The presets use 15. The smallest allowed is 0.5. It is ignored when checkpoint_steps is above 0. A stop with Ctrl+C always saves at once.\n"
+        "How to use it: The presets use 15. The smallest allowed is 0.5. It is ignored when checkpoint_steps is above 0. Stop and save always saves at once.\n"
         "\n"
         "Watch out for: Each save cuts every game short (the learner treats it like a time limit, so nothing is learned wrongly) and the first update after a save is slower while everything warms up, about 2.4 times slower. Saving every few minutes therefore costs some speed; how much has not been measured. The soak test saved every 5 minutes for 3 hours without trouble."
     ),
@@ -156,14 +156,14 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: When you want saves at round step counts, so their folder names line up and you can compare saves from different runs at the same point. It is also steadier than minutes if your PC's speed changes from day to day.\n"
         "\n"
-        "How to use it: a big bot can save every 200,000,000 steps with keep_checkpoints = 5, so the newest billion steps stay. Pair it with run.milestone_steps (default one billion) to keep older versions too. A stop with Ctrl+C still saves at once, whatever is set.\n"
+        "How to use it: a big bot can save every 200,000,000 steps with keep_checkpoints = 5, so the newest billion steps stay. Pair it with run.milestone_steps (default one billion) to keep older versions too. Stop and save still saves at once, whatever is set.\n"
         "\n"
-        "Watch out for: A large value means more lost work if the PC stops without Ctrl+C. The time between saves depends on speed: at the 1v1 preset's measured 394k agent steps a second, 200 million steps is about 8 to 9 minutes; a 6.2-million-parameter bot ran at about 88k steps a second in its first iterations, so the same count is nearer 40 minutes. Each save also restarts every game, as with checkpoint_minutes."
+        "Watch out for: A large value means more lost work if the PC goes off without a stop. The time between saves depends on speed: with [256, 256, 256] networks a 1v1 bot trained at 394k agent steps a second, so 200 million steps is about 8 to 9 minutes, and with the starters' [512, 512, 512] about twice that (an estimate); a 6.2-million-parameter bot ran at about 88k steps a second in its first iterations, so the same count is nearer 40 minutes. Each save also restarts every game, as with checkpoint_minutes."
     ),
     "run.skills_every": (
-        "What it does: Every this many saves, training pauses and plays the save it just made through the practice skills, as nitro skills does : touching a ball, landing on the wheels, collecting boost, a shot, a save, an aerial touch, a kickoff against a scripted rusher, a 50/50 against a scripted chaser and a ball off a side wall. The rows go into the run's skills.csv and the weakness map (where the bot does worst) into weakness.json; the console shows one message with the results and how long it took.\n"
+        "What it does: Every this many saves, training pauses and plays the save it just made through the practice skills, as Skill check on the Tools tab does : touching a ball, landing on the wheels, collecting boost, a shot, a save, an aerial touch, a kickoff against a scripted rusher, a 50/50 against a scripted chaser and a ball off a side wall. The rows go into the run's skills.csv and the weakness map (where the bot does worst) into weakness.json; the console shows one message with the results and how long it took.\n"
         "\n"
-        "When to change it: When you want to watch the skills grow over a run without running nitro skills by hand.\n"
+        "When to change it: When you want to watch the skills grow over a run without starting Skill check by hand.\n"
         "\n"
         "How to use it: 0 means off, the default. 1 scores every save, 4 every fourth. The situations are the same every time (held out from training), so two saves are compared on the same tries.\n"
         "\n"
@@ -174,14 +174,14 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: Raise it for steadier numbers; lower it if scoring takes too long.\n"
         "\n"
-        "How to use it: The default is 128; nitro skills by hand plays 512. Between 8 and 4096.\n"
+        "How to use it: The default is 128; Skill check on the Tools tab plays 512. Between 8 and 4096.\n"
         "\n"
         "Watch out for: With fewer situations a skill's number moves more by luck from one save to the next, and small groups in the weakness map are flagged as too few to trust."
     ),
     "run.keep_checkpoints": (
         "What it does: How many of the newest saves stay in the run's checkpoints folder. Older ones are deleted as new ones arrive, except the milestone saves kept by run.milestone_steps.\n"
         "\n"
-        "When to change it: Raise it to be able to go back further, for example if you want to compare a few recent versions of the bot with nitro eval or watch them with nitro watch --at. Lower it to save disk space.\n"
+        "When to change it: Raise it to be able to go back further, for example if you want to compare a few recent versions of the bot with Test against older saves (Tools tab), or watch one with Watch it play and its Which save. Lower it to save disk space.\n"
         "\n"
         "How to use it: The default and the presets keep 5. The smallest allowed is 1. With checkpoint_steps = 200,000,000 and 5 kept, the newest billion steps stay.\n"
         "\n"
@@ -194,7 +194,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: Lower it on a long run if you want more older versions to compare against, watch, export or start new runs from. Set 0 to keep only the newest saves.\n"
         "\n"
-        "How to use it: The default and the presets keep one per billion steps (1,000,000,000). An old save is picked by its step count: nitro watch --at, start_from.at, or the save's folder name in checkpoints.\n"
+        "How to use it: The default and the presets keep one per billion steps (1,000,000,000). An old save is picked by its step count: Watch it play's Which save, start_from.at, or the save's folder name in checkpoints.\n"
         "\n"
         "Watch out for: Each milestone is a full save, so a small value on a very long run adds up on disk (93 MB a save for a 6.2-million-parameter bot). Milestones are the first save at or after each multiple, so the exact step count depends on how often you save."
     ),
@@ -216,7 +216,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: Set it to 100 or so. The report and the dashboard's charts show only a few hundred points, so they keep the same points; only the finer detail between them goes.\n"
         "\n"
-        "Watch out for: The dropped rows are gone for good: nitro ab, W&B uploads and your own scripts that read every row see fewer rows from before the compaction. Rows kept are never changed.\n"
+        "Watch out for: The dropped rows are gone for good: Compare two settings, W&B uploads and your own scripts that read every row see fewer rows from before the compaction. Rows kept are never changed.\n"
         "\n"
         "Measured: Not a speed or learning setting; the charts were checked to keep their points."
     ),
@@ -225,7 +225,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: Switch it on for long runs left alone, overnight or for days.\n"
         "\n"
-        "How to use it: Switch it on and start the bot as usual. A stop you ask for (Stop in the dashboard, Ctrl+C) is never undone. After a computer restart it starts again once you log in: it adds a start-up entry for your user (Windows: the Startup folder; Linux: autostart), removed when no bot needs it and when NitroLearn is uninstalled. The bot's page says when and why it started again.\n"
+        "How to use it: Switch it on and start the bot as usual. A stop you ask for (Stop and save) is never undone. After a computer restart it starts again once you log in: it adds a start-up entry for your user (Windows: the Startup folder; Linux: autostart), removed when no bot needs it and when NitroLearn is uninstalled. The bot's page says when and why it started again.\n"
         "\n"
         "Watch out for: Work since the newest save is lost at a crash, as always; save more often (checkpoint_minutes) to lose less. A problem that comes straight back stops it after auto_restart_limit tries.\n"
         "\n"
@@ -319,11 +319,11 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: To tune speed on your own PC, or to make room for features that share out arenas (self-play).\n"
         "\n"
-        "How to use it: The default, 1024, suits 1v1. The 2v2 preset uses 512 and the 3v3 preset 342, keeping about 2,048 cars; those two counts are guesses. Try others with nitro ab --speed. It interacts with ppo.steps_per_iteration: more arenas mean fewer steps per game in each update.\n"
+        "How to use it: The default, 1024, suits 1v1. The 2v2 preset uses 512 and the 3v3 preset 342, keeping about 2,048 cars; those two counts are guesses. Try others with Compare two settings (Tools tab), on training speed. It interacts with ppo.steps_per_iteration: more arenas mean fewer steps per game in each update.\n"
         "\n"
         "Watch out for: It must be at least env.groups, and with self-play it must leave each past version a game in every group.\n"
         "\n"
-        "Measured (1v1): 256 arenas 244k, 512 317k, 1024 394k, 2048 412k, 4096 418k agent steps a second. 2048 is within 3% of the fastest, but at 50,000 steps per update each game then gets only 13 steps per update against 25 at 1024, so 1024 was chosen."
+        "Measured (1v1, [256, 256, 256] networks): 256 arenas 244k, 512 317k, 1024 394k, 2048 412k, 4096 418k agent steps a second. 2048 is within 3% of the fastest, but at 50,000 steps per update each game then gets only 13 steps per update against 25 at 1024, so 1024 was chosen."
     ),
     "env.tick_skip": (
         "What it does: How many physics ticks (each 1/120 of a second) pass between the bot's decisions. 8 means 15 decisions a second; 4 means 30.\n"
@@ -332,7 +332,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: 4, the default, gives 30 decisions a second; 8 is the other common value. A common pair is 4 with action_delay = 3. Keep action_delay smaller than tick_skip; a common rule is tick_skip - 1. Two things adjust on their own: the discount is set in seconds (ppo.discount_half_life), so the bot plans the same time ahead, and rewards paid every step are scaled so the same weights mean the same thing. Others do not: ppo.gae_lambda counts decisions (the same seconds at another tick skip is lambda^(new/old): 0.95 at 8 = 0.9747 at 4), as do the learning settings counted in agent steps (ppo.steps_per_iteration, selfplay.snapshot_steps and flat_rating_steps, ppo.vdag_reinit_steps and pretrain.value_warmup_steps). A bot started from another at a different tick skip lists in its log those it uses, with the other bot's number where it had one.\n"
         "\n"
-        "Watch out for: A smaller tick skip means more decisions per second of game, so more network work for the same play time, and each update (counted in agent steps) covers less game time; the speed cost is not measured. The exported bot carries its tick skip. A carried-on replay copy and nitro eval between two saves need the same tick skip. Copying replays at tick skip 4 gives twice the decisions per replay."
+        "Watch out for: A smaller tick skip means more decisions per second of game, so more network work for the same play time, and each update (counted in agent steps) covers less game time; the speed cost is not measured. The exported bot carries its tick skip. A carried-on replay copy and a test between two saves (Tools tab) need the same tick skip. Copying replays at tick skip 4 gives twice the decisions per replay."
     ),
     "env.action_delay": (
         "What it does: How many ticks pass between the bot choosing an action and its car using it. It copies the delay a real bot lives with, so the bot learns to act a little ahead.\n"
@@ -341,12 +341,12 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: 1, the default, is the lowest the exported bot can keep up with: in a real game a decision then has about two ticks (16.7 ms) to reach the car. Many bots use tick_skip - 1 instead (3 at tick skip 4). The exported bot is told this delay and times its decisions to match.\n"
         "\n"
-        "Watch out for: It is not one of the fixed settings, but the bot learns its timing from it, so changing it on a running bot changes what its learned timing means. nitro eval between two saves, nitro skills and a carried-on replay copy need the same value.\n"
+        "Watch out for: It is not one of the fixed settings, but the bot learns its timing from it, so changing it on a running bot changes what its learned timing means. A test between two saves, the skill check and a carried-on replay copy need the same value.\n"
         "\n"
         "Measured: in a real RLBot match the game's input delay was exactly 1 tick, with no variation, and a check of a logged match found no extra tick in the game's physics, so the exported bot sends its controls on the training rhythm."
     ),
     "env.observation": (
-        'What it does: What the bot sees each step, as a list of numbers. "native" is NitroLearn\'s own (112 numbers in 1v1). "nitro_v2" adds what strong bots use: things relative to the bot\'s car, the goals and the ball, speeds, the demo respawn timer and the time left to flip (148 numbers in 1v1). "gigalearn_advanced", "gigalearn_default" and "gigalearn_padder" are exact copies of GigaLearn\'s AdvancedObs and DefaultObs and of AdvancedObsPadderGGL (a community GigaLearn observation), for bots brought over from GigaLearn. "rlgym_padder" is rlgym-tools\' AdvancedObsPadder, for bots brought over from RLGym-PPO (nitro import-rlgym).\n'
+        'What it does: What the bot sees each step, as a list of numbers. "native" is NitroLearn\'s own (112 numbers in 1v1). "nitro_v2" adds what strong bots use: things relative to the bot\'s car, the goals and the ball, speeds, the demo respawn timer and the time left to flip (148 numbers in 1v1). "gigalearn_advanced", "gigalearn_default" and "gigalearn_padder" are exact copies of GigaLearn\'s AdvancedObs and DefaultObs and of AdvancedObsPadderGGL (a community GigaLearn observation), for bots brought over from GigaLearn. "rlgym_padder" is rlgym-tools\' AdvancedObsPadder, for bots brought over from RLGym-PPO.\n'
         "\n"
         'When to change it: Choose it when you start a new bot. The default, "nitro_v2", measured better than "native" (below); "native" is the smaller one. The GigaLearn ones are for a bot that keeps training the network it had in GigaLearn.\n'
         "\n"
@@ -361,7 +361,7 @@ MORE: dict[str, str] = {
         "Better on one task of three and worse on none, so it is the default."
     ),
     "env.action_masks": (
-        'What it does: Decides which of the 90 actions the bot may pick at each moment, for example which count on the ground and which in the air; the others are masked out. "standard" is NitroLearn\'s rule set. "gigalearn" is GigaLearn\'s exact rule set, quirks included: one air action is never allowed, and the air yaw actions hold handbrake, which powerslides on landing. "none" allows every action always, as RLGym-PPO trains, for bots brought over from it (nitro import-rlgym).\n'
+        'What it does: Decides which of the 90 actions the bot may pick at each moment, for example which count on the ground and which in the air; the others are masked out. "standard" is NitroLearn\'s rule set. "gigalearn" is GigaLearn\'s exact rule set, quirks included: one air action is never allowed, and the air yaw actions hold handbrake, which powerslides on landing. "none" allows every action always, as RLGym-PPO trains, for bots brought over from it.\n'
         "\n"
         "When to change it: Only for a bot brought over from GigaLearn, which learned with GigaLearn's rules. Choose it when you start the bot.\n"
         "\n"
@@ -385,7 +385,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: For a new bot that should read bounces, aerials and incoming shots from where the ball will be.\n"
         "\n"
-        "How to use it: Write the times before the first start, for example [0.5, 1, 2, 3]. Each is rounded to a whole decision (1/15 s at tick skip 8); nitro check-settings shows the rounded times and the observation's new size. Up to 8 times, above 0, increasing, the last at most 5.9 s ahead at tick skip 8 (the bot reads it from RLBot's own prediction, which reaches 6 s). The exported bot reads RLBot's own ball prediction at the same times; adding --meshes <folder> to its run_command lets it predict the ball itself when RLBot sends none (without either it sits still and says so).\n"
+        "How to use it: Write the times before the first start, for example [0.5, 1, 2, 3]. Each is rounded to a whole decision (1/15 s at tick skip 8); Check a settings file (Tools tab) shows the rounded times and the observation's new size. Up to 8 times, above 0, increasing, the last at most 5.9 s ahead at tick skip 8 (the bot reads it from RLBot's own prediction, which reaches 6 s). The exported bot reads RLBot's own ball prediction at the same times; when RLBot sends none, the bot sits still and says so, unless it has the arena files (its folder's README says how).\n"
         "\n"
         "Watch out for: Fixed once the bot has saves: change it by making a new bot from this one. Copying replays and replays in training work with it. RLBot's prediction and training's both come from RocketSim's physics but can differ slightly. Each game keeps a copy of the arena with only the ball in it and predicts afresh after a touch or a reset, so training runs somewhat slower.\n"
         "\n"
@@ -401,7 +401,7 @@ MORE: dict[str, str] = {
         "\n"
         "Watch out for: More groups made training slower on our test machine. Changing it does not change the bot, only the speed.\n"
         "\n"
-        "Measured (our test machine, 1v1 starter settings, agent steps a second):\n"
+        "Measured (our test machine, 1v1 starter settings with [256, 256, 256] networks, agent steps a second):\n"
         "- 2 groups: 392,144\n"
         "- 3 groups: 371,186\n"
         "- 4 groups: 344,440\n"
@@ -410,7 +410,7 @@ MORE: dict[str, str] = {
     "env.pipelined_inference": (
         "What it does: Starts the next group's network pass on the graphics card before waiting for the previous group's, so the work of launching overlaps the card's own work. The games and the data collected are identical; only speed can change.\n"
         "\n"
-        "When to change it: On by default: the games and the bot are the same either way, and it was never slower (5% faster for a large 1v1 bot, 2% for a 2v2 attention bot, no change for the presets' small networks). With env.card_starts_games on (the default) the card starts the games and this has nothing left to do.\n"
+        "When to change it: On by default: the games and the bot are the same either way, and it was never slower (5% faster for a large 1v1 bot, 2% for a 2v2 attention bot, no change for small [256, 256, 256] networks). With env.card_starts_games on (the default) the card starts the games and this has nothing left to do.\n"
         "\n"
         "How to use it: true or false. It only acts on a graphics card with env.groups of 2 or more; on the processor it does nothing. It can be switched freely, even between a stop and a resume, since the games and the bot are the same either way.\n"
         "\n"
@@ -496,7 +496,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: 0 means never. The presets show 0.1 as a commented example. Floor contact is checked every tick, so a quick bounce is never missed. The random draw only happens on a landing and only for a chance between 0 and 1, so runs without it keep their random sequence.\n"
         "\n"
-        "Watch out for: Not measured yet: no comparison was run for match training; it is for your own full runs, judged with nitro eval. In the aerial pilot the bot found aerial touches and then lost them after 10M steps; this cut-off making misses cheap is the first suspect."
+        "Watch out for: Not measured yet: no comparison was run for match training; it is for your own full runs, judged with Test against older saves. In the aerial pilot the bot found aerial touches and then lost them after 10M steps; this cut-off making misses cheap is the first suspect."
     ),
     "model.shared": (
         "What it does: puts a set of layers in front of both networks, so the policy (which action to take) and the value network (how good the moment is) read the game through the same first layers before each goes its own way. Empty means two fully separate networks, the default in every preset.\n"
@@ -514,9 +514,9 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: for a bigger brain on a long run, usually together with model.value.\n"
         "\n"
-        'How to use it: one number per layer, e.g. [256, 256, 256] (every preset) or [1024, 1024, 1024] (a big bot). Each 1024-to-1024 layer is about 1 million parameters; [512, 512, 512] is about 694k with a padded 3-a-side observation. The bot\'s page on the dashboard shows the parameter count from the newest save. Large networks pair well with run.precision = "fp16" and model.fused_norm.\n'
+        'How to use it: one number per layer, e.g. [512, 512, 512] (the starters), [256, 256, 256] (their old size, and what a settings file that leaves this out gets) or [1024, 1024, 1024] (a big bot). Each 1024-to-1024 layer is about 1 million parameters; [512, 512, 512] is about 694k with a padded 3-a-side observation. The bot\'s page on the dashboard shows the parameter count from the newest save. Large networks pair well with run.precision = "fp16" and model.fused_norm.\n'
         "\n"
-        "Watch out for: bigger networks train slower. On our test machine the presets' networks ran at about 406,000 agent steps a second in FP32, while 4x1024 networks in FP16 ran at about 127,000 to 140,000. Fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks). nitro surgery can widen a saved bot's layers by a whole factor with the same play, but not add layers, and not for attention networks.\n"
+        "Watch out for: bigger networks train slower. On our test machine [256, 256, 256] networks trained at about 376,000 agent steps a second and [512, 512, 512] at about 197,000, both 2v2 in FP32, while 1v1 4x1024 networks in FP16 ran at about 127,000 to 140,000. Fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks). Change the network's size (Tools tab) can widen a saved bot's layers by a whole factor with the same play, but not add layers, and not for attention networks.\n"
         "\n"
         "Measured: whether a bigger policy makes a stronger bot is not measured here."
     ),
@@ -525,7 +525,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: when you make the policy much bigger, it is common to grow this too, though it does not have to match.\n"
         "\n"
-        "How to use it: one number per layer. Every preset uses [256, 256, 256]; a big bot can use [1024, 768] beside a [1024, 1024, 1024] policy and a shared trunk, about 1.58M parameters for the value part. Each 1024-to-1024 layer is about 1 million parameters.\n"
+        "How to use it: one number per layer. The starters use [512, 512, 512] (a settings file that leaves this out gets their old size, [256, 256, 256]); a big bot can use [1024, 768] beside a [1024, 1024, 1024] policy and a shared trunk, about 1.58M parameters for the value part. Each 1024-to-1024 layer is about 1 million parameters.\n"
         "\n"
         'Watch out for: a bigger value network costs training speed like any other layer, but adds nothing to the bot\'s time in a match. Fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks). If you later start a bot from this one with start_from.parts = "policy", the value network starts afresh anyway.\n'
         "\n"
@@ -556,7 +556,7 @@ MORE: dict[str, str] = {
     "model.residual": (
         "What it does: makes the hidden layers residual blocks: a layer as wide as the one before it adds its result to what it was given (x + layer(x)) instead of replacing it. A deep network can then pass on what earlier layers worked out and each layer only learns a change, which keeps deep, wide networks easier to train. A layer that changes the width (usually each network's first) stays a plain layer.\n"
         "\n"
-        "When to change it: for deep, wide networks such as the GCO starter's (configs/presets/gco_1v1_starter.toml: three layers of 520, 352 and 600; 1152, 768 and 1280 at the design's full size). With the presets' small networks it is not needed.\n"
+        "When to change it: for deep, wide networks such as the GCO starter's (configs/presets/gco_1v1_starter.toml: three layers of 520, 352 and 600; 1152, 768 and 1280 at the design's full size). With the starters' networks (three layers of 512) it is not needed.\n"
         "\n"
         "How to use it: true or false. It needs model.layer_norm = true. It works with FP16 and fused_norm.\n"
         "\n"
@@ -565,13 +565,13 @@ MORE: dict[str, str] = {
         "Measured: the exported bot gives the same answers as training's networks (within 1e-4); how it learns is not measured."
     ),
     "model.input_map": (
-        "What it does: for a bot brought over from another framework (nitro import-rlgym), turns NitroLearn's observation into exactly the numbers its network was trained on: picks each number, rescales it, and standardises and clips it as RLGym-PPO did. The value is how many numbers the network reads; the map itself is kept in the save and the exported bot.\n"
+        "What it does: for a bot brought over from another framework, turns NitroLearn's observation into exactly the numbers its network was trained on: picks each number, rescales it, and standardises and clips it as RLGym-PPO did. The value is how many numbers the network reads; the map itself is kept in the save and the exported bot.\n"
         "\n"
         "When to change it: never by hand. The import writes it; 0 (off) for every other bot.\n"
         "\n"
         "How to use it: leave it as the import wrote it.\n"
         "\n"
-        "Watch out for: fixed once the bot has saves. It cannot be combined with attention or residual networks, and nitro surgery refuses such a bot.\n"
+        "Watch out for: fixed once the bot has saves. It cannot be combined with attention or residual networks, and Change the network's size cannot be used on such a bot.\n"
         "\n"
         "Measured: imported bots choose as the original within 1e-5 on real game states (the import's own check)."
     ),
@@ -589,7 +589,7 @@ MORE: dict[str, str] = {
     "model.fused_norm": (
         "What it does: does each hidden layer's normalisation and ReLU in one step on the graphics card instead of several. The bot learns and plays the same; only the speed changes.\n"
         "\n"
-        "When to change it: turn it on for large networks trained in FP16, such as a 6.2M-parameter bot or a large 1v1 bot (8% faster). Leave it off for the presets' [256, 256, 256] networks.\n"
+        "When to change it: turn it on for large networks trained in FP16, such as a 6.2M-parameter bot or a large 1v1 bot (8% faster). Leave it off for smaller ones: at [256, 256, 256] it was 7% slower in FP16, and the starters' [512, 512, 512] is not measured by itself.\n"
         "\n"
         'How to use it: true or false. It needs model.layer_norm = true and model.activation = "relu" or "leaky_relu". It is not fixed: saves are the same with or without it, so you can switch it between a stop and a resume.\n'
         "\n"
@@ -597,8 +597,8 @@ MORE: dict[str, str] = {
         "\n"
         "Measured (on our test machine):\n"
         "- 4x1024 networks in FP16: 11% faster than an earlier FP16 LayerNorm (126,552 to 140,327 agent steps a second), which was itself 8% faster than the usual one there.\n"
-        "- Presets' networks in FP32: no measurable difference.\n"
-        "- Presets' networks in FP16: 7% slower.\n"
+        "- [256, 256, 256] networks in FP32: no measurable difference.\n"
+        "- [256, 256, 256] networks in FP16: 7% slower.\n"
         "- Its graphics-card tests matched normal LayerNorm and ReLU in every shape tested.\n"
         "- A 1v1 network in FP16 (shared [1024], policy and value [1024, 512, 512]), self-play on: 8.0% faster than that earlier FP16 LayerNorm (287,116 to 310,119 agent steps a second; runs within 2.7%)."
     ),
@@ -621,7 +621,7 @@ MORE: dict[str, str] = {
         'How to use it: one of "relu", "leaky_relu", "gelu" or "tanh".\n'
         "\n"
         "Watch out for:\n"
-        '- "gelu" cannot be exported: nitro export only supports "relu", "leaky_relu" and "tanh", so a "gelu" bot cannot become an RLBot bot.\n'
+        '- "gelu" cannot be exported: Make RLBot bot only works with "relu", "leaky_relu" and "tanh", so a "gelu" bot cannot become an RLBot bot.\n'
         '- model.fused_norm needs "relu" or "leaky_relu".\n'
         "- Transfer learning (start_from) needs both bots to use the same one.\n"
         "- Fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks).\n"
@@ -629,7 +629,7 @@ MORE: dict[str, str] = {
         'Measured: none of the other choices has been compared with "relu" in this project; not measured.'
     ),
     "model.encoder": (
-        'What it does: decides how the bot reads the other cars. "mlp" is the plain network every preset uses. "attention" adds a front end where the bot\'s car looks at each other car through one shared set of weights, so a lesson about one opponent carries over to the others. "attention_communication" first lets the cars, the ball and the own car look at each other, inside one bot\'s network. "transformer": the own car, the ball, every other car (and optionally every pad) are tokens that all look at each other, block after block. All three read any number of cars, so the exported bot, nitro watch and nitro eval play any game size, even far beyond the trained one (how well there is not measured).\n'
+        'What it does: decides how the bot reads the other cars. "mlp" is the plain network every preset uses. "attention" adds a front end where the bot\'s car looks at each other car through one shared set of weights, so a lesson about one opponent carries over to the others. "attention_communication" first lets the cars, the ball and the own car look at each other, inside one bot\'s network. "transformer": the own car, the ball, every other car (and optionally every pad) are tokens that all look at each other, block after block. All three read any number of cars, so its RLBot bot, Watch it play and the tests against saves play any game size, even far beyond the trained one (how well there is not measured).\n'
         "\n"
         "When to change it: for 2v2 and 3v3 bots. Not 1v1: the ball-touch result says plain network there.\n"
         "\n"
@@ -769,7 +769,7 @@ MORE: dict[str, str] = {
         "\n"
         'When to change it: only with model.encoder = "transformer", when you want to try whether the bot plans its boost better with the pads as tokens. Other networks ignore it.\n'
         "\n"
-        'How to use it: true or false; false is the default. nitro watch then shows "the boost pads" in the bot\'s "Looking at" list, all pads together.\n'
+        'How to use it: true or false; false is the default. Watch it play then shows "the boost pads" in the bot\'s "Looking at" list, all pads together.\n'
         "\n"
         "Watch out for: 34 more tokens in every block, so training is much slower (a 3v3 game goes from 7 tokens to 41, and every token looks at every other). For a transformer bot it is fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks).\n"
         "\n"
@@ -780,7 +780,7 @@ MORE: dict[str, str] = {
         "\n"
         'When to change it: only with model.encoder = "transformer", to try the summary token. Other networks ignore it.\n'
         "\n"
-        'How to use it: "own_car" (the default) or "summary". In nitro watch the summary token\'s own share shows as "nothing".\n'
+        'How to use it: "own_car" (the default) or "summary". In Watch it play the summary token\'s own share shows as "nothing".\n'
         "\n"
         "Watch out for: the summary token is one more token in every block, so it costs a little speed. For a transformer bot it is fixed once the bot has saves: change it by making a new bot from this one (settings only; transfer learning needs the same networks).\n"
         "\n"
@@ -791,20 +791,20 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: before the bot's first start, whenever you change your mind: for example to compare a bot started from your trained one with one started from scratch on the same settings.\n"
         "\n"
-        "How to use it: the switch at the top of the Settings tab (Transfer learning). New bot from this one switches it on when its box is ticked and off when not, and names the bot it was made from either way. The start button says what will happen: Start from my-bot, or Start training from scratch.\n"
+        "How to use it: the switch at the top of the Settings tab (Transfer learning). New bot from this one switches it on when its box is ticked and off when not, and names the bot it was made from either way. The start button says what will happen: Start from my-bot, or Start training.\n"
         "\n"
-        "Watch out for: the transfer happens once, at the first start. After the first save the bot has its own networks and every later start carries on from them (Carry on training), so this can no longer change. Off also wins over a bot named in the run's run.json by nitro train --from.\n"
+        "Watch out for: the transfer happens once, at the first start. After the first save the bot has its own networks and every later start carries on from them (Carry on training), so this can no longer change. Off wins over whatever bot is named.\n"
         "\n"
         "Measured: nothing to measure; tested for working: on, the run starts from the other bot's networks; off, from scratch."
     ),
     "start_from.run": (
         "What it does: names the bot a new bot starts from, taking its trained networks instead of random ones (transfer learning, with start_from.enabled on). The new bot is its own run with its own saves; the old one is left untouched.\n"
         "\n"
-        'When to change it: to carry a trained bot into a new game size, new start states, new learning settings, or new rewards, without starting from zero. The dashboard\'s "New bot from this one" fills it in, and nitro train --from does it from the command line.\n'
+        'When to change it: to carry a trained bot into a new game size, new start states, new learning settings, or new rewards, without starting from zero. The dashboard\'s "New bot from this one" fills it in.\n'
         "\n"
         "How to use it: in the Settings tab, pick another bot with a save from the list. In the file: the other run's name (its folder in runs), or the path of a run or of one of its saves. Pick the save with start_from.at and what to take with start_from.parts. With env.obs_team_size the same in both, a 1v1 bot can start a 3v3 run; with an attention network (the same encoder in both) any size can start any other, whatever the rooms.\n"
         "\n"
-        "Watch out for: both bots must have the same network sizes, layer_norm, activation and observation, or the run is refused before training with every difference named. Only a brand-new run reads this; a resumed bot keeps its own networks. It cannot be used with [pretrain]. The optimizer's memory, the self-play pool and the step count start afresh.\n"
+        "Watch out for: both bots must have the same network sizes, layer_norm, activation and observation, or the run is refused before training with every difference named. The starters now have 3 layers of 512 (3 of 256 up to version 1.0.9), so a new starter bot does not fit an older one: use New bot from this one on the older bot instead, which keeps its size; New bot from this one takes the older bot's sizes by itself. Only a brand-new run reads this; a resumed bot keeps its own networks. It cannot be used with [pretrain]. The optimizer's memory, the self-play pool and the step count start afresh.\n"
         "\n"
         "Measured: tested for working. Whether starting from a trained bot reaches further than training from scratch is not measured."
     ),
@@ -813,7 +813,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: when the newest save is not the one you want, for example because the bot got worse later in its run, or you want to branch off from an earlier point.\n"
         "\n"
-        "How to use it: in the Settings tab, pick one of the other bot's saves from the list. In the file: the save's agent-step count, which is the folder name in that run's checkpoints folder. 0 (the default) means its newest save at the moment this bot starts. New bot from this one writes the newest save's steps, so the copy starts from the save you saw even if the other bot trains on. From the command line, nitro train --from my-bot --from-at STEPS does the same. If the number does not match a save, the run is refused and names the saves that exist.\n"
+        "How to use it: in the Settings tab, pick one of the other bot's saves from the list. In the file: the save's agent-step count, which is the folder name in that run's checkpoints folder. 0 (the default) means its newest save at the moment this bot starts. New bot from this one writes the newest save's steps, so the copy starts from the save you saw even if the other bot trains on. If the number does not match a save, the run is refused and names the saves that exist.\n"
         "\n"
         "Watch out for: a run keeps only its newest few saves plus milestones (run.keep_checkpoints, run.milestone_steps), so an older step count may already have been deleted. Like the rest of [start_from], it is only read when a new bot starts.\n"
         "\n"
@@ -888,7 +888,7 @@ MORE: dict[str, str] = {
     "ppo.policy_lr": (
         "What it does: how big a step the policy network (the part that picks actions) takes each time it learns. Higher learns faster but risks updates that overshoot and undo what the bot knew.\n"
         "\n"
-        "When to change it: if warnings say an update moved the policy much more than usual, lower it. The default, 4.5e-4, measured better than 1.5e-4 (below).\n"
+        "When to change it: if warnings say an update moved the policy much more than usual, lower it. The default, 4.5e-4, measured better than 1.5e-4 (below; with [256, 256, 256] networks, and still to be checked with the starters' [512, 512, 512]).\n"
         "\n"
         "How to use it: 4.5e-4 by default; big networks often use 1e-4 to 2e-4 (the GCO starter uses 1.5e-4 with Muon).\n"
         "\n"
@@ -973,7 +973,7 @@ MORE: dict[str, str] = {
         "\n"
         'How to use it: default 0.035, a common value, used by all presets. The randomness it multiplies runs from 0 (always the same choice) to 1 (all choices equally likely); entropy_normalization decides what counts as all choices, and with "all" the same number is a weaker bonus.\n'
         "\n"
-        "Watch out for: its strength is relative to the size of the advantages. A practice-task comparison (nitro ab) scores the bot sampled, which by itself favours the less random setting: add --also-likeliest, or --likeliest-decides, to score it as the RLBot bot plays.\n"
+        "Watch out for: its strength is relative to the size of the advantages. A practice-task comparison (Tools tab) scores the bot sampled, which by itself favours the less random setting: the RLBot bot plays its likeliest action instead.\n"
         "\n"
         "Measured: not compared here; a widely used value."
     ),
@@ -1035,7 +1035,7 @@ MORE: dict[str, str] = {
         "When to change it: for a goal-only bot (the GCO starter uses 0.5), where nothing else stops the bot from becoming certain of its choices before it has found its first goals. A goal-only bot that beat Nexto was credited to such a controller; the design gave no target, so 0.5 is a guess (a shaped-reward run with the usual bonus settled near 0.55).\n\n"
         "How to use it: a number between 0 and 1; 0 = off (the bonus stays ppo.entropy). The bonus moves at ppo.entropy_target_rate and stays between ppo.entropy_target_min x ppo.entropy (ppo.entropy / 100 by default) and 10 x ppo.entropy. The entropy_coef chart shows it.\n\n"
         "Watch out for: needs ppo.entropy above 0. A resumed run carries on from the bonus it had reached. "
-        "A practice-task comparison (nitro ab) scores the bot sampled, which by itself favours the less random setting: add --also-likeliest, or --likeliest-decides, to score it as the RLBot bot plays.\n\n"
+        "A practice-task comparison (Tools tab) scores the bot sampled, which by itself favours the less random setting: the RLBot bot plays its likeliest action instead.\n\n"
         "Measured: moves the bonus the right way in tests; how it learns is not measured."
     ),
     "ppo.entropy_target_rate": (
@@ -1253,7 +1253,7 @@ MORE: dict[str, str] = {
         "\n"
         'When to change it: if the bot\'s rating against its past versions stops rising, the training warning itself suggests trying "hardest". Otherwise keep the default.\n'
         "\n"
-        "How to use it: the draw is repeatable: it depends on the run's seed and the save number, so a resumed run meets the same past versions a straight run would. Compare rules between saves with nitro eval.\n"
+        "How to use it: the draw is repeatable: it depends on the run's seed and the save number, so a resumed run meets the same past versions a straight run would. Compare rules between saves with Test against older saves (Tools tab).\n"
         "\n"
         "Watch out for: the rules that lean hard on the strongest versions can give the bot mostly lost games.\n"
         "\n"
@@ -1264,7 +1264,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: lower it on a short run if you want to hear about a stall sooner. Raise it if the warning appears during slow but normal stretches. Set 0 to never warn. It only works while self-play is on.\n"
         "\n"
-        'How to use it: the default is 500 million agent steps. The warning suggests what to look at next: watch the bot play (nitro watch), try selfplay.matchmaking = "hardest", or lower the learning rates.\n'
+        'How to use it: the default is 500 million agent steps. The warning suggests what to look at next: watch the bot play, try selfplay.matchmaking = "hardest", or lower the learning rates.\n'
         "\n"
         "Watch out for: ratings move only on games that end in a goal; a game that ends without one says nothing about who is better. So a run with few goals against past versions moves its rating slowly. Treat the warning as a reason to look, not as proof.\n"
         "\n"
@@ -1280,8 +1280,8 @@ MORE: dict[str, str] = {
     "opponents.bot": (
         "What it does: names the RLBot bot: its RLBot v5 bot.toml file, or the folder holding it. NitroLearn reads the bot's name, the command that starts it and its folder from that file, and starts the program the way RLBot would.\n\n"
         "When to change it: whenever you want to train against a different RLBot bot.\n\n"
-        "How to use it: point it at the bot's folder (for example your RLBot bot pack's Element folder, or a bot you exported with nitro export). Relative paths are read from where the settings file is. The bot's run_command is used on Windows (run_command_linux elsewhere). RLBot v4 bots (bot.cfg) are not supported.\n\n"
-        "Watch out for: check the bot's command before using it: a NitroLearn bot whose command records matches (--record, --log) is refused, so copies do not write simulated games next to real match recordings. A bot that loads a big network takes longer to start; see opponents.start_seconds.\n\n"
+        "How to use it: point it at the bot's folder (for example your RLBot bot pack's Element folder, or a bot you made with Make RLBot bot). Relative paths are read from where the settings file is. The bot's run_command is used on Windows (run_command_linux elsewhere). RLBot v4 bots (bot.cfg) are not supported.\n\n"
+        "Watch out for: check the bot's command before using it: a NitroLearn bot that saves its matches is refused, so copies do not write simulated games next to real match recordings. A bot that loads a big network takes longer to start; see opponents.start_seconds.\n\n"
         "Measured: not measured."
     ),
     "opponents.answer_ms": (
@@ -1333,7 +1333,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: switch it on and keep the defaults (a phase every 5 billion steps, 200 million to 1.5 billion long, 15% of the games against the newest 3 exploiters). It needs an opposing team (env.opponents = true); self-play may be on or off. Each exploiter has its own folder (metrics.csv, report.html) under the bot's exploiters folder. When a phase ends, the console, its report and the bot's page say how much it beat the bot, e.g. \"Exploiter 2 took 63% of the goals against the bot (59-67%)\".\n"
         "\n"
-        "Watch out for: the bot does not learn while an exploiter trains. Stop and --steps are safe in either phase: the next start carries on exactly. Switching exploiters off during a phase leaves that exploiter unfinished; each start says so.\n"
+        "Watch out for: the bot does not learn while an exploiter trains. Stop is safe in either phase: the next start carries on exactly. Switching exploiters off during a phase leaves that exploiter unfinished; each start says so.\n"
         "\n"
         "Measured: not measured. Tests check the phases, who learns, the early end, the cap, the discard, the exact resume and the metrics; whether it makes a better bot is not measured yet: only full games could show it."
     ),
@@ -1485,7 +1485,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: when you want a bot to start from human-like play instead of random flailing.\n"
         "\n"
-        "How to use it: after the copy is saved you can watch it, export it, or try rewards on it with nitro reward-check (the Rewards tab's Try these rewards). The next Start trains from it: the copied policy plus a fresh value network. For thousands of replays, also set pretrain.batch_replays.\n"
+        "How to use it: after the copy is saved you can watch it, export it, or try rewards on it (Rewards tab, Try these rewards). The next Start trains from it: the copied policy plus a fresh value network. For thousands of replays, also set pretrain.batch_replays.\n"
         "\n"
         "Watch out for: only a new bot reads this; a resumed bot keeps its own networks. It cannot be used together with start_from.run, since both choose what the bot starts from.\n"
         "\n"
@@ -1598,7 +1598,7 @@ MORE: dict[str, str] = {
         "Measured: not measured as a learning comparison; checked working with the real converter."
     ),
     "pretrain.new_only": (
-        "What it does: in the large replay mode, skips every replay that was already converted on this PC by an earlier copy or the converter. These are listed in the project's replays folder (sizes.txt). So a copy that carries on another copy learns only from new replays.\n"
+        "What it does: in the large replay mode, skips every replay that was already converted on this PC by an earlier copy or the converter, and every downloaded game an earlier copy took. These are listed in the project's replays folder (sizes.txt). So a copy that carries on another copy learns only from new replays.\n"
         "\n"
         "When to change it: switch it on together with pretrain.continue_from, so the carried-on copy does not learn the same replays twice.\n"
         "\n"
@@ -1736,7 +1736,7 @@ MORE: dict[str, str] = {
         "\n"
         'How to use it: a list of 2 to 8 bot names (their folders in the runs folder), e.g. ["kickoff", "dribble"]. Each model is taken from its newest save and copied into this bot\'s saves, so it never needs those bots again. They must all decide at this bot\'s tick skip.\n'
         "\n"
-        "Watch out for: every model runs at every decision, so training and the exported bot need about as much work as all the models together. Not yet with start_from, replay copying, exploiters, several game sizes or several graphics cards. nitro eval and nitro watch play a multi-model bot at the game size it trained at; in RLBot it also plays a smaller match when its selector has room for it and every model can see it, and otherwise sits still and says why. Fixed once the bot has saves: to change the models, make a new bot.\n"
+        "Watch out for: every model runs at every decision, so training and the exported bot need about as much work as all the models together. Not yet with start_from, replay copying, exploiters, several game sizes or several graphics cards. Watch it play and the tests against saves play a multi-model bot at the game size it trained at; in RLBot it also plays a smaller match when its selector has room for it and every model can see it, and otherwise sits still and says why. Fixed once the bot has saves: to change the models, make a new bot.\n"
         "\n"
         "Measured: not measured in this version. How well a multi-model bot plays is for your own games to show."
     ),
@@ -1899,7 +1899,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: late in a bot's training, when it has stopped improving or plays oddly against people, to mix some real play back in. It can also be on from the start.\n"
         "\n"
-        "How to use it: convert replays of the bot's game size first (nitro convert-replays, or the Converted replays card on the Resources page; they go into the project's replays\\store). Then switch this on in the bot's Replays in training tab, keep share at 0.2 and lr at 3e-5 to begin with, and Apply (or Start). The bot carries on from its newest save: its steps, its own optimizer and everything else stay as they were; only the copy steps are new. The same tab, the console report's Replays line and the replay_mix columns in metrics.csv show the copy loss and how often the bot's first choice is the player's.\n"
+        "How to use it: convert replays of the bot's game size first (the Converted replays card on the Resources page; they go into the project's replays\\store). Then switch this on in the bot's Replays in training tab, keep share at 0.2 and lr at 3e-5 to begin with, and Apply (or Start). The bot carries on from its newest save: its steps, its own optimizer and everything else stay as they were; only the copy steps are new. The same tab, the console report's Replays line and the replay_mix columns in metrics.csv show the copy loss and how often the bot's first choice is the player's.\n"
         "\n"
         "Watch out for: without any converted replays of the bot's size it says so at the start, at each save and in its report, and trains as usual. While a value warm-up holds the policy still, no copy steps are taken. Each copy step takes about as long as a learning step of minibatch decisions, so an update takes a little longer.\n"
         "\n"
@@ -1961,15 +1961,15 @@ MORE: dict[str, str] = {
         "Measured: nothing measured yet."
     ),
     "wandb.enabled": (
-        "What it does: also sends the run's numbers to Weights & Biases (wandb.ai): every metrics.csv column, all settings and the PC's CPU and graphics-card use. Training, copies of replays (round by round) and nitro pretrain all send. Practice tasks, nitro ab and nitro eval never do. The local metrics.csv and report stay the same.\n"
+        "What it does: also sends the run's numbers to Weights & Biases (wandb.ai): every metrics.csv column, all settings and the PC's CPU and graphics-card use. Training, copies of replays (round by round) all send. Practice tasks, comparisons and tests against saves never do. The local metrics.csv and report stay the same.\n"
         "\n"
         "When to change it: when you want charts in the browser, from any device, or several runs side by side.\n"
         "\n"
-        "How to use it: make a free W&B account and log in once on the PC with wandb login. The key stays with W&B, never in the settings. A resumed run continues the same W&B run, because its id is kept in the run folder. nitro wandb <run> uploads what was kept offline and sends anything older runs never sent.\n"
+        "How to use it: make a free W&B account and log in once on this PC with Log in to W&B on this page. The key stays with W&B, never in the settings. A resumed run continues the same W&B run, because its id is kept in the run folder. Send its charts uploads what was kept offline and sends anything older runs never sent.\n"
         "\n"
         "Watch out for: while a run sends, W&B's helper program uses a port on this PC that only this PC can reach. If online sending cannot start (no internet, not logged in), the run falls back to offline with a warning and keeps training.\n"
         "\n"
-        "Measured: no speed measurement. Checked for working: nitro wandb sent the charts of two large copies (75 and 63 rounds)."
+        "Measured: no speed measurement. Checked for working: sending what was missing sent the charts of two large copies (75 and 63 rounds)."
     ),
     "wandb.project": (
         "What it does: the W&B project the run's charts go into. A project is like a folder on wandb.ai that holds runs you want to compare.\n"
@@ -2075,7 +2075,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: use offline when the PC has no internet, or when you do not want anything sent during training. Online is the normal choice.\n"
         "\n"
-        "How to use it: to upload an offline run later, use nitro wandb <run>. It uploads what W&B kept offline, in order, and sends whatever the run has not sent yet, nothing twice. That command is not meant for a run that is training at the same time.\n"
+        "How to use it: to upload an offline run later, use Send its charts. It uploads what W&B kept offline, in order, and sends whatever the run has not sent yet, nothing twice. It is not meant for a bot that is training at the same time.\n"
         "\n"
         "Watch out for: even in online mode, a run that cannot reach W&B falls back to offline with a warning instead of stopping. When logged in but with the network off, that took about 45 seconds on the test before training went on.\n"
         "\n"
@@ -2086,7 +2086,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: when the bot farms one reward and ignores the rest, or never bothers with a behaviour you want.\n"
         "\n"
-        "How to use it: what matters is how the rewards compare with each other. The presets start from a common mix, for example goal 150, strong_touch 60, velocity_player_to_ball 4, air 0.25. Rewards paid every step are scaled automatically with tick_skip, so the same weight means the same at any tick skip. The Rewards tab ranks each reward's share of all reward paid. Try these rewards (nitro reward-check) shows what each would pay a frozen bot before you train.\n"
+        "How to use it: what matters is how the rewards compare with each other. The presets start from a common mix, for example goal 150, strong_touch 60, velocity_player_to_ball 4, air 0.25. Rewards paid every step are scaled automatically with tick_skip, so the same weight means the same at any tick skip. The Rewards tab ranks each reward's share of all reward paid. Try these rewards shows what each would pay a frozen bot before you train.\n"
         "\n"
         "Watch out for: training warns when one reward is over 90% of all reward paid. A reward that pays little to the bot now can still grow into the one it farms. Edits wait for Apply, which saves the bot and restarts it with them.\n"
         "\n"
@@ -2177,7 +2177,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: to give the bot practice in the situations real games actually produce. Top community bots such as Necto and Seer started about 70% of their games from real moments.\n"
         "\n"
-        "How to use it: bundled = true uses RocketSim's recordings (119 MB, downloaded once from RocketSim's GitHub the first time a run needs them; nitro fetch-recordings gets them ahead, and without internet the run stops and says so); files lists your own (.rlpr files, wildcards allowed, read from where the settings file is). air_bias from 0 to 10 makes high moments likelier: 10 draws a ceiling-high moment 11 times as often. The presets' example is weight 2 beside kickoff 1, so two games in three start from a recording.\n"
+        "How to use it: bundled = true uses RocketSim's recordings (119 MB, downloaded once from RocketSim's GitHub the first time a run needs them; they are downloaded by themselves the first time; without internet the run stops and says so); files lists your own (.rlpr files, wildcards allowed, read from where the settings file is). air_bias from 0 to 10 makes high moments likelier: 10 draws a ceiling-high moment 11 times as often. The presets' example is weight 2 beside kickoff 1, so two games in three start from a recording.\n"
         "\n"
         "Watch out for: the teams are worked out from the kickoffs, so a recording without a kickoff is refused, and one with too few cars per team for your game size is left out. Jump and flip state is not carried over. Half the moments are turned around so both ends of the field are used.\n"
         "\n"
@@ -2188,7 +2188,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: a lesson works through stages, from the start closest to the move to the furthest. The check made the closest ones from the specialist's own successful attempts: half a second, one, two and four seconds before the move. The bot stays at a stage until it does the move there almost as often as the specialist (graduate at), over enough games (min games). Then it moves one stage further back. The pull fades by itself as the bot gets good at a stage, and comes back at full strength at each new stage. After the last stage the lesson graduates: its games become rarer but never stop (after graduating).\n"
         "\n"
-        "When to change it: add a lesson for a move your bot does not find on its own. Packages are made with nitro specialist package and must be checked once (nitro specialist check) before they can teach.\n"
+        "When to change it: add a lesson for a move your bot does not find on its own. Make a specialist makes a package, and Check this specialist must be pressed once before it can teach.\n"
         "\n"
         "Watch out for: other games are untouched: the bot's own rewards and starts still decide everything outside lesson games. A specialist with another tick skip can teach, but one with the bot's own tick skip teaches best.\n"
         "\n"
@@ -2338,9 +2338,9 @@ MORE: dict[str, str] = {
         "Measured: nothing to measure."
     ),
     "specialist.what": (
-        "What it does: a specialist is a small NitroLearn bot trained for one move (a flip reset, a Mawkzy flick, a musty) from starts made for that move, and nothing else. A specialist package is a folder with that bot's settings and network, how to tell that the move happened (a success reward and how much it must pay), and optionally its stages and recommended rewards. Packages live in NitroLearn's specialists folder (nitro specialist list).\n"
+        "What it does: a specialist is a small NitroLearn bot trained for one move (a flip reset, a Mawkzy flick, a musty) from starts made for that move, and nothing else. A specialist package is a folder with that bot's settings and network, how to tell that the move happened (a success reward and how much it must pay), and optionally its stages and recommended rewards. Packages live in NitroLearn's specialists folder, and the Lessons tab lists them.\n"
         "\n"
-        "How to use it: train a small bot on the move (the Mawkzy flick specialist preset is one), then package it with nitro specialist package and check it with nitro specialist check; only a checked package can teach. nitro specialist import adds a package someone else made. Then add it on a bot's Lessons tab. docs/guide/lessons.md walks through it.\n"
+        "How to use it: train a small bot on the move (the Mawkzy flick specialist preset is one), then press Make a specialist and Check this specialist; only a checked package can teach. Add a specialist takes a package someone else made. Then add it on a bot's Lessons tab. docs/guide/lessons.md walks through it.\n"
         "\n"
         "Watch out for: only NitroLearn bots can be specialists, with tick skip 4 or 8 and the 90 original actions. A specialist that played 2v2 can only teach bots whose games are at least 2v2.\n"
         "\n"
@@ -2351,7 +2351,7 @@ MORE: dict[str, str] = {
         "\n"
         "When to change it: run it once after importing or making a package, and again whenever its files change (the page says so).\n"
         "\n"
-        "How to use it: nitro specialist check <name>; it takes a minute or two and prints its results. A package must be checked before it can teach.\n"
+        "How to use it: Check this specialist on the Lessons tab; it takes a minute or two and prints its results. A package must be checked before it can teach.\n"
         "\n"
         "Watch out for: a specialist that never does the move from its first stage cannot teach: check its success reward and min pay. Automatic stages it rarely passes from are left out, with a note.\n"
         "\n"
@@ -2524,7 +2524,7 @@ NERD: dict[str, str] = {
         'collision_meshes = "D:/rocket league meshes"   # the folder that holds soccar/, not soccar itself\n'
         "```\n"
         "\n"
-        "`nitro doctor` checks each file against the known meshes by its hash (a fingerprint of the file's bytes), so a wrong or damaged file is named instead of giving odd physics."
+        "Check this PC checks each file against the known meshes by its hash (a fingerprint of the file's bytes), so a wrong or damaged file is named instead of giving odd physics."
     ),
     "run.seed": (
         "Every random choice in a run comes from generators started from this one number. Each arena gets a generator of its own, made from the seed and the arena's number, so how the games run does not depend on how many processor threads step them. The network's starting weights, the order of the samples in each learning step and the sampled actions come from PyTorch's generator, also seeded from it.\n"
@@ -2619,7 +2619,7 @@ NERD: dict[str, str] = {
         "The speed-up comes from the matrix products: for an n-by-n layer a pass costs about 2 x batch x n^2 operations, so big layers gain the most."
     ),
     "run.fp16_sums": (
-        "A matrix product adds up many products of pairs: y = sum over i of a_i x b_i. In FP16 mode PyTorch normally keeps that running sum in FP32. This setting lets the card keep it in FP16 (torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction), which many GeForce cards do twice as fast. Each addition then rounds to about 3 significant digits, so a sum of n terms can drift by roughly sqrt(n) x 0.001 of its size.\n"
+        "A matrix product adds up many products of pairs: y = sum over i of a_i x b_i. In FP16 mode PyTorch normally keeps that running sum in FP32. This setting lets the card keep it in FP16 (torch.backends.cuda.matmul.allow_fp16_accumulation), which many GeForce cards do twice as fast. Each addition then rounds to about 3 significant digits, so a sum of n terms can drift by roughly sqrt(n) x 0.001 of its size.\n"
         "\n"
         "```toml\n"
         "[run]\n"
@@ -2723,7 +2723,7 @@ NERD: dict[str, str] = {
         "Each compaction halves the rows, so a run that keeps growing is compacted again later. Columns written only now and then can lose some of their rows."
     ),
     "run.auto_restart": (
-        "`nitro train` / `nitro resume` becomes a keeper process that runs the trainer as its child (`nitro resume <bot>`). A child that ends with any exit code but 0 is started again from the newest save after 30 seconds, exactly as a resume. The dashboard's Stop, Ctrl+C and a run reaching --steps end the keeper.\n"
+        "The start becomes a keeper process that runs the trainer as its child. A child that ends with an error is started again from the newest save after 30 seconds, exactly as a resume. Stop and save, and a run that did the steps asked for, end the keeper.\n"
         "\n"
         "```toml\n"
         "[run]\n"
@@ -2731,7 +2731,7 @@ NERD: dict[str, str] = {
         "auto_restart_limit = 3\n"
         "```\n"
         "\n"
-        "While it runs, keep_going.json in the bot's folder says so, and a start-up entry (Windows: a shortcut in the Startup folder; Linux: ~/.config/autostart) runs `nitro carry-on --runs <folder>` at log-in, which starts every bot that was kept training. The entry is recorded in .tools/shortcuts.json, so uninstalling removes it."
+        "While it runs, keep_going.json in the bot's folder says so, and a start-up entry (Windows: a shortcut in the Startup folder; Linux: ~/.config/autostart) starts NitroLearn's keeper at log-in, which starts every bot that was kept training. The entry is recorded in .tools/shortcuts.json, so uninstalling removes it."
     ),
     "run.auto_restart_limit": (
         "A crash after a new save since the trainer's last start counts 0; each crash without one counts 1 more. When the count passes the limit the keeper stops and the bot's page shows why (the trainer's last console line).\n"
@@ -3283,7 +3283,7 @@ NERD: dict[str, str] = {
         'run = "my-first-bot"\n'
         "```\n"
         "\n"
-        "The same as `nitro train <settings> --from my-first-bot`."
+        "New bot from this one fills it in."
     ),
     "start_from.at": (
         "Saves are named by their agent steps (checkpoints/<steps>). 0 picks the newest save at the moment this bot starts; a number picks that save.\n"
@@ -3919,7 +3919,7 @@ NERD: dict[str, str] = {
         "```"
     ),
     "run.skills_every": (
-        "After every N-th save (counted from the run's start), training calls the skills battery of nitro skills on that save with seed 1000001 and run.skills_games situations per skill, on the training device, inside torch.random.fork_rng so training's random draws are untouched. Rows go to skills.csv, the weakness maps to weakness.json. An exception is logged and training continues."
+        "After every N-th save (counted from the run's start), training plays the skill check on that save with seed 1000001 and run.skills_games situations per skill, on the training device, inside torch.random.fork_rng so training's random draws are untouched. Rows go to skills.csv, the weakness maps to weakness.json. An exception is logged and training continues."
         "\n"
         "```toml\n"
         "[run]\n"
@@ -4275,7 +4275,7 @@ NERD: dict[str, str] = {
         "```"
     ),
     "wandb.enabled": (
-        "Each iteration's metrics.csv row is also sent with wandb.log, and the settings with wandb.config. The run keeps training if the internet drops; `nitro wandb <bot>` uploads what is missing later.\n"
+        "Each iteration's metrics.csv row is also sent with wandb.log, and the settings with wandb.config. The run keeps training if the internet drops; Send its charts uploads what is missing later.\n"
         "\n"
         "```toml\n"
         "[wandb]\n"

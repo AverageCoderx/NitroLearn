@@ -28,6 +28,7 @@ _LOGO_MARK = "<!--LOGO-->"
 _NOTICE_MARK = "<!--NOTICES-->"
 # NitroLearn's folder, where its LICENSE is.
 _PROJECT = Path(__file__).resolve().parents[3]
+_FAVICON_MARK = "<!--FAVICON-->"
 ARENA_FILE = "arena.js"
 # In a run folder while its live window is open: that window's page, with the arena's meshes inside.
 LIVE_PAGE = "live.html"
@@ -151,6 +152,7 @@ def page(data: dict[str, Any], *, arena: str | None = None, arena_src: str | Non
     """The viewer page showing `data` (a recording, `nitro.watch`'s page data). `arena` is `arena_blob`'s
     text to put inside the page; `arena_src` the address of a script file holding `arena_script`'s text."""
     text = (WEB / "viewer.html").read_text(encoding="utf-8").replace(_NOTICE_MARK, notice_comment(), 1)
+    text = text.replace(_FAVICON_MARK, brand.favicon(), 1)
     for mark, part in zip(_MARKS, (guard(), style(), markup(), three(), script()), strict=True):
         text = text.replace(mark, part, 1)
     if arena is not None:

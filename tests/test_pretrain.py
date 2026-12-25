@@ -305,7 +305,7 @@ def test_pretrain_copies_the_replays_once_and_the_run_starts_from_the_copy(
     heard: list[str] = []
     changed = dataclasses.replace(config, pretrain=dataclasses.replace(config.pretrain, passes=1))
     pretrain.start_source(changed, fresh, heard.append)
-    assert len(calls) == 2 and heard[0].startswith("The [pretrain] settings or the networks changed")
+    assert len(calls) == 2 and heard[0].startswith("The replay settings or the networks changed")
     slower = dataclasses.replace(changed, env=dataclasses.replace(changed.env, tick_skip=4, action_delay=3))
     pretrain.start_source(slower, fresh, heard.append)
     assert len(calls) == 3, "the labels depend on the tick skip, so the copy is made again"

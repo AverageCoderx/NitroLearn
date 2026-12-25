@@ -1,4 +1,4 @@
-"""The dashboard opens fast with many bots: its first page and the Garage read each bot's metrics from the
+"""The dashboard opens fast with many bots: its first page and the Bots page read each bot's metrics from the
 file's two ends and a few small reads (a long file read whole took seconds a bot, 265 s for 155 bots), never
 read a save with PyTorch, and show the same numbers as reading the whole file does."""
 
@@ -42,7 +42,7 @@ def old_newest(folder: RunFolder) -> dict[str, float]:
 
 
 def old_reward_points(folder: RunFolder, points: int = garage.POINTS) -> list[float]:
-    """The Garage's reward line as it was read before: rows picked evenly by number from the whole file."""
+    """The Bots page's reward line as it was read before: rows picked evenly by number from the whole file."""
     m = bots.metrics(folder)
     if not m.count or "reward_per_step" not in m.columns:
         return []
@@ -134,6 +134,13 @@ def test_a_long_runs_reward_line_is_spread_through_the_file_first_row_to_newest(
     assert garage.reward_points(folder)[-1] == 0.001 * (count + 1), "read again once the file grew"
 
 
+def mean_speed(folder: RunFolder) -> float:
+    lines = folder.metrics.read_text(encoding="utf-8").splitlines()[1:]
+    at = HEADER.index("steps_per_second")
+    newest = [float(line.split(",")[at]) for line in lines[-bots.latest_rounds(len(lines)) :]]
+    return sum(newest) / len(newest)
+
+
 def test_many_bots_open_without_reading_their_metrics_whole_or_loading_a_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -147,6 +154,7 @@ def test_many_bots_open_without_reading_their_metrics_whole_or_loading_a_save(
         made.append(folder)
     make_bot(runs, "fresh")  # no metrics yet
     expected = {f.root.name: (old_newest(f), old_reward_points(f)) for f in made}
+    speeds = {f.root.name: mean_speed(f) for f in made}
     bots._CACHE.clear()  # what the whole-file reads above kept
 
     def whole(folder: RunFolder) -> Any:
@@ -159,18 +167,17 @@ def test_many_bots_open_without_reading_their_metrics_whole_or_loading_a_save(
     shown = api.garage()
     long_bytes = len(long_text.encode())
     line = len(rows(1, 12_000))
-    per_bot = (
-        2 * bots._CHUNK + garage.POINTS * 3 * line
-    )  # the two ends, a few lines a point of the reward line
+    # The two ends, a few lines a point of the reward line, and the newest rounds its speed is the mean of.
+    per_bot = 2 * bots._CHUNK + garage.POINTS * 3 * line + bots.LATEST_ROUNDS * 2 * line
     assert reads.bytes <= 24 * per_bot + 12 * len(short_text.encode()), reads.bytes
     assert reads.bytes < long_bytes, "less than one long file in all"
     home = {b["name"]: b for b in api.home()["bots"]}
-    assert len(home) == 25 and '"name": "bot00"' in page
+    assert len(home) == 25 and '"name":"bot00"' in page
     for name, (row, line) in expected.items():
         b = home[name]
         saves = 2 if int(name[3:]) % 3 else 0
         assert b["agent_steps"] == (int(row.get("agent_steps", 0)) or (saves * 1000))
-        assert b["steps_per_second"] == row.get("steps_per_second")
+        assert b["steps_per_second"] == pytest.approx(speeds[name]), "the mean of the newest rounds"
         assert b["reward_per_step"] == row.get("reward_per_step")
         points = shown["bots"][name]["reward"]
         if int(name[3:]) % 2 == 0:

@@ -1,0 +1,6 @@
+/* emblem(livery, size) in 12_marks.js: two flat parts, each with its colour for both themes. */
+.emblem { flex: none; display: inline-block; width: var(--size); height: var(--size); fill: var(--a-dark); fill-rule: evenodd; }
+.emblem > path + path { fill: var(--b-dark); }
+:root[data-theme="light"] .emblem:not(.on-dark) { fill: var(--a-light); }
+:root[data-theme="light"] .emblem:not(.on-dark) > path + path { fill: var(--b-light); }
+.finder-row .emblem { align-self: center; margin: -4px 0; }

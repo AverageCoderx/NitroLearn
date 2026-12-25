@@ -15,6 +15,7 @@ only write inside the bot's own folders."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import glob
 import hashlib
@@ -27,16 +28,18 @@ import tempfile
 import time
 import tomllib
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from nitro import __version__, rebuild, tracking
+from nitro import __version__, ending, pc_notices, rebuild, tracking
 from nitro.config.loader import ConfigError, parse_toml
 from nitro.config.rewards import Custom, custom_kinds
 from nitro.config.schema import NitroConfig
 from nitro.keeper import FILES as KEEPER_FILES
 from nitro.runs import RunFolder
+from nitro.typed import COMMAND, in_window
 from nitro.viewer import LIVE_PAGE
 
 ROOT = Path(__file__).resolve().parents[2]  # NitroLearn's folder
@@ -63,12 +66,26 @@ _SKIPPED = {
     "recordings",
     "cards",
     "wandb",
+    "emblem.json",
+    "watched.json",
+    ending.FILE,
+    ending.MISHAPS,
+    pc_notices.FILE,
     *_LOGS,
     *KEEPER_FILES,
-}
+}  # emblem.json: nitro.dashboard.livery.AUTO, the emblem picked among the bots here (another computer picks
+# its own); watched.json: nitro.dashboard.watching.WATCHED, when one was watched here
+# The note on a pack whose settings' defaults are not all this NitroLearn's.
+OTHER_CODE = (
+    "the pack was made by a different version of NitroLearn: some settings' defaults may differ here. "
+    "Best to run the same version on both computers (update the older one)"
+)
 _SECTIONS = ("run/", "files/", "rust/", "meshes/")
 _FULL_PATH = re.compile(r"^(/|[A-Za-z]:[\\/]|\\\\)")  # a full path on Linux, macOS or Windows
 _WINDOWS_PATH = re.compile(r"^([A-Za-z]:[\\/]|\\\\)")  # one on Windows: a drive letter, or \\server\share
+
+
+UPDATE_FIRST = "Update NitroLearn here first, then add the bot again."
 
 
 class PackError(ValueError):
@@ -330,7 +347,9 @@ def pack(
             f"({config.start_from.source}): start it here until its first save (a few minutes), then pack it"
         )
     if (not saves and config.pretrain.enabled) or folder.copy_so_far() is not None:
-        raise PackError(f"{run.name} has not finished copying its replays: do that here first ([pretrain])")
+        raise PackError(
+            f"{run.name} has not finished copying its replays: let it finish here first, then pack it"
+        )
     files, notes = data_files(folder, config)
     missing = missing_rust_files(config)
     if missing:
@@ -344,7 +363,8 @@ def pack(
     kept = [newest] if newest is not None and not all_saves else saves
     if len(saves) > len(kept):
         left = len(saves) - len(kept)
-        notes.append(f"{left} older save{'s' if left != 1 else ''} left out (--all-saves packs every save)")
+        how = "" if in_window() else " (--all-saves packs every save)"
+        notes.append(f"{left} older save{'s' if left != 1 else ''} left out{how}")
     if offline := len(tracking.offline_runs(run)):
         sessions = (
             "1 W&B session kept offline stays"
@@ -352,8 +372,9 @@ def pack(
             else f"{offline} W&B sessions kept offline stay"
         )
         notes.append(
-            f"{sessions} on this computer (W&B's own files name its folders and user): send them from here "
-            f"with nitro wandb {run.name}"
+            f"{sessions} on this computer (W&B's own files name its folders and user). They are only online "
+            "charts: the bot itself is complete"
+            + ("" if in_window() else f". Send them from here with {COMMAND} wandb {run.name}")
         )
     arena = config.paths.collision_meshes
     here = _Here.of(run, Path(info["settings_dir"]))
@@ -362,7 +383,7 @@ def pack(
     arena_files = _files_of(arena) if meshes and (arena / "soccar").is_dir() else []
     out = out or Path.cwd() / f"{run.name}-{time.strftime('%Y-%m-%d-%H%M')}{SUFFIX}"
     if out.exists():
-        raise PackError(f"{out} already exists: it is kept; pack to another file (--to)")
+        raise PackError(f"{out} already exists: it is kept; pack to another file")
     manifest: dict[str, Any] = {
         "format": FORMAT,
         "nitro_version": __version__,
@@ -419,7 +440,7 @@ def pack(
                 zipped.write(path, f"meshes/{path.relative_to(arena).as_posix()}")
             zipped.writestr(MANIFEST, json.dumps(manifest, indent=1))
         if out.exists():
-            raise PackError(f"{out} appeared while packing: it is kept; pack to another file (--to)")
+            raise PackError(f"{out} appeared while packing: it is kept; pack to another file")
         partial.replace(out)
     finally:
         partial.unlink(missing_ok=True)
@@ -448,7 +469,14 @@ def _newest_readable(saves: list[Path], notes: list[str]) -> Path | None:
     return saves[-1] if saves else None
 
 
-_TEXTS = (".json", ".log", ".csv", ".txt", ".html")  # a bot's files a pack carries as `_carried_text`
+_TEXTS = (
+    ".json",
+    ".jsonl",
+    ".log",
+    ".csv",
+    ".txt",
+    ".html",
+)  # a bot's files a pack carries as `_carried_text`
 
 
 def _carried_save(path: Path, here: _Here, spare: Path) -> Path:
@@ -468,12 +496,15 @@ def _carried_save(path: Path, here: _Here, spare: Path) -> Path:
 
 
 def _carried_text(data: bytes, suffix: str, here: _Here) -> bytes:
-    """A JSON file with `here.value` applied to what it holds, another text with the folders of this
-    computer by their names; as it is when it is neither."""
+    """A JSON file (each line of a .jsonl) with `here.value` applied to what it holds, another text with the
+    folders of this computer by their names; as it is when it is neither."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
+    if suffix == ".jsonl":
+        lines = [_carried_text(line.encode("utf-8"), ".json", here) for line in text.splitlines()]
+        return b"".join(b" ".join(line.split(b"\n")) + b"\n" for line in lines)
     if suffix == ".json":
         try:
             value = json.loads(text)
@@ -521,7 +552,7 @@ def _full_paths(value: Any) -> list[str]:
 def _travelling(info: dict[str, Any]) -> dict[str, Any]:
     """run.json as a pack carries it: without the folders of this computer (where the settings came from,
     where its meshes are), which an unpack sets for the computer it unpacks on."""
-    local = ("settings_dir", "settings_file", "settings_copied", "collision_meshes")
+    local = ("settings_dir", "settings_file", "settings_copied", "settings_written", "collision_meshes")
     return {key: value for key, value in info.items() if key not in local}
 
 
@@ -532,20 +563,24 @@ class Unpacked:
     rust: list[Path]  # the bot's own Rust rewards added here: build them in before it trains
 
 
+# What a damaged zip raises: also a part that says it is packed another way, or encrypted (RuntimeError).
+_DAMAGED = (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError)
+
+
 def _open(archive: Path) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(archive)
-    except zipfile.BadZipFile:
+    except _DAMAGED:
         raise PackError(
-            f"{archive} is not a NitroLearn pack (not a zip file, or not fully downloaded)"
+            f"{archive.name} is not a NitroLearn pack, or it did not arrive whole. Copy or download it again"
         ) from None
 
 
 def _read_manifest(zipped: zipfile.ZipFile, archive: Path) -> dict[str, Any]:
     try:
         found: dict[str, Any] = json.loads(zipped.read(MANIFEST))
-    except (KeyError, ValueError, zipfile.BadZipFile):
-        raise PackError(f"{archive} is not a NitroLearn pack (it has no readable {MANIFEST})") from None
+    except (KeyError, ValueError, *_DAMAGED):
+        raise PackError(f"{archive.name} is not a NitroLearn pack (it has no readable {MANIFEST})") from None
     return found
 
 
@@ -618,12 +653,13 @@ def unpack(
         found = _read_manifest(zipped, archive)
         if found.get("format") != FORMAT:
             raise PackError(
-                f"{archive} is a pack of format {found.get('format')}; this NitroLearn reads {FORMAT}"
+                f"{archive.name} was packed by another version of NitroLearn. Update NitroLearn on both "
+                "computers, then pack it again"
             )
         if _version(found["nitro_version"]) > _version(__version__):
             raise PackError(
-                f"the pack was made by NitroLearn {found['nitro_version']}, newer than this one "
-                f"({__version__}): update NitroLearn here first (git pull, then build it)"
+                f"This bot was packed with NitroLearn {found['nitro_version']}, newer than this one "
+                f"({__version__}). {UPDATE_FIRST}"
             )
         _check(archive, zipped, found)
         notes = _same_code(zipped, found)
@@ -634,8 +670,8 @@ def unpack(
         target = runs / name
         if target.exists() and not replace:
             raise PackError(
-                f"there is already a bot called '{name}' in {runs}: unpack it under another name (--name) "
-                "or with --replace (the bot here is then kept in the runs folder's .replaced)"
+                f"there is already a bot called '{name}' in {runs}. Give this one another name (--name), or "
+                "replace that one with --replace (it is then kept in the runs folder's .replaced)."
             )
         if target.exists() and running(RunFolder(target)) is not None:
             raise PackError(f"{name} is training here: stop it first, then replace it")
@@ -664,6 +700,8 @@ def unpack(
             info["collision_meshes"] = str(meshes)
             info["unpacked"] = found["made"]
             info["pack_id"] = found.get("id")
+            with contextlib.suppress(OSError):  # the emblem it is known by here, if it has one
+                shutil.copyfile(target / "emblem.json", scratch / "emblem.json")
             (scratch / "run.json").write_text(json.dumps(info), encoding="utf-8")
             # The step most likely to fail (Windows refuses to move a folder a program has a file open in)
             # comes first, so a failure changes nothing that other bots use.
@@ -679,7 +717,10 @@ def unpack(
             shutil.rmtree(scratch, ignore_errors=True)
         notes += _install_meshes(zipped, meshes)
         if not (meshes / "soccar").is_dir():
-            notes.append(f"no collision meshes in {meshes} yet: get them with nitro fetch-meshes")
+            notes.append(
+                "The arena files are not here yet, so it cannot train. Open Check this PC and press Get the "
+                "arena files" + ("" if in_window() else f", or type {COMMAND} fetch-meshes")
+            )
         rust, more = _add_rust(zipped, found["rust"], project, target / "rust")
         notes += more
     notes += _replay_folders_gone(target)
@@ -701,14 +742,10 @@ def _same_code(zipped: zipfile.ZipFile, found: dict[str, Any]) -> list[str]:
         unknown = [issue for issue in err.issues if "is not a known setting" in issue.message]
         if unknown:
             raise PackError(
-                f"the pack was made by a newer NitroLearn: '{unknown[0].path}' is not a setting this one "
-                "knows. Update NitroLearn here first (git pull, then build it), so both computers run the "
-                "same version"
+                f"This bot was packed with a newer NitroLearn (it has the setting {unknown[0].path}, which "
+                f"this one does not know). {UPDATE_FIRST}"
             ) from None
-    return [
-        "the pack was made by a different version of NitroLearn: some settings' defaults may differ here. "
-        "Best to run the same version on both computers (update the older one)"
-    ]
+    return [OTHER_CODE]
 
 
 def _write(path: Path, data: bytes) -> None:

@@ -1,0 +1,26 @@
+/* One chart in a large window (31_charts_large.js): as large as the app's window allows. */
+.modal.lc { width: 100%; height: 100%; max-height: none; gap: 10px; }
+.lc-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 20px; }
+.lc-about { flex: 1 1 260px; font-size: 13.5px; }
+.lc-controls { gap: 8px 12px; flex-wrap: wrap; }
+.lc-key { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 26px; min-height: 30px; font-size: 13.5px; }
+.lc-name { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lc-name .who { overflow-wrap: anywhere; }
+.lc-name .num { font-size: 22px; line-height: 1.2; }
+.lc-name i { flex: none; align-self: center; width: 26px; border-top: 3px solid var(--fc); }
+.lc-name.theirs i { border-top: 3px dashed var(--line2); }
+/* The other bot's line: the text's own colour, far lighter (or darker) than every folder's, so it differs by
+   brightness alone; blue beside the grey of "Other". */
+.modal.lc { --line2: var(--text); }
+.modal.lc.grey { --line2: var(--c1); }
+.lc-plot { --line: var(--fc); position: relative; flex: 1 1 0; min-height: 190px; }
+.lc-plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+.lc-drag { position: absolute; top: 0; bottom: 26px; background: var(--fc); opacity: 0.25; pointer-events: none; }
+.lc-notes { font-size: 13px; color: var(--dim); display: flex; flex-direction: column; gap: 2px; }
+.lc .foot { align-items: center; }
+.lc-hint { flex: 1 1 260px; font-size: 13px; }
+.lc-with { position: relative; display: flex; align-items: center; gap: 6px; }
+.lc-list { position: absolute; z-index: 6; top: calc(100% + 4px); right: 0; width: min(320px, 80vw); padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--rule2); border-top: 3px solid var(--text); }
+.lc-with.start .lc-list { right: auto; left: 0; }
+.lc-bots { display: flex; flex-direction: column; max-height: min(320px, 45vh); overflow: auto; }
+.lc-list .ch-pick b { overflow-wrap: anywhere; }

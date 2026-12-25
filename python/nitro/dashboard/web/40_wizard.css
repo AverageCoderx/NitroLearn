@@ -1,7 +1,7 @@
 /* The new-bot wizard: the step list at the left, the step itself beside it (kinds of bot and brain sizes as
-   large choices, the name with its plate and car, the detailed fields one ruled block each, the review). */
-.wizard { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; width: 100%; max-width: 1240px; margin: 0 auto; padding-top: 6px; --pitch: #1E2A22; }
-:root[data-theme="light"] .wizard { --pitch: #DCE6DD; }
+   large choices, the name and the emblem, the detailed fields one ruled block each, the review). */
+.wizard { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; width: 100%; max-width: 1240px; margin: 0 auto; padding-top: 6px; --pitch: #141B22; }
+:root[data-theme="light"] .wizard { --pitch: #DDE1E5; }
 .wiz-steps { display: flex; flex-direction: column; align-self: start; position: sticky; top: 86px; }
 .wiz-steps > .cap { padding-bottom: 8px; }
 .wiz-steps button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--rule); background: none; color: var(--dim); text-align: left; }
@@ -24,7 +24,7 @@
 .wiz-kind .mini { display: block; width: 90px; height: 54px; flex: none; }
 .wiz-kind .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
 .wiz-kind .tag { max-width: 100%; white-space: normal; }
-.wiz-kind.brain > .tag { align-self: flex-start; }
+.wiz-kind.brain > .tag { align-self: flex-start; order: 9; margin-top: auto; }  /* last, so the sizes' names line up */
 .wiz-kind b { font-size: 17px; font-weight: 800; }
 .wiz-kind .about { color: var(--dim); font-size: 13px; }
 .wiz-brains { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
@@ -43,17 +43,10 @@
 .wiz-fields { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .wiz-fields .err:empty { display: none; }
 .wiz-fields .err { margin-top: -8px; font-size: 13px; }
-.wizard .wiz-number { max-width: 90px; font-size: 16px; }
-.wiz-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
-.wiz-swatch { width: 38px; height: 38px; padding: 0; border: 2px solid var(--rule2); background: none; display: grid; grid-template-rows: 1fr 9px; }
-.wiz-swatch[aria-pressed="true"] { border-color: var(--text); }
-.wiz-colour { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.wiz-colour input { width: 46px; height: 32px; padding: 0; border: 0; background: none; cursor: pointer; }
-.wiz-colour input::-webkit-color-swatch-wrapper { padding: 0; }
-.wiz-colour input::-webkit-color-swatch { border: 2px solid var(--rule2); }
 .wiz-preview { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; background: var(--raised); }
-.wiz-preview .row { flex-wrap: nowrap; gap: 14px; }
+.wiz-floor { height: 186px; margin: -16px -18px 0; --cut-r: 30px; }
 .wiz-preview-name { font-size: 24px; min-width: 0; overflow-wrap: anywhere; }
+.wiz-preview .wiz-preview-name { font-size: 22px; }
 .wiz-made { display: flex; align-items: center; gap: 16px; padding: 14px 18px; background: var(--panel); }
 
 .wiz-group { display: flex; flex-direction: column; }
@@ -65,6 +58,9 @@
 .wiz-item .field { max-width: 360px; }
 .wiz-review { display: grid; grid-template-columns: minmax(110px, auto) 1fr; gap: 8px 18px; font-size: 14px; }
 .wiz-fixed { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--panel); font-size: 13px; }
+.wiz-fixed summary { cursor: pointer; list-style: none; width: max-content; padding-left: 0; }
+.wiz-fixed summary::-webkit-details-marker { display: none; }
+.wiz-fixed details .chips { margin-top: 8px; }
 .wiz-fixed .cap { display: flex; align-items: center; gap: 7px; }
 
 @media (max-width: 1000px) {
@@ -77,4 +73,12 @@
   .wiz-two { grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 20px; }
   .wiz-kind { min-height: 0; }
 }
-@media (max-width: 700px) { .wiz-kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) {
+  .wiz-kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* One column: the preview goes above the fields, small, so it stays near what changes it. */
+  .wiz-two { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .wiz-preview { order: -1; display: grid; grid-template-columns: 42% minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 2px 14px; padding: 0 12px 0 0; }
+  .wiz-preview .wiz-floor { grid-column: 1; grid-row: 1 / 3; height: 104px; margin: 0; --cut-r: 20px; }
+  .wiz-preview .cap { grid-column: 2; align-self: end; padding-top: 10px; }
+  .wiz-preview .wiz-preview-name { font-size: 18px; }
+}

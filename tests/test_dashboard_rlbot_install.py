@@ -224,7 +224,7 @@ def test_rlbot_install_problems_are_said_plainly(tmp_path: Path) -> None:
             box.locator(".rli-go").click()
             tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said >> text=Click through")
             fake.state = "failed"
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said.bad")
+            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said .bad")
             assert box.locator(".rli-said").text_content() == NOT_FOUND, "its last line, as it said it"
             assert tab.locator(".wstep[data-step=rlbot][data-state=todo]").count() == 1
             assert box.locator(".rli-go").text_content() == "Install RLBot v5"

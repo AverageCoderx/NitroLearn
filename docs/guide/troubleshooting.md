@@ -1,10 +1,14 @@
 # Troubleshooting
 
-Find what you see, then follow what it says. If nothing here fits, press **Check this PC** in the dashboard's
-top band first (it checks everything and names the fix), then ask in the NitroLearn Discord server
-(<https://discord.gg/MNGn6vKPMC>) and paste a report: the **Help** page's **Copy a report for Discord**
-button puts NitroLearn's version, what Check this PC found, the bot's settings and the end of its console on
-the clipboard, with your user name and folder names taken out.
+Find what you see, then follow what it says. If nothing here fits, press **Check this PC** at the top of the
+window first (it checks everything and has a button for most fixes), then ask in the NitroLearn Discord server
+(<https://discord.gg/MNGn6vKPMC>) and paste a report: the **Help** page's **Copy a report for Discord** button
+puts NitroLearn's version, what Check this PC found, the end of the bot's console and its settings on the
+clipboard, with your user name and folder names taken out. Look it over before you post it.
+
+For whoever helps you: the technical words of an error are behind **Show details**, in the bot's **Console** tab
+and in the report. Faults of the window itself are also written, with the time and the bot, to
+`problems-log.txt` in the `.dashboard` folder where your bots are.
 
 ## Installing
 
@@ -13,43 +17,51 @@ the clipboard, with your user name and folder names taken out.
 - **The browser holds back the download** ("not commonly downloaded" or similar): open the browser's
   downloads list and choose **Keep** (in Edge, under **...**; in Chrome, **Keep** or **Download unverified
   file**).
-- **A download fails or stalls:** antivirus web shields (HTTPS scanning) and company proxies often block
-  downloads like these. Allow NitroLearn's folder in your antivirus (or pause its web shield while
-  installing), then run the installer again. What was already downloaded is kept.
+- **A download fails or stalls:** check the internet connection, then press **Retry** (or run NitroLearn-Setup
+  again into the same folder). What was already downloaded is kept. An antivirus or a work or school network can
+  also block downloads like these: allow NitroLearn's folder in your antivirus.
 - **"Not enough disk space":** the installer checks before it downloads and says how much room it needs.
   Free up space, or install on another drive.
 - **Setup stops with a message about PyTorch or the NVIDIA driver:** update the NVIDIA driver (the NVIDIA app
-  or <https://www.nvidia.com/drivers>) and run the installer again. The message names the reason.
-- **Finding NitroLearn's folder:** NitroLearn-Setup puts it in `%LOCALAPPDATA%\Programs\NitroLearn`, inside
-  AppData, which Windows hides. Press the Windows key and R together, paste
-  `%LOCALAPPDATA%\Programs\NitroLearn` and press Enter. The full log of the install is `install-log.txt` in
-  that folder.
+  or <https://www.nvidia.com/drivers>) and run NitroLearn-Setup again into the same folder. Your bots stay.
+- **"The arena files could not be downloaded":** open NitroLearn, press **Check this PC**, then **Get the arena
+  files**. Bots cannot train without them.
+- **Setup stopped and you want to ask for help:** after you press Cancel, setup offers to show its log,
+  `install-log.txt`. Send that file.
+- **Finding NitroLearn's folder:** **App settings** has **Open the code folder**. When NitroLearn does not open,
+  press the Windows key and R together, paste `%LOCALAPPDATA%\Programs\NitroLearn` and press Enter (Windows
+  hides that folder in its file windows).
 
 ## Opening the dashboard
 
-- **The window stays empty or does not open:** the window needs Microsoft Edge WebView2. Windows 11 has it;
-  on Windows 10 get the "Evergreen Bootstrapper" from
-  <https://developer.microsoft.com/microsoft-edge/webview2/>.
+- **The window stays empty or does not open:** the window needs Microsoft Edge WebView2, a free part of
+  Windows. Windows 11 has it. When it is missing, NitroLearn asks to open Microsoft's page: press **Yes**, press
+  Download under "Evergreen Bootstrapper", open the file it saves, then open NitroLearn again.
+- **"NitroLearn could not open":** your bots and saves are safe. Restart the PC and try again. If it still does
+  not open, press **Yes** in the box to get NitroLearn-Setup and install it again into the same folder: that
+  repairs it. The box also names a file to send when you ask for help; your user name is taken out of it, but
+  look it over first.
 - **"The dashboard is already open":** only one dashboard runs at a time. Starting it again brings the open
   window to the front; look for it on the taskbar.
-- **Something else after installing:** press **Check this PC** (or double-click `Check this PC` in the
-  `Shortcuts` folder, or run `.\nitro doctor`).
+- **Something else after installing:** press **Check this PC**. **Repair NitroLearn** closes it, puts its
+  own files right and opens it again; your bots stay.
 
 ## Training
 
 - **It trains very slowly** (a few thousand steps a second): it is probably training on the processor.
   **Check this PC** says whether PyTorch can use the graphics card, and how to fix it if not (usually the
-  NVIDIA driver, or PyTorch installed for the processor: run the installer again with the graphics card part
+  NVIDIA driver, or PyTorch installed for the processor: run NitroLearn-Setup again with the graphics card part
   ticked). Without an NVIDIA card, training on the processor is many times slower; that is expected.
 - **The bot says "Settings problem" and will not start:** its settings file has a mistake. Its page shows
-  which line and why; **Fix its settings** takes you there. From a terminal, `.\nitro check-settings` lists
-  every mistake with its line number.
+  what and why, with buttons that put it right: the usual or the nearest allowed value, taking a line out, or
+  going back to the settings of its last save. A copy of the file is kept. For a file that no bot uses yet:
+  Tools, **Check a settings file**.
 - **"The graphics card ran out of memory":** NitroLearn halves each learning step's data and carries on.
   To stop it happening, make the bot smaller or play fewer games at once (fewer arenas); the message names
   the settings. Close games and other programs that use the graphics card while training.
-- **Training stopped by itself with "Training problem":** the maths broke (numbers that are not numbers,
-  or updates that keep failing). The usual causes are a learning rate that is too high or a reward that is far
-  too large. Undo your last change and start it again; it carries on from its last save.
+- **Training stopped by itself with "Training problem":** the learning went wrong (numbers that are not
+  numbers, or updates that keep failing). The usual causes are a learning rate that is too high or a reward
+  that is far too large. Undo your last change and start it again; it carries on from its last save.
 - **It has trained for hours and still does nothing useful:** look at the bot's **Coach** tab
   ([The training coach](coach.md)) and run a skill check. The first hours are mostly chasing the ball; a bot
   needs many hours (a day or more) before it is fun to play against.
@@ -68,8 +80,8 @@ the clipboard, with your user name and folder names taken out.
 - **Watch it play shows nothing new:** a new save arrives every 15 minutes while it trains; **Watch live**
   switches to each new save by itself.
 - **My bot does not appear in RLBot:** NitroLearn's bots are RLBot v5 bots. The older RLBot v4 (RLBotGUI) does
-  not run them. In RLBot v5, add the bot's folder (`bots\<bot>`) as a bot folder; see
-  [Playing your bot in RLBot](rlbot.md).
+  not run them. In RLBot v5, add the bot's folder (**Open folder** after **Make RLBot bot** shows it) as a bot
+  folder; see [Playing your bot in RLBot](rlbot.md).
 - **RLBot's folder picker cannot find the folder:** NitroLearn-Setup's folder is inside AppData, which
   Windows hides in file pickers. Press **Copy folder path** after **Make RLBot bot** and paste the address
   into the picker's address bar.

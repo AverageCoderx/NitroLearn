@@ -78,11 +78,19 @@ def download(url: str = URL, attempts: int = 4) -> bytes:
             if attempt == attempts - 1:
                 raise MeshFetchError(
                     f"could not download {url} ({err}). Check the internet connection and try again "
-                    "(antivirus web shields and company proxies that scan HTTPS can also block it), or "
-                    "download that file in a browser and run: nitro fetch-meshes --archive <the file>"
+                    "(antivirus web shields and company proxies that scan HTTPS can also block it)"
+                    + _by_hand()
                 ) from None
             time.sleep(2 * (attempt + 1))
     raise AssertionError("unreachable")
+
+
+def _by_hand() -> str:
+    try:  # not above: the tests' setup loads this file alone (tools/ci_meshes.py), without NitroLearn
+        from nitro.typed import COMMAND
+    except ImportError:
+        return ""
+    return f", or download that file in a browser and run: {COMMAND} fetch-meshes --archive <the file>"
 
 
 def meshes_from(archive: bytes) -> list[bytes]:

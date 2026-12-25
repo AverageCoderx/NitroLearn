@@ -69,7 +69,7 @@ def test_files_are_recognised_by_what_they_hold_and_refused_with_a_reason(tmp_pa
         ("their_reward.cpp", "C++ Reward"),
         ("reward.py", "slow training"),
         ("odd.toml", "it has colour"),
-        ("notes.txt", "takes .toml"),
+        ("notes.txt", "not a file NitroLearn can use"),
     ):
         assert not kinds[name]["kind"] and words in kinds[name]["problem"], (name, kinds[name])
     assert "no longer there" in resources.detect(tmp_path / "gone.toml")["problem"]
@@ -180,6 +180,10 @@ def test_the_resources_page_and_reward_sets_work_in_the_page(tmp_path: Path) -> 
             tab.set_content(page(api))
             tab.click("[data-go=resources]")
             tab.wait_for_selector("text=Your Rust files")
+            rows = tab.locator("#res-rewards .res-row")
+            assert rows.count() == 8, "a few of the rewards, not a wall of them"
+            tab.click("[data-act=res-all]")
+            tab.wait_for_function("document.querySelectorAll('#res-rewards .res-row').length > 100")
             tab.click("[data-resnote='reward:goal']")
             tab.fill("#res-note-reward-goal", "big but rare")
             tab.click("[data-resnotesave='reward:goal']")
@@ -237,3 +241,33 @@ def test_a_file_saved_as_ansi_is_marked_not_breaking_every_list(tmp_path: Path) 
     choices = api.tool_choices("racer")
     assert "error" not in choices, choices
     assert {f["title"]: f["broken"] for f in choices["files"]}["mine"], "listed, marked as having a mistake"
+
+
+def test_an_unknown_reward_in_a_set_is_said_in_one_line(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    from nitro.dashboard.app import page
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('[[rewards]]\nname = "nope"\nweight = 1\n', encoding="utf-8")
+    assert resources.detect(bad)["problem"] == "line 2: 'nope' is not a reward this NitroLearn knows"
+    close = tmp_path / "close.toml"
+    close.write_text('[[rewards]]\nname = "touch_bal"\nweight = 1\n', encoding="utf-8")
+    assert "did you mean 'touch_ball'?" in resources.detect(close)["problem"], "a near miss still helps"
+    api = Api(project(tmp_path), tmp_path / "runs")
+    api.add_resources = lambda: api.add_resource_paths([str(bad)])  # type: ignore[method-assign]
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page(viewport={"width": 1400, "height": 900})
+            tab.expose_function("__py", lambda method, args: getattr(api, method)(*args))
+            tab.add_init_script(
+                "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
+            )
+            tab.goto("about:blank")
+            tab.set_content(page(api))
+            tab.click("[data-go=resources]")
+            tab.click("[data-act=res-add]")
+            tab.wait_for_selector(".toast.bad >> text=Added bad, but it cannot be used yet: see its card.")
+            tab.wait_for_selector("#res-sets .err >> text='nope' is not a reward this NitroLearn knows")
+        finally:
+            browser.close()

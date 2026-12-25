@@ -1,0 +1,8 @@
+{
+ "sha256": "26d5b5a2c1577a4dea225e69746e72459ffda4af166203a4ff722cface53b3d3",
+ "steps": 200038400,
+ "goals": {
+  "chaser": 0.9745,
+  "goalie": 0.9959
+ }
+}

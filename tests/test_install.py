@@ -117,22 +117,25 @@ def test_the_pytorch_build_fits_the_card_and_driver() -> None:
     old50 = plan(_facts("12.8", ("NVIDIA GeForce RTX 5080", "12.0")))
     assert (
         old50.builds == ()
-        and "CUDA 13.0 or newer" in old50.notes[0]
+        and "needs CUDA 13.0 or newer" in old50.detail
+        and "CUDA" not in old50.notes[0]
         and "update the NVIDIA driver" in (old50.notes[0])
     )
     assert "driver is too old" in old50.no_card
     ancient = plan(_facts("11.4", ("NVIDIA GeForce RTX 2060", "7.5")))
-    assert ancient.builds == () and "CUDA 12.6 or newer" in ancient.notes[0]
+    assert ancient.builds == () and "CUDA 12.6 or newer" in ancient.detail
     # A driver older than the build but of the same CUDA major version runs it: a note to update.
     older = plan(_facts("12.2", ("NVIDIA GeForce RTX 2060", "7.5")))
-    assert older.builds == ("cu126",) and "12.2" in older.notes[0] and "best results" in older.notes[0]
+    assert (
+        older.builds == ("cu126",) and "a little old" in older.notes[0] and "best results" in older.notes[0]
+    )
     # A driver too old to name the compute capability: an RTX 50 card is known by its name.
     assert plan(_facts("13.0", ("NVIDIA GeForce RTX 5070 Ti", "[N/A]"))).builds == ("cu130", "cu132")
     # No version from the driver: every build that fits the card is tried.
     assert plan(_facts(None, ("NVIDIA GeForce RTX 4070", "8.9"))).builds == ("cu126", "cu130", "cu132")
     # Two cards: the newer one decides, and the older one is named when the build has no code for it.
     two = plan(_facts("13.0", ("NVIDIA GeForce GTX 1080", "6.1"), ("NVIDIA GeForce RTX 5090", "12.0")))
-    assert two.builds == ("cu130", "cu132") and "older card" in two.notes[0]
+    assert two.builds == ("cu130", "cu132") and "older graphics card" in two.notes[0]
     assert (
         plan(_facts("13.0", ("NVIDIA GeForce RTX 3060", "8.6"), ("NVIDIA GeForce RTX 4090", "8.9"))).builds[0]
         == "cu126"
@@ -343,7 +346,7 @@ def test_the_installer_builds_your_own_rust_rewards_in_again(
     assert steps.rebuild_own_rewards(True, lambda *args: built.append(args[0]) or 0)
     assert built == ["rebuild"]
     assert not steps.rebuild_own_rewards(True, lambda *args: 1)
-    assert "Build on the dashboard's Resources page" in capsys.readouterr().out
+    assert "press Build on the Resources page" in capsys.readouterr().out
     assert not steps.rebuild_own_rewards(False, lambda *args: built.append("again") or 0)
     assert "Tools to build your own Rust rewards" in capsys.readouterr().out and built == ["rebuild"]
     monkeypatch.setattr(steps, "compiler_problem", lambda: "Install the build tools.")
@@ -403,7 +406,14 @@ class Recorder:
         self.torch: str | None = None
         self.limits: list[float | None] = []  # each command's time limit
 
-    def __call__(self, command: Any, check: bool = True, minutes: float | None = None, what: str = "") -> int:
+    def __call__(
+        self,
+        command: Any,
+        check: bool = True,
+        minutes: float | None = None,
+        what: str = "",
+        explained: bool = False,
+    ) -> int:
         command = [str(part) for part in command]
         self.commands.append(command)
         self.limits.append(minutes)
@@ -416,7 +426,14 @@ class Recorder:
                     (self.site / "nitro" / "_core.abi3.so").write_bytes(b"ready-made core")
         return 0
 
-    def output(self, command: Any, minutes: float | None = None, env: Any = None, heartbeat: str = "") -> Any:
+    def output(
+        self,
+        command: Any,
+        minutes: float | None = None,
+        env: Any = None,
+        heartbeat: str = "",
+        writes_gb: float | None = None,
+    ) -> Any:
         """Stands in for run_output (the PyTorch install)."""
         return steps.Ran(self(command, minutes=minutes))
 
@@ -525,8 +542,9 @@ def test_setup_builds_from_the_code_without_ready_made_files_and_refuses_bad_dow
     assert any(c[-1] == "https://download.pytorch.org/whl/cpu" for c in recorder.commands)
     # A file that does not match SHA256SUMS.txt stops the install; nothing of it is used.
     tampered = _release(tmp_path / "bad", "9.9.9", tamper=True)
-    with pytest.raises(steps.Stop, match="did not match its SHA-256 hash"):
+    with pytest.raises(steps.Stop, match="arrived damaged, so it was not used") as stopped:
         steps.setup(args, root, tampered, lambda: None)
+    assert "did not match its SHA-256 hash" in stopped.value.detail
     assert not (root / ".tools" / "prebuilt").exists()
 
 
@@ -583,7 +601,7 @@ def test_rust_goes_into_the_folder_and_rustups_path_note_is_answered(
     monkeypatch.setattr(
         steps,
         "run",
-        lambda command, check=True, minutes=None: ran.append(([str(c) for c in command], minutes)),
+        lambda command, check=True, minutes=None, what="": ran.append(([str(c) for c in command], minutes)),
     )
     steps.ensure_rust(tmp_path)
     ((command, minutes),) = ran
@@ -621,7 +639,9 @@ def _folder_rustup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: l
     monkeypatch.setattr(steps, "fetch", lambda url: pytest.fail("rustup is already in the folder"))
     ran: list[list[str]] = []
     monkeypatch.setattr(
-        steps, "run", lambda command, check=True, minutes=None: ran.append([str(c) for c in command]) or 0
+        steps,
+        "run",
+        lambda command, check=True, minutes=None, what="": ran.append([str(c) for c in command]) or 0,
     )
     return ran
 
@@ -996,7 +1016,9 @@ def test_a_failed_rlbot_install_says_what_to_do_and_the_switches_reach_the_steps
 ) -> None:
     done = steps.Done(0, _found(person=False), dict.fromkeys(steps.PARTS, False) | {"rlbot": True})
     steps.after_install(tmp_path, True, done, False, lambda *args: 0, lambda *args: 1)
-    assert "nitro install-rlbot later" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "SETUP NOTE: RLBot was not installed" in out and '"Install RLBot v5"' in out
+    assert "nitro install" not in out, "a button, not a command"
     ps1 = (PROJECT / "install.ps1").read_text(encoding="utf-8")
     for switch, option in (
         ("RLBot", "--rlbot"),
@@ -1072,7 +1094,7 @@ def test_the_windows_installer_warns_of_onedrive_and_long_paths_and_checks_the_d
         assert f"$env:{name}" in ps1
     assert "$PSScriptRoot.Length -gt 80" in ps1
     assert "-not $PSBoundParameters.ContainsKey('Parts') -and -not [Console]::IsInputRedirected" in ps1
-    assert ps1.index("Get-FreeGB\nif ($free -ge 0 -and $free -lt 1)") < ps1.index("Getting uv")
+    assert ps1.index("Get-FreeGB\nif ($free -ge 0 -and $free -lt 1)") < ps1.index("download helper uv")
     assert ps1.count("$(Get-FailureHint)") == 2 and '$DownloadHint"' not in ps1
     assert "{ Get-FailureHint } else { $HelpHint }" in ps1, "network advice only for a network failure"
     assert "The disk with NitroLearn's folder is full." in ps1
@@ -1091,11 +1113,63 @@ def test_a_full_disk_mid_install_stops_with_a_plain_message(
     assert "SETUP STOPPED: The disk with NitroLearn's folder" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("err", "said"),
+    [
+        (PermissionError(13, "Access is denied", "core.pyd"), "A file in NitroLearn's folder is in use."),
+        (KeyError("wheel"), "Something unexpected stopped setup. Your bots are safe."),
+    ],
+)
+def test_any_error_stops_setup_in_plain_words_with_its_trace_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], err: Exception, said: str
+) -> None:
+    def broken(args: Namespace, releases: str, person: bool) -> Any:
+        raise err
+
+    monkeypatch.setattr(steps, "setup", broken)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(os, "chdir", lambda path: None)
+    assert steps.main(["--uv", "uv"]) == 1
+    details, stopped = capsys.readouterr().out.split("SETUP STOPPED: ")
+    assert stopped.startswith(said) and "Error" not in stopped and "Traceback" in details
+
+
+def test_a_run_by_hand_keeps_its_log_and_the_technical_words_only_there(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with steps.logged(tmp_path, by_hand=True):
+        steps.note("shown \u0141")
+        steps.detail("os error 5")
+    steps.note("after")
+    log = (tmp_path / steps.LOG).read_text(encoding="utf-8")
+    assert "    shown \u0141\n    Details: os error 5\n" in log and "after" not in log
+    out = capsys.readouterr().out
+    assert "shown" in out and "after" in out and "os error" not in out
+    with steps.logged(tmp_path / "gone", by_hand=True):
+        steps.note("no log, no harm")
+    assert "no harm" in capsys.readouterr().out
+
+
+def test_the_arena_files_are_tried_again_then_the_note_names_the_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    codes = [1, 0]
+    monkeypatch.setattr(steps.time, "sleep", waits.append)
+    monkeypatch.setattr(steps, "run", lambda *args, **kwargs: codes.pop(0))
+    assert steps.fetch_arena() and waits == [steps.ARENA_WAITS[0]]
+    codes = [1, 1, 1]
+    assert not steps.fetch_arena() and codes == [], "three tries in all"
+    assert '"Get the arena files"' in steps.NO_ARENA and "nitro " not in steps.NO_ARENA
+    problems = (PROJECT / "python" / "nitro" / "problems.py").read_text(encoding="utf-8")
+    assert '"Get the arena files"' in problems and '"Repair NitroLearn"' in problems, "the window's own names"
+
+
 def test_a_failed_final_check_still_makes_the_shortcuts_and_rlbot(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The final `nitro doctor` finding a problem does not skip the shortcuts and RLBot chosen: only the
-    dashboard does not open by itself, and the installer ends with its own code for "installed, but"."""
+    """The final check finding a problem skips nothing: the shortcuts and RLBot chosen are made and NitroLearn
+    opens, where Check this PC has the buttons. The installer ends with its own code for "installed, but"."""
     choices = dict.fromkeys(steps.PARTS, False) | {"start_menu": True, "rlbot": True}
     finished: list[tuple[bool, Any]] = []
     for doctor in (0, 1):
@@ -1114,9 +1188,10 @@ def test_a_failed_final_check_still_makes_the_shortcuts_and_rlbot(
         monkeypatch.setattr(os, "chdir", lambda path: None)
         code = steps.main(["--uv", "uv"])
         assert code == (0 if doctor == 0 else steps.CHECK_FAILED)
-    assert finished == [(False, 0), (True, 1)], "made both times; the dashboard opens only after a good check"
+    assert finished == [(False, 0), (False, 1)], "NitroLearn opens both times"
     out = capsys.readouterr().out
     assert "NitroLearn is installed, but its final check" in out, "the setup wizard reads this line"
+    assert '"Check this PC" at the top' in out and "nitro doctor" not in out and "fix:" not in out
     cmd = (PROJECT / "Install NitroLearn.cmd").read_text(encoding="utf-8")
     assert f'"%CODE%"=="{steps.CHECK_FAILED}"' in cmd, "the window says what really happened"
 
@@ -1138,22 +1213,24 @@ def test_a_step_reads_no_input_and_a_stalled_or_failed_download_says_what_holds_
     assert steps.run([python, "-c", "import sys; sys.exit(0 if sys.stdin.read() == '' else 3)"]) == 0
     sleeper = [python, "-c", "import time; time.sleep(60)"]
     with pytest.raises(
-        steps.Stop, match=r"stopped after 0\.02 minutes without finishing\. Check the internet"
-    ):
+        steps.Stop, match=r"^This step did not work: it took too long, so it was stopped\. Check the internet"
+    ) as slow:
         steps.run(sleeper, minutes=0.02)
+    assert "stopped after 0.02 minutes" in slow.value.detail
     assert steps.run(sleeper, check=False, minutes=0.02) == steps.TIMED_OUT
-    assert "Antivirus web shields" in capsys.readouterr().out
+    assert "An antivirus" in capsys.readouterr().out
     with pytest.raises(steps.Stop) as plain:
         steps.run([python, "-c", "raise SystemExit(2)"], minutes=1)
     said = str(plain.value)
-    assert "see above" not in said and "ended with code 2 and gave no reason" in said
-    assert "Antivirus" not in said, "the network's usual causes only for a network failure"
+    assert "see above" not in said and "code 2" not in said and "something unexpected" in said
+    assert "ended with code 2 and gave no reason" in plain.value.detail
+    assert "antivirus" not in said, "the network's usual causes only for a network failure"
     cut = "import sys; print('error: Failed to fetch: `https://x.org/a`')"
     cut += "; print('  Caused by: Connection reset'); sys.exit(2)"
-    with pytest.raises(steps.Stop, match=r"x\.org could not be reached|cut off.*Antivirus web shields"):
+    with pytest.raises(steps.Stop, match=r"cut off.*An antivirus"):
         steps.run([python, "-c", cut], minutes=1)
     missing = (tmp_path / "missing.whl").as_uri()
-    with pytest.raises(steps.Stop, match=r"could not be downloaded .*Antivirus web shields"):
+    with pytest.raises(steps.Stop, match=r"could not be downloaded\. .*An antivirus"):
         steps.fetch_checked(missing, "0" * 64, tmp_path / "out.whl")
 
 
@@ -1170,8 +1247,8 @@ def test_every_uv_call_has_the_folder_settings_and_the_system_certificates() -> 
     calls = [line.strip() for line in ps1.splitlines() if re.search(r"(?:& \$Uv|Invoke-Uv) ", line)]
     assert calls == [
         "$said = (& $Uv --version 2>$null) -join ' '",
-        """Invoke-Uv 15 "Installing Python $PythonVersion" @('python', 'install', $PythonVersion)""",
-        "Invoke-Uv 10 'Making .venv' @('venv', '--seed', '--python', $PythonVersion, '.venv')",
+        "Invoke-Uv 15 'Installing Python' @('python', 'install', $PythonVersion)",
+        "Invoke-Uv 10 'Setting up Python' @('venv', '--seed', '--python', $PythonVersion, '.venv')",
     ]
     assert "RedirectStandardInput = $true" in ps1 and "WaitForExit($Minutes * 60 * 1000)" in ps1
     assert re.findall(r'^\s+(?:limited \d+ "[^"]+" )?"\$uv" (\w+)', sh, re.MULTILINE) == ["python", "venv"]
@@ -1334,8 +1411,8 @@ def test_install_sh_takes_uv_and_python_from_a_folder_of_the_release_files(tmp_p
 @bash
 def test_install_sh_stops_a_stalled_or_failed_step_with_a_plain_message(tmp_path: Path) -> None:
     for fake, said in (
-        ("timeout() { return 124; }; ", "Thing was stopped after 1 minutes without finishing. Check the"),
-        ("", "Thing failed (see above). Check the internet connection. Antivirus web shields"),
+        ("timeout() { return 124; }; ", "Thing took too long, so it was stopped. Check the"),
+        ("", "Thing did not work (the lines above say more). Check the internet connection. An antivirus"),
     ):
         script = f'source "{INSTALL_SH}"; {fake}limited 1 "Thing" false'
         done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60, check=False)
@@ -1619,18 +1696,21 @@ def test_the_reason_a_uv_step_failed_is_said_in_plain_words(monkeypatch: pytest.
         found = steps.failure(_ran(output), what, 120)
         assert found.kind == kind, output
         assert reason in found.reason, (found.reason, output)
-        assert found.text.startswith(f"{what} failed: {found.reason.rstrip('.')}. "), found.text
+        assert found.text.startswith(f"Installing PyTorch did not work: {steps.WHY[kind]}. "), found.text
+        assert "2.14.1" not in found.text and "os error" not in found.text, "the exact reason is in the log"
         assert "see above" not in found.text and "\n" not in found.text, "one line for the setup wizard's box"
         network = kind in ("network", "certificate")
-        assert ("Antivirus web shields" in found.text) == network, (kind, found.text)
+        assert ("An antivirus or a work" in found.text) == network, (kind, found.text)
     assert "is full" in steps.failure(_ran(UV_DISK), what, 120).text
     assert "Close NitroLearn" in steps.failure(_ran(UV_LOCKED), what, 120).text
     # Something else: uv's own last words, and where to ask.
     odd = steps.failure(_ran("error: Something new went wrong\n  Caused by: a detail"), what, 120)
-    assert odd.kind == "other" and "Something new went wrong; a detail" in odd.text and "Discord" in odd.text
-    assert "gave no reason" in steps.failure(steps.Ran(3), what, 120).text
+    assert odd.kind == "other" and "Something new went wrong; a detail" in odd.reason
+    assert "Something new" not in odd.text and "Discord" in odd.text and "install-log.txt" in odd.text
+    assert "gave no reason" in steps.failure(steps.Ran(3), what, 120).reason
     stopped = steps.failure(steps.Ran(steps.TIMED_OUT, (), timed_out=True), what, 120)
-    assert stopped.text.startswith(f"{what} was stopped after 120 minutes") and "Antivirus" in stopped.text
+    assert stopped.text.startswith("Installing PyTorch did not work: it took too long")
+    assert "antivirus" in stopped.text and "after 120 minutes" in stopped.reason
 
 
 class FakeUv:
@@ -1642,7 +1722,12 @@ class FakeUv:
         self.envs: list[Any] = []
 
     def __call__(
-        self, command: Any, minutes: float | None = None, env: Any = None, heartbeat: str = ""
+        self,
+        command: Any,
+        minutes: float | None = None,
+        env: Any = None,
+        heartbeat: str = "",
+        writes_gb: float | None = None,
     ) -> Any:
         spec = next(str(part) for part in command if str(part).startswith("torch=="))
         build = spec.split("+")[1]
@@ -1681,8 +1766,11 @@ def test_a_download_that_keeps_failing_stops_with_the_network_advice(monkeypatch
         steps.install_torch(Path("uv"), ["cu126", "cu130"])
     assert uv.tried == ["cu126"] * steps.NETWORK_TRIES, "a network failure never falls back to another build"
     said = str(stopped.value)
-    assert "Installing PyTorch 2.14.1+cu126 failed: download.pytorch.org could not be reached." in said
-    assert "Antivirus web shields" in said and "see above" not in said
+    assert said.startswith("Installing PyTorch did not work: the internet connection failed or was cut off.")
+    assert "An antivirus" in said and "see above" not in said
+    assert (
+        stopped.value.detail == "Installing PyTorch 2.14.1+cu126: download.pytorch.org could not be reached"
+    )
 
 
 def test_a_build_pytorch_does_not_have_falls_through_to_the_next(
@@ -1716,9 +1804,11 @@ def test_no_build_on_the_site_ends_on_the_processor_build_and_says_so(
     assert uv.tried == ["cu130", "cu132", "cpu"] and done.choices["gpu"]
     out = capsys.readouterr().out
     assert (
-        "SETUP NOTE: PyTorch's site has none of the graphics-card builds that fit this card and driver" in out
+        "SETUP NOTE: The files to train on this graphics card could not be found, so bots train on the" in out
     )
-    assert "(cu130, cu132)" in out and "PyTorch for the processor was installed" in out
+    note = next(line for line in out.splitlines() if line.startswith("SETUP NOTE"))
+    assert "Your bots stay" in note and "cu130" not in note and "terminal" not in note
+    assert "none of these builds: cu130, cu132" in out, "for the log"
     assert "-Torch cu130" in out or "--torch cu130" in out, "how to get the graphics-card build later"
     assert "@@nitro torch fail" in out
     steps.PROGRESS[0] = False
@@ -1733,9 +1823,10 @@ def test_a_forced_build_pytorch_does_not_have_is_said_with_the_ones_it_has(
     assert steps.install_torch(Path("uv"), ["cu128", "cu126"], forced="cu128") == "cu126"
     out = capsys.readouterr().out
     assert (
-        "SETUP NOTE: PyTorch 2.14.1 has no cu128 build on PyTorch's site; the builds it has for this PC: "
+        "Details: PyTorch 2.14.1 has no cu128 build on PyTorch's site; the builds it has for this PC: "
         "cpu, cu126, cu130, cu132" in out
     )
+    assert "SETUP NOTE: The PyTorch version chosen earlier" in out and "nothing to do" in out
     # The listing itself, from the site's pages (no network here: a stand-in reads them).
     python = f"cp{sys.version_info[0]}{sys.version_info[1]}"
     system = "win_amd64" if steps.WINDOWS else "manylinux_2_28_x86_64"
@@ -1793,11 +1884,44 @@ def test_the_nvidia_facts_come_from_nvidia_smi_or_from_windows_list(monkeypatch:
     assert steps.nvidia_facts() == facts
 
 
+def test_the_setup_wizard_hears_from_a_long_download_more_often(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert steps.WIZARD_HEARTBEAT_SECONDS <= 15
+    monkeypatch.setattr(steps, "WIZARD_HEARTBEAT_SECONDS", 0.1)
+    monkeypatch.setattr(steps, "PROGRESS", [False])
+    quiet = [sys.executable, "-c", "import time; time.sleep(0.6)"]
+    steps.run_output(quiet, heartbeat="PyTorch", writes_gb=9)
+    assert "still going" not in capsys.readouterr().out, "a console install: once a minute"
+    steps.PROGRESS[0] = True
+    steps.run_output(quiet, heartbeat="PyTorch", writes_gb=9)
+    assert "PyTorch: still going, less than a minute so far" in capsys.readouterr().out
+
+
+def test_setup_asks_the_installed_nitrolearn_about_webview2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its sentence goes to the wizard's last box; anything that goes wrong asking says nothing."""
+    ran = subprocess.CompletedProcess([], 0, "It needs WebView2.\n", "")
+    monkeypatch.setattr(steps.subprocess, "run", lambda *args, **kwargs: ran)
+    monkeypatch.setattr(steps, "WINDOWS", False)
+    assert steps.missing_webview2() == ""
+    monkeypatch.setattr(steps, "WINDOWS", True)
+    assert steps.missing_webview2() == "It needs WebView2."
+    ran.returncode = 1
+    assert steps.missing_webview2() == ""
+
+
 def test_a_long_download_says_it_is_still_going() -> None:
     assert steps.still_going("PyTorch", 185, 100.0, 98.8) == (
         "PyTorch: still going, 3 minutes so far, about 1.2 GB written to the disk."
     )
-    assert steps.still_going("PyTorch", 60, None, None) == "PyTorch: still going, 1 minutes so far."
+    assert steps.still_going("PyTorch", 60, None, None) == "PyTorch: still going, 1 minute so far."
+    assert steps.still_going("PyTorch", 185, 100.0, 98.8, 9) == (
+        "PyTorch: still going, 3 minutes so far, about 1.2 of about 9 GB written to the disk."
+    )
+    over = steps.still_going("PyTorch", 20, 100.0, 90.0, 1.5)  # other programs write too
+    assert over == (
+        "PyTorch: still going, less than a minute so far, about 1.5 of about 1.5 GB written to the disk."
+    )
     ran = steps.run_output([sys.executable, "-c", "print('a \u00d7 b'); print('\u2570\u2500\u25b6 c')"])
     assert ran.code == 0 and ran.lines == ("a x b", "-> c")
 
@@ -1809,7 +1933,9 @@ def test_the_setup_wizard_shows_the_notes_and_names_a_card_without_a_driver() ->
     assert "'NitroLearn is installed. Please read this:'" in iss
     assert "NoDriver := NoCard and NvidiaAdapterFound;" in iss and "VEN_10DE" in iss
     ps1 = (PROJECT / "install.ps1").read_text(encoding="utf-8")
-    assert "RedirectStandardError = $true" in ps1 and 'Fail "$What failed: $reason. $hint"' in ps1
+    assert "RedirectStandardError = $true" in ps1 and '"$What failed: $reason"' in ps1
+    assert 'Fail "$What did not work: $why. $hint"' in ps1, "uv's own words go to the log"
+    assert "FilenameLabel.Caption := Line;" in iss
     assert "see above" not in ps1
     assert "'cu128'" not in ps1 and "'cu132'" in ps1
 
@@ -2119,7 +2245,7 @@ esac
 def test_install_ps1_makes_the_venv_again_for_another_python() -> None:
     text = (PROJECT / "install.ps1").read_text(encoding="utf-8")
     assert "sys.exit('%d.%d' % sys.version_info[:2] != '$PythonVersion')" in text
-    assert "or not Python ${PythonVersion}: making it again" in text
+    assert "NitroLearn's own Python folder (.venv) again" in text
     assert '"cpython-$PythonVersion.*"' in text and "cpython-3.11*" not in text
 
 
@@ -2225,3 +2351,41 @@ def test_the_powershell_scripts_take_paths_literally() -> None:
     saving = install[install.index("function Save-Download") :]
     saving = saving[: saving.index("\n}\n")]
     assert "-match '[\\[\\]]'" in saving and "Move-Item -LiteralPath $plain -Destination $File" in saving
+
+
+def test_a_failed_command_of_ours_is_named_in_the_log_and_the_check_explains_itself(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(steps, "run_output", lambda *a, **k: steps.Ran(1, ("the last line",)))
+    command = [sys.executable, "-m", "nitro", "doctor"]
+    assert steps.run(command, check=False) == 1
+    said = capsys.readouterr().out
+    assert "Details: nitro doctor: the last line" in said and "This step did not work" in said
+    assert steps.run(command, check=False, explained=True) == 1
+    assert capsys.readouterr().out == "", "the check's own lines say what to do"
+
+
+def test_the_newest_whats_new_is_this_versions_or_the_nexts() -> None:
+    """Released with another number than Cargo.toml's, nobody would be offered the update."""
+    root = Path(__file__).parents[1]
+    newest = re.search(r"^## What.s new in (.+)$", (root / "README.md").read_text(encoding="utf-8"), re.M)
+    version = re.search(r'^version = "([^"]+)"', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+    assert newest and version and newest[1] in ("the next version", version[1])
+
+
+@pytest.mark.parametrize(
+    "name", ["folder_env", "nvidia_smi", "rlbot_find", "recordings", "fetch_meshes", "toolchain", "notices"]
+)
+def test_files_the_installer_and_the_release_build_use_load_without_nitrolearn(name: str) -> None:
+    """tools/install_steps.py, tools/bundles.py, tools/ci_meshes.py and release.yml load these files alone, in
+    a Python that has no `nitro`: an import of it at their top would skip a step of setup without a word."""
+    code = (
+        "import importlib.util as u, sys\n"
+        "assert u.find_spec('nitro') is None\n"
+        "s = u.spec_from_file_location('alone', sys.argv[1]); m = u.module_from_spec(s)\n"
+        "sys.modules['alone'] = m; s.loader.exec_module(m)\n"
+        "print(''.join(getattr(m, f)() for f in ('_again', '_by_hand') if hasattr(m, f)))"
+    )
+    file = PROJECT / "python" / "nitro" / f"{name}.py"
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(file)], capture_output=True, text=True)
+    assert (done.returncode, done.stdout.strip()) == (0, ""), done.stderr

@@ -1,0 +1,42 @@
+/* The Ladder page. The card is the part people screenshot: it stands on its own, with its title, its scale and
+   the name of the program in it. */
+#ld-page { display: flex; flex-direction: column; gap: 16px; max-width: 1060px; }
+#ld-page > :empty { display: none; }
+.ld-about { margin: 0; max-width: 90ch; }
+.ld-go { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; background: var(--panel); }
+.ld-go .bar { flex: 1 1 100%; }
+.ld-card { background: var(--panel); border-top: 6px solid var(--yellow); padding: 18px 22px 14px; }
+.ld-top { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.ld-top h2 { font-size: 27px; }
+.ld-top .cap { color: var(--dim); }
+.ld-table { width: 100%; border-collapse: collapse; }
+.ld-table th { padding: 6px 14px 5px 0; border-bottom: 3px solid var(--text); color: var(--dim); text-align: left; font-stretch: 75%; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; font-size: 12px; white-space: nowrap; }
+.ld-table td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+.ld-table td.num { font-size: 16px; white-space: nowrap; }
+.ld-table td.num .muted { font-weight: 400; font-size: 13px; }
+.ld-rank { width: 40px; font-size: 24px; }
+.ld-table tr:first-child .ld-rank { color: var(--link); }
+.ld-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ld-id > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ld-id b { font-size: 17px; line-height: 1.15; overflow-wrap: anywhere; }
+.ld-id b.display { padding-right: 4px; }
+.ld-id .muted { font-size: 12.5px; }
+.ld-script { flex: none; width: 38px; height: 38px; border: 2px dashed var(--rule2); }
+.ld-table td.ld-rating { font-size: 20px; min-width: 112px; }
+.ld-least { display: block; line-height: 1.25; white-space: normal; max-width: 200px; }
+.ld-least span { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ld-gap td { padding: 7px 0; background: var(--raised); color: var(--dim); font-size: 12.5px; }
+.ld-range { width: 26%; min-width: 150px; }
+.ld-bar { position: relative; display: block; height: 18px; }
+.ld-bar .range { position: absolute; top: 6px; height: 6px; background: var(--rule2); }
+.ld-bar .range.up { background: linear-gradient(to right, var(--rule2) 50%, transparent); }
+.ld-bar .range.down { background: linear-gradient(to left, var(--rule2) 50%, transparent); }
+.ld-bar .at { position: absolute; top: 2px; width: 6px; height: 14px; margin-left: -3px; background: var(--text); }
+.ld-bar .zero { position: absolute; top: -6px; bottom: -6px; width: 1px; background: var(--rule2); }
+.ld-close { margin: 10px 0 0; font-size: 13px; }
+.ld-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 12px; color: var(--dim); font-size: 12.5px; }
+.ld-foot .wordmark { flex: none; color: var(--text); font-size: 16px; }
+#ld-notes { font-size: 13px; } #ld-notes p { margin: 0 0 4px; max-width: 110ch; }
+.ld-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 20px; margin-top: 8px; }
+.ld-list .off { color: var(--dim); }
+@media (max-width: 820px) { .ld-range, .ld-table th:nth-child(4) { display: none; } }

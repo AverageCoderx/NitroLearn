@@ -309,7 +309,7 @@ class Replay(_StateSetter):
     bundled: bool = setting(
         False,
         "Also use the five recordings RocketSim ships (119 MB, downloaded once the first time a run needs "
-        "them, or ahead with `nitro fetch-recordings`). A recording with too few cars per team for your game "
+        "them, or with the installer). A recording with too few cars per team for your game "
         "is left out (the 1v1 one in a 2v2 run).",
     )
     air_bias: float = setting(

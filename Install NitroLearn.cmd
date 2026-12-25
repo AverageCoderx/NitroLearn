@@ -18,9 +18,12 @@ echo.
 if "%CODE%"=="0" (
     echo Done. You can close this window.
 ) else if "%CODE%"=="2" (
-    echo NitroLearn is installed, but its final check found something to fix: read the "fix:" lines above.
+    echo NitroLearn is installed. Its final check found something to fix: in NitroLearn, press "Check this PC"
+    echo at the top. It says what, with the button that fixes it.
 ) else (
-    echo Setup did not finish: read the messages above.
+    echo Setup did not finish. Nothing of yours was lost, and what was downloaded is kept.
+    echo The message above says why. Then double-click "Install NitroLearn.cmd" again: it carries on.
+    echo If you ask for help, send the file install-log.txt from this folder.
 )
 pause
 exit /b %CODE%

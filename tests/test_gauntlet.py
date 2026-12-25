@@ -38,9 +38,10 @@ def test_the_card_reads_beats_loses_or_even() -> None:
         for name, r in zip(("chaser", "goalie", "kickoff", "aerial"), lines, strict=True)
     ]
     texts = [verdict(e) for e in entries]
-    assert texts[0].startswith("beats chaser 97% (92-99)")
-    assert texts[1].startswith("loses to goalie 10%")
-    assert texts[2].startswith("even with kickoff 48%")
+    assert texts[0] == "beats chaser: scored 97 of 100 goals (97%, likely between 92% and 99%)"
+    assert texts[1].startswith("loses to goalie: scored 10 of 100 goals (10%, likely between ")
+    assert texts[1].endswith("; 5 of 105 points had no goal")
+    assert texts[2].startswith("even with kickoff: scored 48 of 100 goals")
     assert texts[3] == "aerial: nobody scored in 20 points"
 
 
@@ -56,7 +57,7 @@ def test_the_report_keeps_one_card_per_save_seed_and_games(tmp_path: Path) -> No
     assert cards[1]["lines"][0]["won"] == 6
     shown = newest(path)
     assert shown is not None and shown["agent_steps"] == 200
-    assert shown["lines"][0]["text"].startswith("beats chaser 100%")
+    assert shown["lines"][0]["text"].startswith("beats chaser: scored 6 of 6 goals (100%")
 
 
 def test_a_card_cut_off_while_written_keeps_the_earlier_cards(

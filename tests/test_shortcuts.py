@@ -123,3 +123,15 @@ def test_every_double_click_file_runs_an_action_the_script_knows() -> None:
         action = file.read_text(encoding="ascii").split('shortcuts.ps1" ')[1].split()[0]
         assert f"'{action}' {{" in script, file.name
     assert script.isascii(), "Windows PowerShell 5.1 reads a file without a byte-order mark as ANSI"
+
+
+def test_a_bots_own_settings_can_be_edited_too(project: Path) -> None:
+    """A bot that has a save follows its own copy only, so the shortcut offers it."""
+    run_folder(project, "racer", 0)
+    copy = project / "runs" / "racer" / "settings.toml"
+    copy.write_text("[run]\nseed = 1\n", encoding="utf-8")
+    code, out = shortcut(project, "edit-settings", "1")
+    assert code == 0 and "1) bot: racer" in out and f"would edit: {copy}" in out, out
+    shutil.copytree(project / "configs" / "presets", project / "my-settings")
+    code, out = shortcut(project, "edit-settings", "")
+    assert code == 0 and "would edit: " + str(project / "my-settings") in out, "your own files come first"

@@ -394,8 +394,7 @@ def find(name: str, folder: Path | None = None) -> Path:
             return path.resolve()
     raise PackageError(
         f"there is no specialist package called '{name}' in {folder} (a package is a folder with a "
-        "specialist.toml; import one with nitro specialist import, or make one with nitro specialist "
-        "package)"
+        "specialist.toml). Add one or make one on a bot's Lessons tab"
     )
 
 
@@ -434,8 +433,8 @@ def load(name: str, folder: Path | None = None) -> Package:
         hint = ""
         if any((root / "rewards").glob("*.rs")) and "not a known name" in str(err):
             hint = (
-                "\nThis package brings Rust rewards of its own (its rewards folder): list them in "
-                "my-settings/rust-files.txt and run nitro rebuild, then try again."
+                "\nThis package brings Rust rewards of its own (its rewards folder). Add them on the "
+                "Resources page and press Build, then try again."
             )
         raise PackageError(f"{root.name}: {err}{hint}") from None
     if file.specialist.name != root.name:

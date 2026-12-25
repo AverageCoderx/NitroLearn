@@ -21,6 +21,7 @@ import csv
 import dataclasses
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from nitro import _core, weakness
+from nitro import _core, skill_words, weakness
 from nitro.config import NitroConfig
 from nitro.eval import Side, _model, _sizes
 from nitro.evaluate import evaluate
@@ -98,15 +99,8 @@ class SkillResult:
         return self.value >= self.bar if self.higher_is_better else self.value <= self.bar
 
     def line(self) -> str:
-        # A time is better when lower: under the bar is the good side.
-        if self.higher_is_better:
-            verdict = "above the bar: has the skill" if self.above_bar else "below the bar: not yet"
-        else:
-            verdict = "under the bar: has the skill" if self.above_bar else "over the bar: not yet"
-        extras = ", ".join(f"{name} {value:.3g}" for name, value in self.others.items())
-        return (
-            f"{self.task:<13} {self.metric} {self.value:.3g}{self.unit} (bar {self.bar:g}{self.unit}; "
-            f"{verdict}){'; ' + extras if extras else ''}"
+        return skill_words.line(
+            self.task, self.metric, self.value, self.bar, self.higher_is_better, self.others
         )
 
 
@@ -188,9 +182,11 @@ def run_battery(
     seed: int = EVAL_SEEDS[0],
     temperature: float = 1.0,
     skipped: list[str] | None = None,
+    told: Callable[[SkillResult], None] | None = None,
 ) -> list[SkillResult]:
     """`temperature`: the bot car's pick rule, 1 = sampled as in training, 0 = likeliest. The tasks `side`
-    can be scored on; a line for each one it cannot goes to `skipped`."""
+    can be scored on; a line for each one it cannot goes to `skipped`. `told` gets each result as its
+    task ends."""
     results = []
     for name in tasks:
         if why := unsuited(TASKS[name], side.config):
@@ -198,6 +194,8 @@ def run_battery(
                 skipped.append(f"{name}: left out, {why}")
             continue
         results.append(play_task(side, TASKS[name], games, seed, temperature))
+        if told is not None:
+            told(results[-1])
     return results
 
 

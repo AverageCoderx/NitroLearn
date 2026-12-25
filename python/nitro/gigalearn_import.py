@@ -21,7 +21,7 @@ import os
 import pickle
 import shutil
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,8 @@ from nitro.gigalearn_source import read as read_source
 from nitro.learner import Learner
 from nitro.model import ActorCritic
 from nitro.ppo import discount_from_half_life, masked_log_probs
-from nitro.runs import RunFolder, all_settings, fixed_settings
+from nitro.runs import RunFolder, all_settings, fixed_settings, name_problem
+from nitro.typed import COMMAND, in_window
 
 NUM_ACTIONS = 90  # GigaLearn's DefaultAction = NitroLearn's 90-action table, in the same order
 # GigaLearn's masking and probability floor (PPOLearner::InferPolicyProbsFromModels).
@@ -159,8 +160,12 @@ def find_save(path: Path) -> Path:
         if numbered:
             return max(numbered, key=lambda p: int(p.name))
     raise GigaLearnImportError(
-        f"{path} holds no GigaLearn save: expected POLICY.lt (or a checkpoints folder of numbered saves). "
-        "Point at the folder your GigaLearn bot saves into, or at one numbered save in it."
+        "Choose the folder of its saves first."
+        if path == Path()
+        else f"There is no GigaLearn bot in {path.name}. Choose the folder your GigaLearn bot saves into "
+        "(often called checkpoints), or one numbered save in it."
+        if path.is_dir()
+        else f"The folder {path.name} is not there. Choose the folder your GigaLearn bot saves into."
     )
 
 
@@ -264,7 +269,9 @@ def _read_archive(file: Path) -> _Object:
                 raise pickle.UnpicklingError("a byte order other than this PC's")
             root = _ArchiveReader(archive, prefix).load()
     except (OSError, zipfile.BadZipFile, pickle.UnpicklingError, EOFError, ValueError) as err:
-        raise GigaLearnImportError(f"{file.name} is not a save file LibTorch wrote ({err})") from None
+        raise GigaLearnImportError(
+            f"{file.name} is damaged or is not a GigaLearn save. Pick another numbered save folder."
+        ) from err
     if not isinstance(root, _Object):
         raise GigaLearnImportError(f"{file.name} is not a GigaLearn save file LibTorch wrote")
     return root
@@ -437,20 +444,20 @@ def plan_observation(save: Save, source: Source | None, plan: Plan) -> None:
         padded = [n for n in range(1, 5) if padder_size(n) == size]
         if padded:
             plan.refused.append(
-                f"The networks read {size} numbers, which is also AdvancedObsPadderGGL({padded[0]}); give "
-                "--source so the import knows which observation the bot was trained with."
+                f"The networks read {size} numbers, which is also AdvancedObsPadderGGL({padded[0]}). "
+                "Choose its project folder too: it says which observation the bot was trained with."
             )
             return
         if not found:
             plan.refused.append(
                 f"The networks read {size} numbers, which fits neither GigaLearn's AdvancedObs nor "
-                "DefaultObs in 1v1, 2v2 or 3v3: a custom observation. Give --source so the import can say "
+                "DefaultObs in 1v1, 2v2 or 3v3: a custom observation. Choose its project folder too: it says "
                 "what it is."
             )
             return
         builder = found[0]
         plan.changed.append(
-            f"Observation: no --source, so taken from the networks' input size ({size} = GigaLearn's "
+            f"Observation: no project folder, so taken from the networks' input size ({size} = GigaLearn's "
             f"{builder})."
         )
     team = _team_size(size, builder)
@@ -539,13 +546,13 @@ def _activation(source: Source | None, given: str | None, plan: Plan, shared: bo
     if source is None:
         if given is None:
             plan.refused.append(
-                "Without --source the networks' activation cannot be known (GigaLearn saves only weights). "
-                "Give --source <your GigaLearn project>, or --activation relu|leaky_relu|tanh if you are "
-                "sure."
+                "Choose its project folder too (the one with your main .cpp file): the networks' "
+                "activation is read from there, since GigaLearn saves only weights."
+                + ("" if in_window() else " (--source, or --activation relu|leaky_relu|tanh.)")
             )
             return
         plan.activation = given
-        plan.changed.append(f"Activation: '{given}' as given with --activation (not read from the project).")
+        plan.changed.append(f"Activation: '{given}' as given (not read from the project).")
         return
     nets = ("policy", "critic", "sharedHead") if shared else ("policy", "critic")  # only those in the save
     kinds = {source.settings.get(f"ppo.{n}.activationType", "RELU") for n in nets}
@@ -792,7 +799,9 @@ def _terminals(source: Source | None, plan: Plan) -> float:
     """No-touch seconds (GigaLearn's ExampleMain's 10 without a source)."""
     no_touch = 10.0
     if source is None:
-        plan.changed.append("Ends: no --source; a game restarts after 10 s without a touch and on a goal.")
+        plan.changed.append(
+            "Ends: no project folder; games restart after 10 s without a touch and on a goal."
+        )
         return no_touch
     seen_goal = False
     no_touch = 0.0
@@ -827,9 +836,8 @@ def build_plan(
     plan_networks(save, source, activation, plan)
     if source is None:
         plan.refused.append(
-            "Without --source the rewards cannot be read, and a bot cannot train on without them. Give "
-            "--source "
-            "<your GigaLearn project folder> (the one with your main .cpp)."
+            "Choose its project folder too (the one with your main .cpp file): its rewards are read from "
+            "there, and a bot cannot train on without them." + ("" if in_window() else " (--source)")
         )
     else:
         plan_rewards(source, plan)
@@ -904,7 +912,8 @@ def settings_toml(save: Save, plan: Plan, no_touch: float, keep_action_delay: bo
     if not keep_action_delay and delay != lowest:
         plan.changed.append(
             f"Action delay: GigaLearn's actionDelay {delay} set to {lowest}, the lowest a real game allows: "
-            "the bot acts sooner after it sees than it was trained to. --keep-action-delay keeps its own."
+            "the bot acts sooner after it sees than it was trained to."
+            + ("" if in_window() else " --keep-action-delay keeps its own.")
         )
         lines.append(f"action_delay = {lowest}  # the lowest; GigaLearn actionDelay was {delay}")
     else:
@@ -1298,6 +1307,23 @@ def learner_state(model: ActorCritic, config: NitroConfig, save: Save, plan: Pla
     return state
 
 
+def report_lines(
+    sections: Sequence[tuple[str, list[str]]], refused: list[str], parity: str | None
+) -> list[str]:
+    """An import's lists under their titles, and the parity check. Refused: that nothing was made and why
+    come first, then what would have come over."""
+
+    def listed(title: str, items: list[str], indent: str = "") -> list[str]:
+        return [f"{indent}{title}:", *(f"{indent}  - {item}" for item in items)] if items else []
+
+    checked = [parity] if parity else []
+    if not refused:
+        return [line for title, items in sections for line in listed(title, items)] + checked
+    rest = [line for title, items in sections for line in listed(title, items, "  ")]
+    why = listed("Nothing was made. This bot cannot be brought over because", refused)
+    return why + checked + (["", "What was found in it:", *rest] if rest else [])
+
+
 @dataclass
 class Report:
     plan: Plan
@@ -1307,25 +1333,21 @@ class Report:
 
     def lines(self) -> list[str]:
         plan = self.plan
-        out = []
         sections = (
             ("Carried over exactly", plan.exact),
             ("Carried over, not exactly the same", plan.changed),
             ("Not carried over", plan.left_out),
             ("Your own C++ to port by hand (the bot was not changed for these)", plan.to_port),
-            ("Cannot import", plan.refused),
         )
-        for title, items in sections:
-            if items:
-                out.append(f"{title}:")
-                out += [f"  - {item}" for item in items]
-        if self.parity is not None:
-            out.append(self.parity.line())
+        out = report_lines(sections, plan.refused, self.parity.line() if self.parity else None)
         if self.run is not None:
             out.append(
-                f"Done: '{self.run.name}' starts at {self.agent_steps:,} agent steps. Continue training "
-                "with: "
-                f"nitro resume {self.run.name}"
+                f"Done: '{self.run.name}' starts at {self.agent_steps:,} agent steps. "
+                + (
+                    "Press Start training."
+                    if in_window()
+                    else f"Continue training with: {COMMAND} resume {self.run.name}"
+                )
             )
         return out
 
@@ -1334,6 +1356,11 @@ def _read_and_plan(
     checkpoint: Path, source_path: Path | None, activation: str | None, keep_action_delay: bool = False
 ) -> tuple[Save, Plan]:
     save = read_save(checkpoint)
+    if source_path is not None and not source_path.exists():
+        raise GigaLearnImportError(
+            f"There is no folder called {source_path}. The project folder is the one with your bot's main "
+            ".cpp file."
+        )
     try:
         source = read_source(source_path) if source_path is not None else None
     except ValueError as err:
@@ -1349,9 +1376,9 @@ def plan_import(checkpoint: Path, source_path: Path | None, activation: str | No
 
 
 def checked_name(name: str, runs: Path) -> None:
-    """Refuses a name that is not one folder name, or a run that exists already."""
-    if not name or Path(name).name != name or name in (".", ".."):
-        raise GigaLearnImportError(f"'{name}' cannot name a bot: use one folder name, such as my-bot")
+    """Refuses a name no new bot can have, or a run that exists already."""
+    if why := name_problem(name):
+        raise GigaLearnImportError(f"{why}. For example: my-bot")
     if (runs / name).exists():
         raise GigaLearnImportError(f"a run called '{name}' already exists in {runs}; choose another name")
 

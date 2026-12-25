@@ -4,6 +4,7 @@ whether they are training now (from anywhere: the dashboard, a shortcut or a ter
 from __future__ import annotations
 
 import bisect
+import contextlib
 import csv
 import json
 import math
@@ -15,20 +16,58 @@ import threading
 import time
 import zipfile
 from array import array
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nitro import ending, problems
 from nitro import exploiter_folders as exploiters  # no PyTorch
-from nitro.config.loader import ConfigError
+from nitro.config.loader import NOT_UTF8, ConfigError
 from nitro.config.schema import NitroConfig, StartFromConfig
 from nitro.dashboard import livery
+from nitro.dashboard.jobs import CONSOLE
 from nitro.runs import PRETRAIN_COPY, RunFolder, read_copy_progress, source_paths
 
 RUNNING = "running.json"  # written by `nitro train` / `nitro resume` while they run (nitro.cli._run)
 STOP_REQUEST = "stop.request"  # asks a running bot to save and stop, as Ctrl+C once does
 APPLY_RESTART = "apply_restart.json"  # how a trainer's start-again after an Apply went
+
+
+def take_request(request: Path, wait: float = 0.0) -> str | None:
+    """Reads and removes a stop.request ("stop" or "apply"); None while there is none. Also None while the
+    dashboard is still writing it: Windows refuses to delete a file another process has open
+    (PermissionError, WinError 32), and a file only just made can still be empty. The caller then asks again,
+    so a Stop pressed at that moment is taken a moment later instead of being lost. `wait`: seconds to keep
+    asking before giving up for now."""
+    deadline = time.monotonic() + wait
+    while True:
+        what = _take_once(request)
+        if what is not None or not request.exists() or time.monotonic() >= deadline:
+            return what
+        time.sleep(0.05)
+
+
+def _take_once(request: Path) -> str | None:
+    try:
+        what = request.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None  # open for writing elsewhere (Windows): next time
+    if not what:
+        try:
+            fresh = time.time() - request.stat().st_mtime < 5.0
+        except OSError:
+            return None
+        if fresh:
+            return None  # made, not written yet
+        what = "stop"  # an empty request left behind: a Stop, as an unreadable one always was
+    try:
+        request.unlink(missing_ok=True)
+    except PermissionError:
+        return None  # the writer still has it open (Windows): next time
+    return what
 
 
 def bot_folders(runs: Path) -> list[RunFolder]:
@@ -56,10 +95,64 @@ def running(folder: RunFolder) -> dict[str, Any] | None:
     process of another program that took its number after a restart is not taken for it)."""
     try:
         info: dict[str, Any] = json.loads((folder.root / RUNNING).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        pid, info["started"] = int(info["pid"]), float(info.get("started") or 0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    pid = int(info.get("pid", 0))
     return info if pid_alive(pid) and _is_python(pid) else None
+
+
+_TRAINED_SINCE = 60.0  # seconds after its noted ending from which a bot's files say it trained again
+
+
+def unsaid(folder: RunFolder, training: bool = False) -> problems.Problem | None:
+    """What the error means that the bot's console ends in, when nothing there says it in plain words (an
+    earlier version's log); None for any other end. `training`: only when a training wrote it."""
+    try:
+        with (folder.root / CONSOLE).open("rb") as file:
+            file.seek(max(0, os.fstat(file.fileno()).st_size - 20_000))
+            text = file.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError:
+        return None
+    _, started, text = text.rpartition("$ nitro ")
+    header, _, rest = text.partition("\n")
+    # A long training's first line is far above what is read here: its reports tell it then.
+    trained = header.startswith(("train ", "resume ")) if started else "| iteration " in text
+    text = rest if started else text
+    if (training and not trained) or not problems.ends_raw(text):
+        return None
+    return problems.from_output(text, 1, folder.root.name, training=trained)
+
+
+def ended(folder: RunFolder, saves: Sequence[Path]) -> dict[str, Any] | None:
+    """How the training of a bot that is not training last ended (`nitro.ending`): {"how", "at", "why",
+    "save", "saved"}, the newest save it carries on from and when that was made. A running.json whose trainer
+    is gone and wrote no ending is "cut_off" (the PC switched off, its program closed), at its newest numbers.
+    None when nothing says: a bot not started yet, or one last trained before this file, or since it by an
+    older NitroLearn that does not write it."""
+    found = ending.read(folder.root)
+    newest_change = max(_modified(folder.metrics), _modified(saves[-1] / "state.pt") if saves else 0.0)
+    if found is not None and newest_change > found["at"] + _TRAINED_SINCE:
+        found = None
+    try:
+        left = json.loads((folder.root / RUNNING).read_text(encoding="utf-8"))
+        started = float(left.get("started", 0))
+    except (OSError, ValueError, AttributeError, TypeError):
+        started = 0.0
+    if started and (found is None or found["at"] < started):
+        found = {"how": "cut_off", "at": max(started, _modified(folder.metrics)), "why": ""}
+    if found is None:
+        # A version before last_end.json: its console may still end in the error that stopped it.
+        at = _modified(folder.root / CONSOLE)
+        if at + _TRAINED_SINCE < newest_change or (told := unsaid(folder, training=True)) is None:
+            return None
+        found = {"how": "problem", "at": at, **told.view("why")}
+    elif found["how"] == "problem":
+        told = problems.from_words(found["why"], folder.root.name)
+        kept = found.pop("details", "") or told.details
+        found |= problems.Problem(told.text, kept, told.actions).view("why")
+    save = saves[-1] if saves else None
+    made = _modified(save / "state.pt") if save is not None else None
+    return {**found, "save": int(save.name) if save is not None else None, "saved": made}
 
 
 def claim(folder: RunFolder, info: dict[str, Any]) -> bool:
@@ -160,6 +253,33 @@ def pid_alive(pid: int) -> bool:
     return stat.rsplit(")", 1)[-1].split()[0] != "Z"
 
 
+def pid_born(pid: int) -> int | None:
+    """When process `pid` started, in the system's own count: with its number, which process it is (an ended
+    one's number is used again). None when that cannot be read."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined, unused-ignore]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        born, *others = (wintypes.FILETIME() for _ in range(4))
+        try:
+            ok = kernel32.GetProcessTimes(handle, ctypes.byref(born), *map(ctypes.byref, others))
+        finally:
+            kernel32.CloseHandle(handle)
+        return (born.dwHighDateTime << 32 | born.dwLowDateTime) if ok else None
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[-1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 # The columns the dashboard reads whole besides the newest row: the steps and speed (training time), the
 # home page's reward, the trend's, the reward shares' (raw_, paid_, own_abs_, fired_) and the copy steps'
 # ([replay_mix]). Every other column is kept for the charts only: thinned, and whole over the newest rows.
@@ -208,6 +328,36 @@ class Metrics:
         else:
             return None
         return value if math.isfinite(value) else None
+
+    def values(
+        self, columns: Sequence[str], rows: Sequence[int], every: bool = False
+    ) -> dict[str, list[float | None]]:
+        """`value(column, row)` for each of `columns` and `rows`, worked out in one pass: each row's numbers
+        fetched once (the charts ask for every chart's rows: millions of cells one by one took seconds).
+        `every`: any row will do, also one the charts do not keep, read from the file for this call only."""
+        with _PARSING:
+            if every:
+                parsed = self._parse(sorted(set(rows)))
+                table = [parsed[row] for row in rows]
+            else:
+                self.prefetch(rows)
+                table = [self.numbers(row) for row in rows]
+        charted = [every or self._charted(row) for row in rows]
+        out: dict[str, list[float | None]] = {}
+        for column in columns:
+            index = self.columns[column]._index if column in self.columns else self.charted.get(column)
+            if index is None:
+                out[column] = [None] * len(rows)
+                continue
+            found = [numbers[index] for numbers in table]
+            if column in self.columns:
+                out[column] = [v if math.isfinite(v) else None for v in found]
+            else:  # a chart's column: single precision, on its kept rows only
+                single = array("f", found).tolist()
+                out[column] = [
+                    v if ok and math.isfinite(v) else None for v, ok in zip(single, charted, strict=True)
+                ]
+        return out
 
     def _charted(self, row: int) -> bool:
         if row >= self.tail_first:
@@ -267,18 +417,35 @@ class Metrics:
                 return
             if len(self.parsed) + len(wanted) > _ROWS_KEPT:
                 self.parsed.clear()
-            from nitro import _core
+            self.parsed.update(self._parse(wanted))
 
-            width = len(self.header)
-            starts = array("q", (self.starts[r] for r in wanted))
-            ends = array("q", (self.ends[r] for r in wanted))
-            values, unsure = _core.csv_numbers(self.file, starts.tobytes(), ends.tobytes(), width)
-            numbers = array("d", values)
-            for i, row in enumerate(wanted):
-                self.parsed[row] = numbers[i * width : (i + 1) * width]
-            for i in unsure:
-                row = wanted[i]
-                self.parsed[row] = array("d", map(_float, self._read(row, row + 1)[0]))
+    def _parse(self, wanted: list[int]) -> dict[int, array[float]]:
+        """The numbers of the rows `wanted` (in order), read from the file."""
+        from nitro import _core
+
+        if self.file is None or not wanted:
+            return {}
+        width = len(self.header)
+        starts = array("q", (self.starts[r] for r in wanted))
+        ends = array("q", (self.ends[r] for r in wanted))
+        values, unsure = _core.csv_numbers(self.file, starts.tobytes(), ends.tobytes(), width)
+        numbers = array("d", values)
+        parsed = {row: numbers[i * width : (i + 1) * width] for i, row in enumerate(wanted)}
+        for i in unsure:
+            parsed[wanted[i]] = array("d", map(_float, self._read(wanted[i], wanted[i] + 1)[0]))
+        return parsed
+
+    def after(self, steps: float) -> int:
+        """The first row past `steps` agent steps (the rows' count when there is none yet)."""
+
+        def reached(row: int) -> float:  # a damaged row counts as the one before it
+            for at in range(row, -1, -1):
+                value = self.values(["agent_steps"], [at], every=True)["agent_steps"][0]
+                if value is not None:
+                    return value
+            return 0.0
+
+        return bisect.bisect_right(range(self.count), steps, key=reached)
 
     def _keep(self, row: int) -> None:
         """Row `row` (the next one) is kept for the charts: thinned in on the stride, and among the newest."""
@@ -419,7 +586,7 @@ def _float(text: str) -> float:
 
 def newest(folder: RunFolder) -> dict[str, float]:
     """The newest metrics row, numbers only. Read from the file's two ends (`ends`), not through `metrics`:
-    the Garage asks it of every bot, and a long file read whole took seconds a bot."""
+    the Bots page asks it of every bot, and a long file read whole took seconds a bot."""
     found = ends(folder)
     if not found.last:
         return {}
@@ -582,6 +749,37 @@ def whole_rows(folder: RunFolder) -> list[list[str]]:
     return [row for row in rows if len(row) == len(found.header)]
 
 
+LATEST_ROUNDS = 20
+
+
+def latest_rounds(rounds: int) -> int:
+    """How many of the newest of `rounds` rounds a number shown as "now" is the mean of: one alone jumps
+    about, and more than a tenth would pull a bot that still climbs back to its start."""
+    return min(LATEST_ROUNDS, max(1, rounds // 10))
+
+
+_SPEEDS: dict[Path, tuple[tuple[int, int, float, int], float | None]] = {}
+
+
+def recent_speed(folder: RunFolder) -> float | None:
+    """The bot's steps a second now, as its chart's big number says it; worked out again only when its
+    metrics file changed."""
+    found = ends(folder)
+    if "steps_per_second" not in found.header or not found.last:
+        return None
+    known = _SPEEDS.get(folder.metrics)
+    if known is None or known[0] != found.identity:
+        most = 10 * LATEST_ROUNDS
+        long = found.end - found.start > 2 * most * (found.end - found.last_at)
+        rows = newest_rows(folder, LATEST_ROUNDS if long else most)
+        at = found.header.index("steps_per_second")
+        newest = latest_rounds(most if long else len(rows))
+        speeds = [v for row in rows[-newest:] if (v := number(row[at])) is not None]
+        known = (found.identity, sum(speeds) / len(speeds) if speeds else None)
+        _SPEEDS[folder.metrics] = known
+    return known[1]
+
+
 def number(text: str) -> float | None:
     """A metrics.csv cell as a finite number, None for an empty or broken one."""
     try:
@@ -649,19 +847,50 @@ def save_facts(file: Path) -> dict[str, Any]:
         return {}
     known = _FACTS.get(str(file))
     if known is None or known[0] != mtime:
-        known = (mtime, _facts(file))
+        try:
+            known = (mtime, _facts(_state(file, held=True)))
+        except OSError:  # held by another program: not kept, it can be over in a moment
+            return {}
         _FACTS[str(file)] = known
     return known[1]
 
 
-def _facts(file: Path) -> dict[str, Any]:
+def readable(file: Path) -> bool:
+    """Whether a save reads now, looked at afresh; an OSError (another program holds it) goes to the
+    caller."""
+    return bool(_state(file, held=True))
+
+
+def unusable_saves(folder: RunFolder) -> str:
+    """Why a pack of the bot would not work on another computer: none of its saves reads. Else ""."""
+    saves = folder.complete_checkpoints()
+    if not saves or any(save_facts(save / "state.pt") for save in reversed(saves)):
+        return ""
+    with contextlib.suppress(OSError):  # held by another program: not damaged
+        if not any(readable(save / "state.pt") for save in saves):
+            what = "Its only save is" if len(saves) == 1 else f"All of its {len(saves)} saves are"
+            return f"{what} damaged, so the pack would not work. Set the damaged saves aside first"
+    return ""
+
+
+def _state(file: Path, held: bool = False) -> dict[str, Any]:
+    """A save's plain values, its tensors as their shapes only; {} for one it cannot read. `held`: one that
+    only cannot be opened now raises its OSError."""
     try:
         with zipfile.ZipFile(file) as archive:
             name = next(n for n in archive.namelist() if n.endswith("data.pkl"))
             state = _ShapesOnly(archive.open(name)).load()
+    except OSError:
+        if held:
+            raise
+        return {}
     except Exception:
         return {}
-    if not isinstance(state, dict):
+    return state if isinstance(state, dict) else {}
+
+
+def _facts(state: dict[str, Any]) -> dict[str, Any]:
+    if not state:
         return {}
     steps = state.get("agent_steps")
     return {
@@ -671,6 +900,13 @@ def _facts(file: Path) -> dict[str, Any]:
         "from_replays": state.get("started_from_replays") is True,
         "settings": state.get("settings") if isinstance(state.get("settings"), dict) else {},  # fixed ones
     }
+
+
+def saved_settings(file: Path) -> dict[str, Any]:
+    """Every setting a save (state.pt) was made with (`runs.all_settings`), read without PyTorch; {} for a
+    save from before they were kept, or one it cannot read."""
+    flat = _state(file).get("all_settings")
+    return flat if isinstance(flat, dict) else {}
 
 
 def network_size(folder: RunFolder) -> dict[str, int] | None:
@@ -722,13 +958,19 @@ def find_source(name: str, at: int, runs: Path) -> dict[str, Any]:
             saves = [int(p.name) for p in folder.complete_checkpoints()]
             problem = ""
             if not saves:
-                problem = f"{path.name} has no save yet, so there are no trained networks to start from"
+                problem = f"It should start from {path.name}, but it has no save yet. Train that one first"
             elif at and at not in saves:
                 kept = ", ".join(f"{s:,}" for s in reversed(saves))
-                problem = f"{path.name} has no save at {at:,} steps any more (it keeps {kept}): pick another"
+                problem = (
+                    f"It should start from {path.name}'s save at {at:,} steps, but that save is not there "
+                    f"any more (it keeps {kept}). Pick another"
+                )
             steps = at or (saves[-1] if saves else None)
             return {"source": path.name, "steps": steps, "problem": problem}
-    problem = f"there is no bot called {name} (looked in {runs})"
+    problem = (
+        f"It should start from {Path(name).name or name}, but there is no bot of that name any more. Pick "
+        "another bot to start from, or start from zero"
+    )
     return {"source": Path(name).name or name, "steps": at or None, "problem": problem}
 
 
@@ -749,8 +991,9 @@ def start_state(
     folder: RunFolder, config: NitroConfig | None, saves: list[Path], agent_steps: int
 ) -> dict[str, Any]:
     """Where the bot starts from (before its first save) or started from (after), in plain words for its page:
-    `kind` ("from", "scratch", "replays"), `done` (it has its own networks), the source and its save's steps,
-    a short chip, a line, the start button's words and any problem."""
+    `kind` ("from", "scratch", "replays", or "imported" from another trainer), `done` (it has its own
+    networks), the source and its save's steps, a short chip, a line, the start button's words and any
+    problem."""
     out: dict[str, Any] = {"kind": "scratch", "done": bool(saves), "source": "", "steps": None}
     out |= {"problem": "", "run": ""}
     start = config.start_from if config is not None else None
@@ -765,17 +1008,29 @@ def start_state(
             out["steps"] = int(match.group("steps").replace(",", "")) if match else None
         elif not facts and start is not None and start.source:  # a save it cannot read: the settings' word
             out["kind"], out["source"] = "from", Path(start.source).name
+        elif (folder.root / "imported.txt").is_file():  # nitro.gigalearn_import's report
+            out["kind"] = "imported"
     elif config is not None and config.pretrain.enabled:
         out["kind"] = "replays"
     elif start is not None and start.source:
         out |= find_source(start.source, start.at, folder.root.parent)
         out["kind"] = "from"
+        if out["problem"]:
+            who = {"bot": folder.root.name}
+            pick = {"do": "open_setting", "path": "start_from.run", "label": "Pick another bot", **who}
+            zero = {"do": "set_setting", "path": "start_from.enabled", "value": False, **who}
+            out["problem_actions"] = [pick, {**zero, "label": "Start from zero"}]
     if start is not None:
         out["run"] = start.run
-    return out | _start_words(out, start, agent_steps)
+    models = len(config.selector.specialists) if config is not None else 0
+    copied = out["kind"] == "replays" or (folder.root / PRETRAIN_COPY).is_dir()
+    return out | _start_words(out, start, agent_steps, models, copied)
 
 
-def _start_words(out: dict[str, Any], start: StartFromConfig | None, agent_steps: int) -> dict[str, str]:
+def _start_words(
+    out: dict[str, Any], start: StartFromConfig | None, agent_steps: int, models: int, copied: bool
+) -> dict[str, str]:
+    """`models`: how many trained bots a multi-model bot is made of (0 for any other bot)."""
     source, steps, done = out["source"], out["steps"], out["done"]
     save = f"'s save at {steps:,} steps" if steps else ""
     if out["kind"] == "from":
@@ -799,19 +1054,28 @@ def _start_words(out: dict[str, Any], start: StartFromConfig | None, agent_steps
             if done
             else "It copies the players in your replays first ([pretrain]), so transfer learning is not used."
         )
+    elif out["kind"] == "imported":
+        chip = "Brought over"
+        line = (
+            "Brought over from another trainer. The file imported.txt in its folder lists what came over and "
+            "what did not."
+        )
+    elif models:
+        chip = f"{'Started' if done else 'Starts'} from its {models} models"
+        line = f"Its models are your trained bots; the selector {'started' if done else 'starts'} fresh."
     else:
         chip = "Started from scratch" if done else "Starts from scratch"
         line = "Started from scratch." if done else "Transfer learning is off: it starts from scratch."
         if not done and start is not None and start.run and not start.enabled:
             line += f" Switch it on to start from {Path(start.run).name} instead."
-    if done:
+    if done and out["kind"] != "imported":
         line += (
             " It has its own trained networks now (its saves), so where it started from can no longer change;"
             " New bot from this one makes a bot that starts from somewhere else."
         )
     if done and agent_steps:
         word = "Carry on training"
-    elif done:
+    elif done and copied:
         word = "Start training from the copy"
     elif out["kind"] == "from":
         short = f" (save at {_short(steps)} steps)" if steps else ""
@@ -819,7 +1083,7 @@ def _start_words(out: dict[str, Any], start: StartFromConfig | None, agent_steps
     elif out["kind"] == "replays":
         word = "Copy replays"
     else:
-        word = "Start training from scratch"
+        word = "Start training"
     return {"chip": chip, "line": line, "word": word}
 
 
@@ -833,6 +1097,8 @@ def copy_view(folder: RunFolder) -> dict[str, Any] | None:
     try:
         details = json.loads((work / "pretrain.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+    if not isinstance(details, dict):
         return None
     large = details.get("large") or {}
     from nitro import pretrain  # loads PyTorch: only for a copy older than its progress file
@@ -864,12 +1130,62 @@ def start_choices(runs: Path, own: str) -> list[dict[str, Any]]:
     ]
 
 
+def damaged(folder: RunFolder) -> str:
+    """Which of the files a bot cannot be read without is missing or damaged (its settings file gone, its
+    run.json cut short, as by a power cut), in plain words; "" when both are there."""
+    if not folder.settings.is_file():
+        what = f"Its file {folder.settings.name} is missing."
+    else:
+        try:
+            Path(json.loads(folder.info.read_text(encoding="utf-8"))["settings_dir"])
+            return ""
+        except (OSError, ValueError, KeyError, TypeError):
+            kept = "settings and saves are" if folder.complete_checkpoints() else "settings are"
+            return (
+                f"Its file {folder.info.name}, which says where its settings came from, is damaged. Its "
+                f"{kept} still here. Repair this bot: that writes the file anew."
+            )
+    kept = " Its saves are still in its folder." if folder.complete_checkpoints() else ""
+    return f"{what}{kept} If you have a copy of that file, put it back in its folder."
+
+
+def settings_words(folder: RunFolder, err: ConfigError) -> str:
+    """The mistakes in the bot's settings file for its page: each line as it is written there, then what is
+    wrong with it."""
+    try:
+        lines = folder.settings.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        lines = []
+    out = []
+    for issue in err.issues:
+        written = lines[issue.line - 1].strip() if issue.line and issue.line <= len(lines) else ""
+        written = re.split(r"\s+#", written)[0]  # without the comment after it
+        name = "" if not issue.path or issue.path.rpartition(".")[2] in written else f"{issue.path}: "
+        said = issue.message.replace("this is not valid TOML: ", "NitroLearn cannot read this line: ")
+        out.append((f"Line {issue.line}:  {written}\n    " if written else "") + name + said)
+        if issue.hint:
+            out.append(f"    {issue.hint}")
+    return "\n".join(out)
+
+
+UNREADABLE = "One of its files is damaged, so NitroLearn cannot show it."
+_LOCKED = "NitroLearn cannot open "
+
+
+def locked(err: OSError) -> str:
+    """A file that cannot be opened now (an antivirus or an editor holds it), in plain words."""
+    name = Path(str(err.filename)).name if err.filename else "one of its files"
+    return f"{_LOCKED}{name} right now; another program may be using it. It tries again by itself."
+
+
 # A bot's folder -> its settings file's and run.json's versions, its settings and why they cannot be read.
 _SETTINGS: dict[Path, tuple[Any, NitroConfig | None, str]] = {}
+_WORDS: dict[Path, str] = {}  # and its settings file's mistakes line by line, for "Show details"
+_MENDS: dict[Path, list[problems.Action]] = {}  # and the buttons that put the first of them right
 
 
 def listed_settings(folder: RunFolder) -> tuple[NitroConfig | None, str]:
-    """The bot's settings as the Garage lists it, or None and why they cannot be read; read again only when
+    """The bot's settings as the Bots page lists it, or None and why they cannot be read; read again only when
     its settings file or run.json changed (reading them took most of a refresh of many bots)."""
     try:
         files = (folder.settings.stat(), folder.info.stat())
@@ -883,17 +1199,71 @@ def listed_settings(folder: RunFolder) -> tuple[NitroConfig | None, str]:
     try:
         config = folder.load_settings()
     except ConfigError as err:
-        problem = str(err)
-    except (OSError, ValueError, KeyError) as err:
-        problem = f"cannot read its settings: {err}"
+        found = problems.from_error(err)
+        problem = found.text if NOT_UTF8 in str(err) else problems.mistakes(str(err))
+        _WORDS[folder.root] = settings_words(folder, err)
+        _MENDS[folder.root] = _mends(folder, err)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+        if isinstance(err, OSError) and not isinstance(err, FileNotFoundError):
+            return None, locked(err)  # not kept: it can be over in a moment
+        problem = damaged(folder)
+        if not problem:
+            problem = problems.from_error(err).text
+            _WORDS[folder.root] = NOT_UTF8 if isinstance(err, UnicodeDecodeError) else str(err)
     if version is not None:
         _SETTINGS[folder.root] = (version, config, problem)
     return config, problem
 
 
+def _mends(folder: RunFolder, err: ConfigError) -> list[problems.Action]:
+    from nitro.dashboard import fixing
+
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return fixing.mends(folder, err.issues, _settings_dir(folder))
+    return []
+
+
+def _settings_dir(folder: RunFolder) -> Path:
+    return Path(json.loads(folder.info.read_text(encoding="utf-8"))["settings_dir"])
+
+
+def _saved_settings_usable(folder: RunFolder) -> bool:
+    """Whether a save of the bot can give its settings back (`fixing.last_good`)."""
+    from nitro.dashboard import fixing
+
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return fixing.last_good(folder, _settings_dir(folder)) is not None
+    return False
+
+
+def problem_parts(folder: RunFolder, problem: str) -> dict[str, Any]:
+    """The details of a bot's `problem` and the buttons that put it right."""
+    who = {"bot": folder.root.name}
+    back = {"do": "last_settings", "label": "Go back to the settings of its last save", **who}
+    look = {"do": "open_settings_file", "label": "Open the settings file", **who}
+    if problem.startswith(_LOCKED):
+        return {}
+    if damaged(folder):
+        from nitro.dashboard import fixing
+
+        folder_button = {"do": "open_bot_folder", "label": "Open its folder", **who}
+        if folder.settings.is_file():
+            repair = {"do": "repair_bot", "label": "Repair this bot", **who}
+            return {"problem_actions": [repair, folder_button]}
+        take = {**back, "label": "Take the settings of its last save"}
+        first = [take] if _saved_settings_usable(folder) else fixing.starter(folder)
+        return {"problem_actions": [*first, folder_button]}
+    words = _WORDS.get(folder.root, "")
+    if NOT_UTF8 in words:
+        return {"problem_actions": [{"do": "repair_settings", "label": "Repair the file", **who}]}
+    actions = [*_MENDS.get(folder.root, []), *([back] if _saved_settings_usable(folder) else []), look]
+    return {"problem_details": words, "problem_actions": actions}
+
+
 def summary(folder: RunFolder) -> dict[str, Any]:
     """One bot as the dashboard lists it."""
     saves = folder.complete_checkpoints()
+    speed = recent_speed(folder)
     row = newest(folder)
     state = running(folder)
     config, problem = listed_settings(folder)
@@ -910,11 +1280,15 @@ def summary(folder: RunFolder) -> dict[str, Any]:
         "name": folder.root.name,
         "status": status,
         "problem": problem,
+        **(problem_parts(folder, problem) if problem else {}),
+        # Not a mistake in its settings: one of its files is missing, damaged or cannot be opened now.
+        "damaged": bool(problem and (problem.startswith(_LOCKED) or damaged(folder))),
         "saves": len(saves),
         "newest_save": int(saves[-1].name) if saves else None,
         "agent_steps": agent_steps,
-        "steps_per_second": row.get("steps_per_second"),
+        "steps_per_second": speed,
         "reward_per_step": row.get("reward_per_step"),
+        "touches": row.get("touches_per_minute"),
         "updated": _last_change(folder),
         "started_from": start["source"] if start["kind"] == "from" else "",
         "start": start,
@@ -925,17 +1299,19 @@ def summary(folder: RunFolder) -> dict[str, Any]:
         "copy_so_far": so_far,  # its save holds the copy part-way: {"learned", "limit"} replays
         "warmup": warmup(config, start, agent_steps) if own else None,
         "parameters": network_size(folder) if saves else None,
-        "livery": livery.read(folder.root),  # its race number and colours: {number, main, contrast, ink}
+        "livery": livery.read(folder.root),  # its emblem: {mark, main, contrast, flip, chosen, number}
         # Which exploiter phase it is in; empty with exploiters off.
         "exploiters": exploiter_line(folder.root, config, int(saves[-1].name) if saves else 0)
         if config
         else "",
     }
+    out["ended"] = None if state else ended(folder, saves)
     if state:
         out["running_since"] = state.get("started", 0)
         out["running_seconds"] = max(0.0, time.time() - float(state.get("started", time.time())))
-        # Whether a round of training has ended since this start: until then its numbers are older ones.
-        out["counted"] = _modified(folder.metrics) >= float(state.get("started", 0))
+        # Whether a round of training has ended since this start: until then its numbers are older ones, or
+        # the file holds only its header.
+        out["counted"] = bool(row) and _modified(folder.metrics) >= float(state.get("started", 0))
     if config is not None:
         out.update(
             {
@@ -947,6 +1323,8 @@ def summary(folder: RunFolder) -> dict[str, Any]:
                 "gco": config.model.value_heads_apart,  # the GCO design: a value side with heads of its own
                 "obs_team_size": config.env.obs_team_size,
                 "sizes": watch_sizes(config),
+                "checkpoint_minutes": config.run.checkpoint_minutes,
+                "checkpoint_steps": config.run.checkpoint_steps,  # above 0: saves go by steps
             }
         )
     return out
@@ -987,7 +1365,7 @@ def wandb_url(folder: RunFolder) -> str:
         note = json.loads((folder.root / "wandb_run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
-    url = note.get("url", "")
+    url = note.get("url", "") if isinstance(note, dict) else ""
     return url if isinstance(url, str) and url.startswith("https://") else ""
 
 
@@ -1016,7 +1394,7 @@ def exploiter_line(bot: Path, config: NitroConfig, saved_steps: int) -> str:
     try:
         current = exploiters.pending(bot, saved_steps)
     except exploiters.ExploiterError as err:
-        return f"Exploiters: {err}."
+        return f"Exploiters: {problems.from_error(err).text}"
     if current is not None:
         row = newest(current.folder)
         done = max(0, int(row.get("agent_steps", current.paused_at)) - current.paused_at)
@@ -1037,7 +1415,7 @@ def exploiter_line(bot: Path, config: NitroConfig, saved_steps: int) -> str:
         playing = exploiters.playing(bot, saved_steps, x.keep, retiring)
         finished = [e for e in exploiters.exploiters(bot) if e.finished and e.paused_at <= saved_steps]
     except exploiters.ExploiterError as err:
-        return f"Exploiters: {err}."
+        return f"Exploiters: {problems.from_error(err).text}"
     at = exploiters.read_next(bot)
     last = f" Last: {exploiters.result_text(finished[-1])}." if finished else ""
     stand = _standings(bot, finished, playing, saved_steps) if retiring else ""

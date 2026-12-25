@@ -375,7 +375,7 @@ def test_an_advanced_reward_is_built_in_the_page_with_formulas_a_variable_and_a_
             tab.click(value)
             tab.click("[data-bdins='ball.z']")
             tab.type(value, " / 2044")
-            tab.wait_for_function(f"document.querySelector(\"{message}\").textContent === ''")
+            tab.wait_for_function(f"document.querySelector(\"{message}\").textContent === 'Looks good.'")
             assert tab.input_value(value) == "ball.z / 2044"
             tab.click(f"#bd-{i}-title")  # leaves the formula: staged
             # A variable, read by a formula condition.
@@ -540,7 +540,7 @@ def test_the_builder_page_says_each_thing_once_and_in_place(tmp_path: Path) -> N
             toasts = tab.locator(".toast").all_inner_texts()
             assert (
                 toasts.count(
-                    "Two built rewards are called 'my_reward': give each built reward a title of its own"
+                    "Two built rewards are called 'my_reward': give each built reward a title of its own."
                 )
                 == 1
             )
@@ -577,3 +577,56 @@ def test_the_builder_page_says_each_thing_once_and_in_place(tmp_path: Path) -> N
             assert not errors, errors
         finally:
             browser.close()
+
+
+def test_a_title_as_people_write_it_and_the_blocks_kept_behind_the_formula(tmp_path: Path) -> None:
+    from test_dashboard_reward_folders import dashboard, open_rewards
+
+    runs = tmp_path / "runs"
+    RunFolder.create(runs, "shown", PRESET)
+    api = Api(ROOT, runs)
+    i = len(api.rewards("shown")["rewards"])
+    title, foot = f"#bd-{i}-title", f"[data-reward='{i}'] > .rw-problems"
+    under = f"[data-bdmsg='{i}:title']"
+    with dashboard(api) as (tab, errors, _):
+        open_rewards(tab)
+        tab.click("[data-act=rw-add]")
+        tab.click("[data-rwadd=built]")
+        tab.wait_for_selector(title)
+        for typed, kept in (
+            ("My Air Touch!", "my_air_touch"),
+            ("  Éclair--2 ", "eclair_2"),
+            ("_as_it_is_", "_as_it_is_"),
+        ):
+            tab.fill(title, typed)
+            tab.press(title, "Tab")
+            tab.wait_for_function("([s, v]) => document.querySelector(s).value === v", arg=[title, kept])
+        tab.evaluate("rwChain")
+        assert api.rewards("shown")["rewards"][i]["problems"] == []
+        for refused, why in (("Удар 2", "is needed"), ("Air touch", "already a reward's name")):
+            tab.fill(title, refused)
+            tab.press(title, "Tab")
+            tab.wait_for_function(
+                "([s, t]) => document.querySelector(s)?.textContent.includes(t)", arg=[under, why]
+            )
+            tab.wait_for_selector(foot, state="hidden")  # said once, under the title
+            assert api.rewards("shown")["rewards"][i]["problems"], "Apply still refuses it"
+
+        tab.select_option(f"#bd-{i}-0-measure", "ball_speed")
+        tab.select_option(f"#bd-{i}-0-combine", "min")
+        tab.click(f"[data-bdx='mode:{i}:0:formula']")
+        tab.fill(f"#bd-{i}-t-0-value", "ball.z / 2044")
+        tab.click(f"[data-bdx='mode:{i}:0:blocks']")
+        tab.wait_for_selector(f"#bd-{i}-0-combine")
+        term = f"JSON.stringify(S.rw.rewards[{i}].view.terms[0])"
+        assert json.loads(tab.evaluate(term)) == {
+            "when": ["in_air"],
+            "measure": ["touch", "ball_speed"],
+            "combine": "min",
+        }
+        tab.click(f"[data-bdx='mode:{i}:0:formula']")
+        assert tab.input_value(f"#bd-{i}-t-0-value") == "ball.z / 2044", "the formula is kept too"
+        tab.click(f"[data-bdx='addterm:{i}']")
+        tab.click(f"[data-bdx='mode:{i}:0:blocks']")
+        assert json.loads(tab.evaluate(term))["measure"] == "one", "places moved: nothing put back"
+    assert errors == []

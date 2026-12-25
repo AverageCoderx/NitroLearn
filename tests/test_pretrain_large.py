@@ -381,9 +381,7 @@ def test_the_copy_learns_batch_by_batch_and_carries_on_after_a_stop(
 
     heard.clear()
     source = pretrain.start_source(config, folder, heard.append)
-    assert source is not None and heard[0].startswith(
-        "[pretrain], large replay mode: carrying on after round 1"
-    )
+    assert source is not None and heard[0].startswith("Learning from replays: carrying on after round 1")
     details = source.state["pretrained"]
     assert details["replays"] == 4 and details["large"]["rounds"] == 2 and details["held_out_replays"] == 2
     assert [e["epoch"] for e in details["epochs"]] == [1, 2]
@@ -397,8 +395,8 @@ def test_the_copy_learns_batch_by_batch_and_carries_on_after_a_stop(
     again: list[str] = []
     other = large(tmp_path, demos, passes=10, keep_batches=1)
     pretrain.start_source(other, folder, again.append)
-    assert again[0].startswith("The [pretrain] settings or the networks changed")
-    assert any("large replay mode: up to 4" in line for line in again)
+    assert again[0].startswith("The replay settings or the networks changed")
+    assert any("Learning from replays: up to 4" in line for line in again)
 
 
 @SHELL
@@ -475,7 +473,7 @@ def test_nitro_train_with_the_large_mode_starts_from_its_copy(
     command = ["train", str(file), "--name", "big", "--runs", str(runs), "--steps", "1", "--then-train"]
     assert main(command) == 0
     printed = capsys.readouterr().out
-    assert "large replay mode: up to 3 1v1 replays of the 5" in printed
+    assert "Learning from replays: up to 3 1v1 replays of the 5" in printed
     assert "  round 1: 2 of 3 replays learned" in printed and "  round 2: 3 of 3 replays learned" in printed
     assert "Training 'big'" in printed, "--then-train: training straight after the copy"
     folder = RunFolder(runs / "big")
@@ -566,7 +564,7 @@ def test_a_copy_carries_on_another_runs_copy_with_new_replays_only(
     heard: list[str] = []
     source = pretrain.start_source(config, second, heard.append)
     assert source is not None
-    start = next(line for line in heard if line.startswith("[pretrain], large replay mode"))
+    start = next(line for line in heard if line.startswith("Learning from replays: up to"))
     assert "Left out as made ready before: 6." in start and "copy of 'first' (4 replays" in start
     weights = first.state["learner"]["model"]
     assert all(torch.equal(started[0][k], weights[k]) for k in weights), "it starts from the first copy"
@@ -793,14 +791,14 @@ def test_a_stop_after_the_last_round_an_unreadable_save_and_a_stale_progress_are
     heard.clear()
     assert pretrain.start_source(other, folder, heard.append) is not None
     assert any("progress.pt could not be read" in line for line in heard)
-    assert any("large replay mode: up to 4" in line for line in heard), "from the start"
+    assert any("Learning from replays: up to 4" in line for line in heard), "from the start"
 
     # A stopped copy of other settings never meets this copy's held-back samples.
     third = large(tmp_path, demos, passes=4)
     with pytest.raises(Stop):
         pretrain.start_source(third, folder, stop_at("  round 1:"))
     with pytest.raises(Stop):  # a fourth setting saves its held-back samples, then stops before a round
-        pretrain.start_source(large(tmp_path, demos, passes=5), folder, stop_at("[pretrain], large"))
+        pretrain.start_source(large(tmp_path, demos, passes=5), folder, stop_at("Learning from replays: up"))
     heard.clear()
     assert pretrain.start_source(third, folder, heard.append) is not None
     assert not any("carrying on" in line for line in heard), "its progress went with the other start"

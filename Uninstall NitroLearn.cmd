@@ -14,9 +14,10 @@ echo.
 if "%CODE%"=="0" (
     echo NitroLearn's shortcuts are removed.
 ) else (
-    echo Some shortcuts could not be removed: read the messages above and delete them by hand.
+    echo A shortcut could not be removed. Right-click NitroLearn on the desktop or in the Start menu and
+    echo choose Delete.
 )
-echo To finish, close the dashboard and any training, then delete this folder:
+echo To finish, stop any bot that is training, close NitroLearn, then delete this folder:
 echo   "%~dp0"
 echo Your bots (runs) and settings files (my-settings) are in it: copy them elsewhere first to keep them.
 echo RLBot v5, if you installed it, is its own program and stays: remove it in Windows' Apps list.

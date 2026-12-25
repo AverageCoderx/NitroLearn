@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ import pytest
 
 from browser import open_bot, open_chromium, playwright_or_skip
 from nitro import reward_check
-from nitro.dashboard import bots, garage, machine
+from nitro.dashboard import app, bots, garage, layout, machine
 from nitro.dashboard.api import Api
 from nitro.dashboard.jobs import CONSOLE, Job
 from nitro.runs import RunFolder
@@ -93,6 +94,11 @@ def test_before_its_first_round_a_training_bot_says_it_waits_for_its_numbers(
     running(fresh, time.time() + 2)
     api = Api(tmp_path / "project", runs)
     assert api.bot("fresh")["counted"] is False
+    header = make_bot(runs, "header")
+    running(header, time.time() - 60)
+    header.metrics.write_text("agent_steps,iteration,steps_per_second\n", encoding="utf-8")
+    assert api.bot("header")["counted"] is False, "the file's header is written before the first round ends"
+    (header.root / bots.RUNNING).unlink()
     sync_api = playwright_or_skip()
     errors: list[str] = []
     with sync_api.sync_playwright() as p:
@@ -100,8 +106,8 @@ def test_before_its_first_round_a_training_bot_says_it_waits_for_its_numbers(
         try:
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             hero = tab.locator(".ontrack")
-            hero.locator(".tag:has-text('Warming up')").wait_for()
-            assert "On track" not in hero.text_content()
+            hero.locator(".tag:text-is('Training')").wait_for()
+            assert "first round of training" in hero.locator("#gh-id .cap").first.text_content()
             assert hero.locator("#gh-stats .g-fig").nth(1).text_content() == "\u2013steps a second"
             open_bot(tab, "fresh")
             tab.wait_for_selector("#bothead h1:has-text('fresh')")
@@ -221,6 +227,7 @@ def test_the_wizard_marks_what_is_made_for_a_graphics_card(tmp_path: Path, no_ca
             tab.evaluate("newBotWizard()")
             tab.wait_for_selector("#wz-no-card")
             assert "no graphics card" in tab.text_content("#wz-no-card")
+            assert "pick a 1v1 bot with the Small brain" in tab.text_content("#wz-no-card")
             gco = tab.locator("[data-kind='preset:gco_1v1_starter']")
             assert "Slow on this PC" in gco.text_content()
             assert "Slow without" not in tab.text_content("[data-kind='preset:1v1_starter']")
@@ -320,6 +327,90 @@ def test_the_bots_head_fits_short_windows_and_its_facts_never_leave_one_alone(tm
                     tabs_top = tab.locator(".tabs").bounding_box()["y"]
                     assert tabs_top < 100, "a tab opened in a short window shows its content"
                 tab.close()
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_only_the_overview_has_the_whole_head_and_the_other_tabs_one_steady_row(tmp_path: Path) -> None:
+    """The figures, the four steps and the board are the Overview's. Any other tab has one row and the
+    banners: it keeps its height, the keyboard and the tab bar's place through a refresh or a new tab."""
+    runs = tmp_path / "runs"
+    folder = make_bot(runs, "racer", saves=2)
+    minutes_of_metrics(folder, 30)
+    api = Api(tmp_path / "project", runs)
+    bar = "document.querySelector('.tabs').getBoundingClientRect().top"
+    cut = "part => { const at = $('#bothead ' + part); return at.scrollWidth - at.clientWidth; }"
+    make_bot(runs, "never-started")
+    sync_api = playwright_or_skip()
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            for width, height in ((900, 640), (1366, 768), (1440, 1000)):
+                tab = opened(browser, api, errors, viewport={"width": width, "height": height})
+                open_bot(tab, "racer")
+                tab.wait_for_selector("#bothead .board .btn")
+                assert tab.locator("#bothead .figures, #bothead .botstep").count() == 5
+                assert tab.locator("#bothead .crumbs").count() == 1 and not tab.locator(".nextline").count()
+                whole = tab.locator("#bothead").bounding_box()["height"]
+                if (
+                    width == 1366
+                ):  # the Overview's own box, pressed on the Overview, shows its tabs and charts
+                    assert tab.evaluate(bar) > 100
+                    tab.click("#bot-step-2")
+                    assert tab.evaluate(bar) < 100
+                # A step pressed with the keyboard goes with the whole head: the keyboard moves to its tab.
+                tab.focus("#bot-step-1")
+                tab.keyboard.press("Enter")
+                tab.wait_for_selector("#tab .setting")
+                assert tab.evaluate("document.activeElement.id") == "tab-settings"
+                assert not tab.locator("#bothead .figures, #bothead .botstep, #bothead .board").count()
+                row = tab.locator("#bothead").bounding_box()["height"]
+                assert row <= 64 < whole / 2, (width, row, whole)
+                for part in (".emblem", "h1", ".tag", ".fact", "#bh-start", "#bh-watch", "#bh-export"):
+                    assert tab.is_visible(f"#bothead {part}"), part
+                assert tab.is_visible("#bothead .nextline") == (width > 1100), "only where it has room"
+                assert not tab.locator("#bothead .nextline .btn").count(), "its button is in the row already"
+                # A refresh that finds it training redraws the row: same height, and the keyboard stays.
+                tab.focus("#bh-watch")
+                before = tab.evaluate(bar)
+                running(folder, time.time() - 200)
+                tab.evaluate("refreshBot()")
+                tab.wait_for_selector("#bh-stop")
+                assert tab.evaluate("document.activeElement.id") == "bh-watch"
+                assert tab.locator("#bothead").bounding_box()["height"] == row
+                for name in ("rewards", "tools", "console"):
+                    tab.evaluate("name => document.querySelector('#tab-' + name).click()", name)
+                    tab.wait_for_timeout(100)
+                    assert abs(tab.evaluate(bar) - before) <= 1, (width, name)
+                # A warning still shows on every tab.
+                tab.evaluate(
+                    "S.toolNote = { bot: 'racer', kind: 'check', text: 'It is done.' }; updateHead()"
+                )
+                assert tab.is_visible("#bothead .banner >> text=It is done.")
+                tab.click("#tab-overview")
+                assert tab.is_visible("#bothead .figures") and tab.evaluate("scrollY") == 0
+                (folder.root / bots.RUNNING).unlink()
+                tab.close()
+            # A short name and the newest save are whole beside the longest buttons, in a smaller window too.
+            tab = opened(browser, api, errors, viewport={"width": 900, "height": 640})
+            open_bot(tab, "never-started")
+            tab.click("#tab-settings")
+            tab.wait_for_selector("#tab .setting")
+            for width in (900, 1000, 1100, 1250, 1280):
+                tab.set_viewport_size({"width": width, "height": 640})
+                assert tab.locator("#bothead").bounding_box()["height"] <= 64, width
+                assert tab.evaluate(cut, "h1") <= 0 and tab.evaluate(cut, ".fact") <= 0, width
+            tab.close()
+            # Scrolled down on the Overview of a tall window, the shorter head leaves the tab bar in sight.
+            tab = opened(browser, api, errors, viewport={"width": 1440, "height": 1000})
+            open_bot(tab, "racer")
+            tab.wait_for_selector("#bothead .board .btn")
+            tab.evaluate(f"scrollBy(0, {bar} - 90)")
+            tab.click("#tab-settings")
+            tab.wait_for_selector("#tab .setting")
+            assert tab.evaluate(bar) > tab.locator("#band").bounding_box()["height"]
         finally:
             browser.close()
     assert errors == []
@@ -428,6 +519,7 @@ def test_check_this_pc_shows_code_as_code_and_addresses_as_links(tmp_path: Path)
                 "NVIDIA graphics card" in row.locator(".msg").text_content() and "`" not in row.text_content()
             )
             assert "press Check again" in row.locator(".fix").text_content()
+            assert row.locator(".fix .cap").text_content() == "What this means", "no card is nothing to fix"
             assert (
                 tab.locator(".check-row[data-check='Disk space'] code").text_content() == "nitro fetch-meshes"
             )
@@ -457,7 +549,7 @@ def test_the_console_tab_words_terminal_lines_for_the_window() -> None:
             ]
             shown = tab.evaluate("lines => lines.map(consoleLine)", lines)
             assert shown == [
-                "Training 'x'. Progress: x/report.html (open it in a browser). Stop and save stops it.",
+                "Training 'x'. Its page shows how it goes. Stop and save stops it.",
                 "Stopping after this round of training and saving.",
                 "Note: changed since the last save (by Apply or in the settings file): "
                 "run.checkpoint_minutes: "
@@ -508,9 +600,18 @@ def test_a_bot_can_be_renamed_and_deleted_without_touching_another(tmp_path: Pat
             open_bot(tab, "speedy")
             tab.click(".tabs [data-tab=tools]")
             tab.click("#tools-page [data-tool=rename]")
-            tab.fill("#rn-name", "bad name")
+            tab.fill("#rn-name", "bad/name")
             tab.click(".modal [data-act=rename-go]")
             tab.wait_for_selector("#rn-error .err")
+            running(RunFolder(runs / "speedy"), time.time())
+            tab.evaluate("refreshBot()")
+            tab.wait_for_selector("#held >> text=speedy is training. Stop it first.")
+            assert tab.is_disabled("#rn-go"), "said before a name is typed, not after"
+            (runs / "speedy" / bots.RUNNING).unlink()
+            tab.evaluate("refreshBot()")
+            tab.wait_for_selector("#rn-go:not([disabled])")
+            assert "speedy is busy" in tab.evaluate("errorLine('speedy is busy')"), "a name stays as written"
+            assert "There is" in tab.evaluate("errorLine('there is one')")
             tab.fill("#rn-name", "zoomer")
             tab.click(".modal [data-act=rename-go]")
             tab.wait_for_selector("#bothead h1:has-text('zoomer')")
@@ -590,3 +691,15 @@ def test_a_gco_bot_is_named_by_its_design(tmp_path: Path) -> None:
         finally:
             browser.close()
     assert errors == []
+
+
+def test_directions_name_settings_groups_and_tools_that_exist() -> None:
+    web = Path(app.__file__).parent / "web"
+    parts = [*web.glob("*.js"), *(web.parent / f"{name}.py" for name in ("api", "bots", "tools"))]
+    # Joined strings read as one, as the page shows them.
+    text = "\n".join(re.sub(r'"\s*\n\s*f?"', "", part.read_text(encoding="utf-8")) for part in parts)
+    groups = re.findall(r"Settings tab(?:, | \()([A-Z][^)]*)\)", text)
+    assert len(groups) >= 3 and set(groups) <= {group.title for group in layout.GROUPS}
+    tools = re.findall(r"\(Tools, ([^)]*)\)", text)
+    assert tools and all(f'name: "{tool}"' in text for tool in tools)
+    assert "Cloud tab" not in text

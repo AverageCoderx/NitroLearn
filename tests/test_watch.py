@@ -354,6 +354,7 @@ def test_the_command_writes_the_page_the_recording_and_the_arena_beside_them(
     assert arena.read_text(encoding="utf-8") == viewer.arena_script(blob)
     data = layouts.from_page(text)
     assert data["title"] == "my-bot at 500 agent steps" and data["subtitle"].startswith("1v1, 2 seconds")
+    assert data["short"] == "1v1, against itself", "what the viewer shows; the rest is its tooltip"
     assert (data["format"], data["cars"], data["fps"]) == (LAYOUT, 2, 30.0) and "follow" not in data
     frames = layouts.unpack(data["frames"], HEAD + 2 * CAR)
     assert len(frames) == 1 + 2 * 30 and len(data["decisions"]) == 30

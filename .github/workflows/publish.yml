@@ -1,0 +1,31 @@
+# Makes a release public that release.yml built as a draft, once its files are checked: started by hand, with the
+# version. Its tag is made here, by the workflow's own token, which starts no other workflow: release.yml, which
+# runs on version tags, would build the files again and replace the checked ones.
+name: publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to make public, as in Cargo.toml (1.0.10)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Make the draft public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" != true ]; then
+            echo "v$VERSION is not a draft" >&2
+            exit 1
+          fi
+          gh release edit "v$VERSION" --draft=false --latest
+          gh release view "v$VERSION" --json isDraft,tagName,targetCommitish,assets --jq '.tagName, .targetCommitish, .isDraft, (.assets | length)'

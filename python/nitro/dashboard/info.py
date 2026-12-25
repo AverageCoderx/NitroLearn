@@ -30,6 +30,11 @@ class InfoApi:
         """The Settings tab's groups in the order shown, and the settings its Basics group lists."""
         return {"groups": layout.groups(), "basics": list(layout.BASICS)}
 
+    def late_fonts(self) -> dict[str, Any]:
+        """The slanted font of headings and the font of figures and code: the page takes them once it stands
+        (`app.page` holds the main one, which the browser slants until then)."""
+        return {"css": brand.font_faces("Archivo-Italic", "JetBrainsMono")}
+
     def about(self) -> dict[str, Any]:
         """The About block: the name, credit and version, how it may be used and under which licence, the
         bundled pieces, and NitroLearn's folder."""

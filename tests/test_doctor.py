@@ -30,6 +30,7 @@ from nitro.doctor import (
     vc_runtime_result,
     webview2_result,
 )
+from nitro.typed import COMMAND
 
 PROJECT = Path(__file__).resolve().parents[1]
 MESHES = PROJECT / "collision_meshes"
@@ -60,6 +61,7 @@ def test_gpu_rules() -> None:
     assert "processor" in cpu_build.fix
     no_device = gpu_result(GpuFacts("2.14.1+cu126", "12.6", False))
     assert no_device.status is Status.WARN and "driver" in no_device.fix
+    assert all("AMD and Intel cards are not used" in found.fix for found in (cpu_build, no_device))
     unsupported = GpuFacts(**{**GOOD_GPU.__dict__, "arch_list": ("sm_80", "sm_90")})
     assert gpu_result(unsupported).status is Status.FAIL
     # A card of capability 8.9 runs PyTorch cu126's sm_86 code (no sm_89 in it)
@@ -72,7 +74,9 @@ def test_gpu_rules() -> None:
     newer_only = GpuFacts(**{**GOOD_GPU.__dict__, "capability": (8, 0), "arch_list": ("sm_86", "sm_90")})
     assert gpu_result(newer_only).status is Status.FAIL
     small = GpuFacts(**{**GOOD_GPU.__dict__, "vram_gb": 4.0})
-    assert gpu_result(small).status is Status.WARN
+    assert gpu_result(small).status is Status.WARN and "less than 6 GB" in gpu_result(small).detail
+    six = GpuFacts(**{**GOOD_GPU.__dict__, "vram_gb": 6141 / 1024})  # what a 6 GB card reports
+    assert gpu_result(six).status is Status.OK
 
 
 def test_disk_and_rust_rules() -> None:
@@ -80,7 +84,7 @@ def test_disk_and_rust_rules() -> None:
     assert disk_result(Path("D:/runs"), 5.0).status is Status.WARN
     assert temp_space_result(Path("C:/Temp"), 50.0).status is Status.OK
     low_temp = temp_space_result(Path("C:/Temp"), 2.4)
-    assert low_temp.status is Status.WARN and "TEMP and TMP" in low_temp.fix
+    assert low_temp.status is Status.WARN and "TEMP and TMP" in low_temp.typed
     assert rust_toolchain_result(Path("C:/cargo.exe")).status is Status.OK
     assert rust_toolchain_result(None).status is Status.WARN
 
@@ -88,14 +92,14 @@ def test_disk_and_rust_rules() -> None:
 def test_core_version_must_match_package() -> None:
     assert core_result(__version__).status is Status.OK
     mismatch = core_result("0.0.0-other")
-    assert mismatch.status is Status.FAIL and "Install NitroLearn.cmd" in mismatch.fix
+    assert mismatch.status is Status.FAIL and "Repair NitroLearn" in mismatch.fix
 
 
 def test_missing_mesh_folder_is_a_failure_with_a_fix(tmp_path: Path) -> None:
     result = meshes_result(tmp_path / "nothing_here")
     assert result.status is Status.FAIL
-    assert "does not exist" in result.detail
-    assert "nitro fetch-meshes" in result.fix
+    assert "does not exist" in result.raw and COMMAND not in result.fix
+    assert f"{COMMAND} fetch-meshes" in result.typed and result.actions[0]["do"] == "get_arena"
 
 
 def test_unrecognised_mesh_files_are_a_failure(tmp_path: Path) -> None:

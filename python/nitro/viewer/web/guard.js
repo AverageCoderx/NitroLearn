@@ -26,7 +26,7 @@ window.NV_GUARD = (() => {
     box.setAttribute("role", "alert");
     box.style.cssText =
       "position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;" +
-      "justify-content:center;gap:14px;padding:0 10%;margin:0;background:#141413;color:#F3F1EC;" +
+      "justify-content:center;gap:14px;padding:0 10%;margin:0;background:#080A0D;color:#F8F9FA;" +
       "font:18px/1.45 Archivo,system-ui,sans-serif;text-align:center;user-select:text;-webkit-user-select:text";
     const said = document.createElement("p");
     said.style.cssText = "margin:0;max-width:44em";
@@ -34,7 +34,7 @@ window.NV_GUARD = (() => {
     const why = document.createElement("p");
     why.className = "nv-fail-detail";
     why.style.cssText =
-      "margin:0;max-width:60em;color:#ACA9A1;font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere";
+      "margin:0;max-width:60em;color:#AEB4BD;font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere";
     why.textContent = detail || "";
     box.append(said, why);
     const place = () => (document.body || document.documentElement).append(box);

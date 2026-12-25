@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import torch
@@ -104,6 +104,7 @@ def evaluate(
     pick: tuple[float, float] = SAMPLED,
     entropy: list[float] | None = None,
     scripted: Sequence[tuple[int, str]] = (),
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[_core.EpisodeRecord]:
     """Plays `config`'s environments, seeded with `seed`, with the policy sampled as in training (by
     default).
@@ -124,7 +125,8 @@ def evaluate(
     Each (team, name) of `scripted` gives that team's cars (0 Blue, 1 Orange) in every arena to a scripted
     benchmark opponent (`nitro.gauntlet`); the actions chosen for them are ignored. `model` and `opponent`
     may each be a saved multi-model bot, whose selector and models then play their cars (sampled, or with
-    pick 0 the selector's likeliest choice).
+    pick 0 the selector's likeliest choice). `progress` is told, after every round of steps, how many of all
+    the games asked for are over.
     """
     if bot_cars is not None and opponent is None:
         raise ValueError("bot_cars needs an opponent policy for the other cars")
@@ -158,7 +160,7 @@ def evaluate(
     if bundles:
         return _evaluate_multi(
             model, opponent, config, envs, pool_views, seed, episodes_per_arena, device, fp16, bot_cars,
-            pick, entropy,
+            pick, entropy, progress,
         )  # fmt: skip
     assert not isinstance(model, Saved) and not isinstance(opponent, Saved)
     for arena in range(config.env.num_arenas):
@@ -211,6 +213,9 @@ def evaluate(
                 envs.wait(group)
             for record in envs.take_stats().episodes:
                 finished.setdefault((record.env, record.car), []).append(record)
+            if progress is not None:
+                done = sum(min(len(records), episodes_per_arena) for records in finished.values())
+                progress(done // cars, config.env.num_arenas * episodes_per_arena)
     finally:
         for player in players:
             player.train()
@@ -232,6 +237,7 @@ def _evaluate_multi(
     bot_cars: Sequence[int] | None,
     pick: tuple[float, float],
     entropy: list[float] | None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[_core.EpisodeRecord]:
     """`evaluate` with a multi-model bot on at least one side: each side decides for every car and plays its
     own; a multi-model side's selector state follows every car it drives."""
@@ -293,6 +299,9 @@ def _evaluate_multi(
                         player.after_step(group)
             for record in envs.take_stats().episodes:
                 finished.setdefault((record.env, record.car), []).append(record)
+            if progress is not None:
+                done = sum(min(len(records), episodes_per_arena) for records in finished.values())
+                progress(done // cars, config.env.num_arenas * episodes_per_arena)
     finally:
         for player in players:
             if isinstance(player, torch.nn.Module):

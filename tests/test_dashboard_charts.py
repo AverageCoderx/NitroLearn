@@ -30,6 +30,7 @@ from nitro.training import (
     TrainingRun,
     size_column_names,
 )
+from test_coach import run, skills
 from test_dashboard import NEEDS_MESHES, TINY, make_bot
 from test_dashboard_bot import opened
 
@@ -136,7 +137,7 @@ def test_long_runs_are_thinned_and_every_kept_row_is_read_right(tmp_path: Path) 
         assert m.rows_from(rows - 10) == list(range(rows - 10, rows))
     view = charts.view(whole, 0, ["x", "steps_per_second"], points=50)
     xs = view["series"]["x"]
-    assert len(xs) == 50 and xs[-1] == [rows * 100, rows - 1], "50 points, the newest as it is"
+    assert len(xs) == 50 and xs[-1] == [rows * 100, rows - 10.5], "50 points, the last the newest 20 rounds'"
     assert all(a[0] < b[0] for a, b in itertools.pairwise(xs)), "in order of steps"
     assert view["series"]["steps_per_second"][0][1] == 1000
 
@@ -175,11 +176,11 @@ def test_a_file_written_anew_with_as_many_rows_shows_its_own_numbers(tmp_path: P
     folder.metrics.write_text(
         header + "".join(f"{i * 10},{i},5,{i}\n" for i in range(1, 6)), encoding="utf-8"
     )
-    assert charts.view(folder, 0, ["x"])["series"]["x"][-1] == [50, 5]
+    assert charts.view(folder, 0, ["x"])["series"]["x"][-1] == [50, 5], "few rounds: the newest alone"
     again = folder.metrics.with_name("again.csv")
     again.write_text(header + "".join(f"{i * 10},{i},5,{-i}\n" for i in range(1, 6)), encoding="utf-8")
     again.replace(folder.metrics)
-    assert charts.view(folder, 0, ["x"])["series"]["x"] == [[i * 10, -i] for i in range(1, 6)]
+    assert charts.view(folder, 0, ["x"])["series"]["x"] == [[10, -1], [20, -2], [30, -3], [40, -4], [50, -5]]
 
 
 def test_a_column_written_now_and_then_shows_its_newest_number_as_it_is(tmp_path: Path) -> None:
@@ -191,6 +192,40 @@ def test_a_column_written_now_and_then_shows_its_newest_number_as_it_is(tmp_path
     points = charts.view(folder, 0, ["h"], points=10)["series"]["h"]
     assert points[-1] == [10_000, 1000]
     assert all(a[0] < b[0] for a, b in itertools.pairwise(points))
+
+
+def test_the_big_number_is_the_mean_of_the_newest_rounds_and_the_heads_speed_agrees(tmp_path: Path) -> None:
+    """One round says little (a bot that scores has rounds without a goal): the last point, the chart's big
+    number, is the newest rounds' mean (a tenth of them, at most 20), at the newest step; the bot's speed is
+    counted the same way."""
+    folder = make_bot(tmp_path / "runs", "racer")
+    lines = [
+        f"{i * 10},{i},{1000 + (500 if i == 100 else 0)},{4 if i % 4 == 0 and i < 100 else 0},"
+        f"{i if i in (30, 90, 95) else ''}\n"
+        for i in range(1, 101)
+    ]
+    folder.metrics.write_text(
+        "agent_steps,iteration,steps_per_second,goals,h\n" + "".join(lines), encoding="utf-8"
+    )
+    series = charts.view(folder, 0, ["goals", "h", "steps_per_second"], points=10)["series"]
+    assert series["goals"][-1] == [1000, 0.8], "two of the newest 10 rounds had 4, the newest none"
+    assert series["h"][-1] == [950, 95], "only the rounds that hold a number"
+    assert series["steps_per_second"][-1][1] == 1050 == bots.summary(folder)["steps_per_second"]
+    assert charts.view(folder, 96, ["goals"], points=10)["series"]["goals"][-1] == [1000, 0], (
+        "never rounds from before the range"
+    )
+
+
+@pytest.mark.parametrize("rounds", [1, 9, 25, 120, 199, 200, 390, 1000])
+def test_a_rising_run_does_not_seem_to_fall_at_its_end(tmp_path: Path, rounds: int) -> None:
+    """The last point averaged most of a short run, so a bot that only got better ended in a fall."""
+    folder = make_bot(tmp_path / "runs", "racer")
+    lines = [f"{i * 10},{i},{i}\n" for i in range(1, rounds + 1)]
+    folder.metrics.write_text("agent_steps,iteration,steps_per_second\n" + "".join(lines), encoding="utf-8")
+    ys = [y for _, y in charts.view(folder, 0, ["steps_per_second"])["series"]["steps_per_second"]]
+    assert ys[-1] >= 0.95 * max(ys)
+    n = bots.latest_rounds(rounds)
+    assert ys[-1] == rounds - (n - 1) / 2 == bots.summary(folder)["steps_per_second"]
 
 
 @NEEDS_MESHES
@@ -395,7 +430,7 @@ def test_charts_keep_other_bots_pins_the_point_read_and_a_choice_made_while_the_
             tab.wait_for_selector(f"{yours} canvas")
             assert pinned(tab) == ["reward_per_step", "steps_per_second", "entropy"]
 
-            # A pin made while a Garage refresh is on its way stays when that refresh's older answer comes.
+            # A pin made while a Bots page refresh is on its way stays when that refresh's older answer comes.
             tab.evaluate("""() => {
                 const real = window.__testApi;
                 window.__testApi = new Proxy({}, {get: (t, m) => m !== "home" ? real[m] : async (...a) => {
@@ -430,6 +465,154 @@ def test_charts_keep_other_bots_pins_the_point_read_and_a_choice_made_while_the_
             at = tab.evaluate("""(() => { const pts = chPoints('reward_per_step'), i = S.chHover.index;
                 return [pts[i][0], chValue(pts[i][1], '') + ' at ' + steps(pts[i][0]) + ' steps']; })()""")
             assert abs(at[0] - step) < 3000 and tab.text_content(read) == at[1]
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_a_steady_speed_looks_steady_and_only_charts_near_the_window_are_drawn(tmp_path: Path) -> None:
+    """The Speed folder's scale spans at least a fifth of the number, the others their own numbers; every line
+    starts at the same place, its start label under it; the big number is the end of the line shown; an opened
+    folder asks only for its own charts."""
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    folder = make_bot(runs, "racer", saves=1)
+    raws = [f"raw_r{k}" for k in range(40)]
+    header = [
+        "agent_steps",
+        "iteration",
+        "reward_per_step",
+        "steps_per_second",
+        "touches_per_minute",
+        "entropy",
+        "ball_prediction_fresh_share",
+    ]
+    header += raws
+    lines: list[list[Any]] = [
+        [
+            *(i * 1000, i, i % 3, 60000 + 3000 * (i % 2), i % 3, 0.9 - 0.0001 * i, 0.98 + 0.002 * (i % 2)),
+            *([i] * 40),
+        ]
+        for i in range(1, 100)
+    ]
+    text = "\n".join(",".join(map(str, line)) for line in [header, *lines]) + "\n"
+    folder.metrics.write_text(text, encoding="utf-8")
+    api = Api(tmp_path / "project", runs)
+    asked: list[list[str]] = []
+    real: Any = api.bot_charts
+
+    def bot_charts(name: str, span: str = "all", ids: list[str] | None = None) -> dict[str, Any]:
+        asked.append(ids or [])
+        out: dict[str, Any] = real(name, span, ids)
+        return out
+
+    api.bot_charts = bot_charts  # type: ignore[method-assign]
+    errors: list[str] = []
+    card = "[data-folder=yours] [data-chart-id={}]".format
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 1366, "height": 768})
+            tab.evaluate("""() => { const write = CanvasRenderingContext2D.prototype.fillText;
+                CanvasRenderingContext2D.prototype.fillText = function (text, ...at) {
+                    (this.canvas.__said = this.canvas.__said || []).push(text);
+                    return write.call(this, text, ...at); }; }""")
+            open_bot(tab, "racer")
+            tab.wait_for_function("chPoints('entropy') && chPoints('entropy').length")
+
+            def ends(chart: str) -> list[str]:
+                tab.locator(f"{card(chart)} canvas").scroll_into_view_if_needed()
+                tab.wait_for_function(f"!!document.querySelector('{card(chart)} canvas').__said")
+                return list(tab.evaluate(f"document.querySelector('{card(chart)} canvas').__said.slice(-2)"))
+
+            assert ends("steps_per_second") == ["67.8k", "55.2k"], "a fifth of 63,000 around the middle"
+            assert tab.evaluate("chEnds(1 / 3, 1 / 3, '')") == ["0.333"] * 2, "a flat line's one label"
+            assert ends("entropy") == ["0.9", "0.89"], "learning keeps its own scale"
+            starts = tab.eval_on_selector_all(
+                "[data-folder=yours] .chart",
+                """els => els.map(e => [
+                    e.querySelector('canvas').__gutter, e.querySelector('[data-x0]').style.paddingLeft])""",
+            )
+            assert starts == [[44, "44px"]] * 4, "the lines and their start labels line up"
+
+            tab.click("[data-seg=chsmooth] [data-v='1']")
+            shown = tab.evaluate("""(() => { const pts = chPoints('touches_per_minute');
+                return [pts, chLine(pts)].map(l => chValue(l[l.length - 1][1], '/min')); })()""")
+            assert shown[0] != shown[1]
+            assert tab.text_content(f"{card('touches_per_minute')} [data-last]") == shown[1]
+
+            tops = tab.eval_on_selector_all(
+                "[data-folder=yours] .chart canvas",
+                "els => els.slice(0, 3).map(e => e.getBoundingClientRect().top)",
+            )
+            assert max(tops) - min(tops) < 1, "level along the row, however long an explanation is"
+
+            tab.click("[data-chfold=speed]")
+            tab.wait_for_function("chPoints('ball_prediction_fresh_share')")
+            share = "[data-folder=speed] [data-chart-id=ball_prediction_fresh_share] canvas"
+            tab.locator(share).scroll_into_view_if_needed()
+            tab.wait_for_function(f"!!document.querySelector('{share}').__said")
+            said = tab.evaluate(f"document.querySelector('{share}').__said.slice(-2)")
+            assert said == ["98.2%", "98%"], "a share keeps its own scale: never above 100%"
+            tab.click("[data-chfold=speed]")
+            asked.clear()
+            tab.click("[data-chfold=rewards]")
+            tab.wait_for_function("chPoints('raw_r39') && chPoints('steps_per_second')")
+            assert asked[0] == raws, "only the opened folder's charts"
+            waits = "document.querySelector('[data-folder=rewards] [data-chart-id=raw_r39] canvas').__waits"
+            assert tab.evaluate(waits) is True, "far below the window: not drawn yet"
+            tab.locator("[data-folder=rewards] [data-chart-id=raw_r39] canvas").scroll_into_view_if_needed()
+            tab.wait_for_function(waits + " === false")
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_the_overview_points_to_the_coach_and_the_coach_sees_a_finished_skill_check(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    quiet = run(tmp_path / "a", n=120)
+    certain = run(tmp_path / "b", n=120, change=lambda i, r: r.update(entropy=0.04) if i > 60 else None)
+    for name, made in (("quiet", quiet), ("certain", certain)):
+        make_bot(runs, name, saves=1).metrics.write_bytes(made.metrics.read_bytes())
+    api = Api(tmp_path / "project", runs)
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors, viewport={"width": 1366, "height": 768})
+            open_bot(tab, "quiet")
+            tab.wait_for_function("S.coach && chPoints('entropy')")
+            assert tab.inner_html("#ov-coach") == "", "no hints: no line, and no claim that all is well"
+            assert "Compared with high-rank" not in tab.text_content("#ov-blocks"), "nothing to compare yet"
+
+            open_bot(tab, "certain")
+            hint = "#ov-coach >> text=The Coach has a hint: It has become almost certain"
+            tab.wait_for_selector(hint)
+            tab.click(".nav [data-go=home]")
+            open_bot(tab, "certain")
+            tab.wait_for_selector(hint, timeout=10_000)  # opened again within the minute
+            tab.click("#ov-coach-open")
+            tab.wait_for_selector("#coach-page >> text=Run a skill check")
+            tab.click(".tabs [data-tab=overview]")
+            skills(
+                RunFolder(runs / "certain"),
+                [(5_000_000, {"ball_touch": 2.0, "recovery": 1.0, "boost_pickup": 50.0})],
+            )
+            tab.click(".tabs [data-tab=coach]")
+            tab.wait_for_selector("#coach-page >> text=Ready for shooting: basics is done")
+
+            # On the open tab: read again when a skill check ends, not on every refresh.
+            skills(RunFolder(runs / "certain"), [(6_000_000, {"ball_touch": 9.0})])
+            tab.evaluate("S.tools.jobs = {}; TAB_REFRESH.coach()")
+            tab.wait_for_timeout(300)
+            assert "Ready for shooting" in tab.text_content("#coach-page")
+            tab.evaluate("S.tools.jobs = { skills: { state: 'done' } }; TAB_REFRESH.coach()")
+            tab.wait_for_selector("#coach-page >> text=Working on: basics")
+
+            tab.click("#coach-go-0")
+            tab.wait_for_selector(".tabs [data-tab=settings][aria-selected=true]")
+            tab.wait_for_selector("[data-item='ppo.entropy']")
         finally:
             browser.close()
     assert errors == []

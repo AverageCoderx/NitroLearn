@@ -332,9 +332,9 @@ def groups() -> list[dict[str, str]]:
 PLAIN: dict[str, str] = {
     "env.tick_skip": "How often the bot decides: every this many physics ticks (the game runs 120 a second). "
     "4 = 30 decisions a second; 8 = 15.",
-    "env.observation": "What the bot sees of the game. The detailed one ('nitro_v2', the default) tested "
-    "clearly better than the basic one ('native'). The 'gigalearn_' ones are for bots brought over from "
-    "GigaLearn.",
+    "env.observation": "What the bot sees of the game. The detailed one ('nitro_v2', the starters' choice) "
+    "tested clearly better than the basic one ('native'). The 'gigalearn_' ones are for bots brought over "
+    "from GigaLearn.",
     "env.obs_team_size": "Room in what the bot sees for bigger teams, so one bot can later play 1v1, 2v2 and "
     "3v3. 0 = room for its own game size only.",
     "env.ball_prediction": "Let the bot see where the ball will be, this many seconds ahead (for example "
@@ -373,4 +373,20 @@ PLAIN: dict[str, str] = {
     "ppo.epochs": "How many times the bot learns from each round of play. 2 tested clearly better than 1.",
     "ppo.minibatches": "Into how many parts each round of play is split; the bot takes one learning step per "
     "part. 4 is the tested choice.",
+    "exploiters.enabled": "Now and then a copy of the bot trains only to beat it; then the bot plays some "
+    "games against that copy and learns to stop it. Not proven to help: for you to try.",
+    "league.enabled": "Pick self-play's opponents from every past version, copy trained to beat it and bot "
+    "you add, the hardest ones most often. Needs self-play on. Not proven to help: for you to try.",
+    "strength.anchors": "How many early saves are kept for good to measure the bot against: after each save "
+    "it plays a short match against each and gets a rating, charted on the Overview. 0 = off.",
+    "start_from.parts": "Everything it learned: when the new bot keeps the same rewards. The policy only: "
+    "when it gets new rewards. The policy and what fits: same rewards, another value network.",
+    "pretrain.enabled": "Before its first training the bot copies how the players in your own replays play, "
+    "then trains on from there. Only for a new bot. Not proven to beat training from scratch.",
+    "replay_mix.enabled": "While it trains, the bot also keeps copying the players in your converted "
+    "replays. You can switch it on or off at any time. Not proven to make a better bot.",
+    "run.console": "How much the console says while the bot trains: one line a round ('line') or a full "
+    "report ('report'). Training is the same either way.",
+    "run.keep_checkpoints": "How many of the newest saves to keep. Older saves are deleted as new ones "
+    "arrive.",
 }

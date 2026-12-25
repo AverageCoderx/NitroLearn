@@ -9,7 +9,7 @@ async function loadReplayMix() {
   const bot = S.bot, out = await call("replay_mix", bot);
   if (S.bot !== bot) return;
   const first = !S.rm || S.rm.loading;
-  S.rm = out.error ? { bot, error: out.error } : Object.assign(out, { bot });
+  S.rm = out.error ? { ...out, bot } : Object.assign(out, { bot });
   if (S.view !== "bot" || S.tab !== "replays") return;
   if (first || out.error) return renderReplayMix($("#tab"));
   renderReplayParts(); rerenderSetting("replay_mix.replays");  // its folders' counts
@@ -30,15 +30,14 @@ async function refreshReplayProgress() {
 function renderReplayMix(box) {
   if (!S.rm || S.rm.bot !== S.bot) { S.rm = { bot: S.bot, loading: true }; loadReplayMix(); }
   if (S.rm.loading) { box.innerHTML = '<div class="card empty">Loading…</div>'; return; }
-  if (S.rm.error) { box.innerHTML = `<div class="banner bad"><pre>${esc(S.rm.error)}</pre></div>`; return; }
-  if (!rmItem("enabled")) { box.innerHTML = `<div class="banner bad"><div class="grow">The settings file has a mistake, so these settings cannot be shown here until it is fixed:<pre>${esc(S.data.problem || "")}</pre></div><button type="button" class="btn small" data-act="open-settings">Open the settings file</button></div>`; return; }
+  if (S.rm.error) { box.innerHTML = troubleHTML(S.rm, { bot: S.bot }); return; }
   box.innerHTML = `<div class="rw-layout">
     <div class="rw-main">
       <div class="settings-tools">
         <button type="button" class="btn small" data-act="rm-guide">How copying replays while training works</button>
         <button type="button" class="btn small ghost" data-go="resources">Converted replays (Resources page)</button>
       </div>
-      <div class="muted" style="font-size:13px;max-width:104ch;">While the bot trains against itself, a share of its learning steps can copy how the players in your converted replays play, with a learning rate of their own, so a bot that is already good keeps picking up real play. Only the policy learns from them, never the value network. None of these settings is read only at the start: switch it on or off, or change it, at any time, also late in a bot's training. Changes wait until you press Apply; a training bot then saves and carries on training with them, its steps and everything it learned kept.</div>
+      <div class="muted" style="font-size:13px;max-width:104ch;">While the bot trains against itself, a share of its learning steps can copy how the players in your converted replays play, with a learning rate of their own, so a bot that is already good keeps picking up real play. Only the policy learns from them, never the value network. You can change all of these at any time, also late in a bot's training. Changes wait until you press Apply; a training bot then saves and carries on training with them, its steps and everything it learned kept.</div>
       <div id="rm-head"></div>
       <div id="rm-store"></div>
       <section aria-label="Its settings"><div class="heading"><h3>Its settings</h3></div><div class="set-rows" id="rm-settings">${["enabled", "share", "lr", "minibatch", "kickoff_only_seconds"].map(k => rmItem(k)).filter(Boolean).map(i => settingHTML(i)).join("")}${rmFoldersHTML()}</div></section>
@@ -78,7 +77,7 @@ function replayStoreHTML() {
     : `<li title="${esc(f.folder)}">${esc(f.folder.split(/[\\/]/).pop())} replays in the store: ${f.missing || !f.replays ? "none yet" : n(f.replays)}</li>`).join("");
   if (!src.total) {
     const from = src.named ? "in its folders" : `of its size (${esc(sizes)}) in the store`;
-    return `<div class="banner warn" role="alert"><div class="grow" style="font-size:13px;"><b>There are no converted replays ${from} yet.</b> ${rmOn() ? "Switched on like this, the bot has nothing to copy: it says so in its console at the start and at every save, and in its report, and trains as without it." : "Switched on, the bot would have nothing to copy."} Convert replays first on the Resources page (Converted replays), or with nitro convert-replays.${esc(elsewhere)}<ul style="margin:6px 0 0;padding-left:18px;">${where}</ul></div><button type="button" class="btn small" data-go="resources">Resources page</button></div>`;
+    return `<div class="banner warn" role="alert"><div class="grow" style="font-size:13px;"><b>There are no converted replays ${from} yet.</b> ${rmOn() ? "Switched on like this, the bot has nothing to copy: it says so in its console at the start and at every save, and in its report, and trains as without it." : "Switched on, the bot would have nothing to copy."} Convert replays first on the Resources page (Converted replays).${esc(elsewhere)}${src.named ? `<ul style="margin:6px 0 0;padding-left:18px;">${where}</ul>` : ""}</div><button type="button" class="btn small" data-go="resources">Resources page</button></div>`;
   }
   const head = src.named
     ? `Its folders hold <b>${n(src.total)}</b> converted replays.`
@@ -125,7 +124,7 @@ function replayAsideHTML() {
 
 ACTIONS["rm-add"] = async () => {
   const out = await call("choose_replay_folder");
-  if (out.error) return toast(out.error, true);
+  if (out.error) return toast(out, true);
   if (out.folder && !rmFolders().includes(out.folder)) return rmEditFolders(rmFolders().concat([out.folder]));
   return;
 };

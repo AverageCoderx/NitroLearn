@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ from nitro.config.loader import parse_toml
 from nitro.metrics import MetricsLog
 from nitro.runs import RunFolder, UnreadableSave, all_settings, fixed_settings
 from nitro.training import arena_seed
+from nitro.typed import COMMAND
 
 MESHES = Path(os.environ.get("NITRO_TEST_MESHES", Path(__file__).parents[1] / "collision_meshes"))
 
@@ -37,7 +39,7 @@ def test_arena_seeds_start_at_the_run_seed_and_differ_per_checkpoint() -> None:
 
 def test_a_run_folder_keeps_the_newest_complete_checkpoints(tmp_path: Path) -> None:
     folder = RunFolder.create(tmp_path / "runs", "a", settings_file(tmp_path))
-    with pytest.raises(FileExistsError, match="nitro resume a"):
+    with pytest.raises(FileExistsError, match=re.escape(f"{COMMAND} resume a")):
         RunFolder.create(tmp_path / "runs", "a", settings_file(tmp_path))
     assert folder.load_latest() is None
     for steps in (100, 200, 300):
@@ -263,7 +265,7 @@ def test_a_save_that_does_not_read_is_passed_over_with_a_plain_warning(tmp_path:
         UnreadableSave, match=r"3 saves of 'a'.*has no other save\. To start it again"
     ) as info:
         folder.load_latest(said.append)
-    assert "nitro resume a" in str(info.value)
+    assert f"{COMMAND} resume a" in str(info.value)
     with pytest.raises(UnreadableSave, match=r"The save of 'a' at 900 agent steps \(.*\) cannot be read"):
         folder.load_checkpoint(900)
 
@@ -318,8 +320,88 @@ def test_a_run_without_a_save_reads_its_fixed_settings_file_again(tmp_path: Path
     folder.save_checkpoint({"agent_steps": 5}, 5, keep=1, milestone_steps=0)
     file.write_text("[run]\nseed = 5\n", encoding="utf-8")
     assert folder.refresh_settings() is None, "a run with a save keeps its settings"
-    with pytest.raises(FileExistsError, match=r"To continue it, use: nitro resume a"):
+    with pytest.raises(FileExistsError, match=re.escape(f"To continue it, use: {COMMAND} resume a")):
         RunFolder.create(tmp_path / "runs", "a", file)
+
+
+def test_the_command_that_starts_a_run_anew_leaves_the_bot_to_the_settings_file(tmp_path: Path) -> None:
+    file = settings_file(tmp_path / "mine&yours", "[run]\nseed = 1\n")
+    folder = RunFolder.create(tmp_path / "runs", "a", file)
+    # As the dashboard leaves it once the transfer was changed there: in the run's copy, not in run.json.
+    folder.settings.write_text('[start_from]\nrun = "old bot"\nat = 5\n', encoding="utf-8")
+
+    def said(text: str) -> list[str]:
+        file.write_text(text, encoding="utf-8")
+        note = (folder.refresh_settings() or "").split("and run: ")[1]
+        command, *more = note.splitlines()
+        assert command == f'nitro train "{file.resolve()}" --name a --runs {tmp_path / "runs"}'
+        return more
+
+    # The file names another bot or none, or cannot be read yet: how to start from the copy's is only said.
+    for text in (
+        '[start_from]\nrun = "other"\n',
+        '[start_from]\nrun = "old bot"\n',  # its newest save now
+        "[start_from]\nat = 5\n",
+        "[run]\nseed = 2\n",
+        "[start_from\n",
+        "start_from = 1\n",
+    ):
+        (more,) = said(text)
+        assert "starts from the bot that file names, or from scratch" in more
+        assert 'add --from "old bot" --from-at 5 to start from the bot the run\'s own copy names' in more
+    for text in ("[start_from]\nenabled = false\n", "[pretrain]\nenabled = true\n"):
+        assert not said(text), "nitro train would refuse --from"
+
+
+@pytest.mark.parametrize("begun", ["from another bot", "a copy of replays"])
+def test_an_update_of_a_starter_file_keeps_the_layers_of_a_run_not_started_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, begun: str
+) -> None:
+    """Updates replace configs/presets, and the starters' layers grew. A run with no save yet keeps its own,
+    from scratch too; one that starts from another bot or its copy of replays could not even use the new ones.
+    Any other change is still read, and so is every fix in a file of the user's own."""
+    monkeypatch.setattr("nitro.runs.PROJECT", tmp_path)
+    old, new = ("[model]\npolicy = [256, 256, 256]\n", "[model]\npolicy = [512, 512, 512]\n")
+    made = {}
+    for name, where in (("ours", tmp_path / "configs" / "presets"), ("theirs", tmp_path / "my-settings")):
+        file = settings_file(where, old)
+        start = {"run": "old-bot", "at": 0} if begun == "from another bot" else None
+        folder = made[name] = RunFolder.create(tmp_path / "runs", name, file, start)
+        if start is None:
+            (folder.root / "pretrained").mkdir()
+        file.write_text(old + "[env]\nnum_arenas = 8\n", encoding="utf-8")
+        assert "it starts with the new settings" in (folder.refresh_settings() or ""), "taken"
+        file.write_text(new, encoding="utf-8")
+    note = made["ours"].refresh_settings() or ""
+    assert "other layer sizes" in note and str(made["ours"].settings) in note
+    assert "256, 256, 256" in made["ours"].settings.read_text(encoding="utf-8")
+    assert "it starts with the new settings" in (made["theirs"].refresh_settings() or "")
+    assert made["theirs"].settings.read_text(encoding="utf-8") == new, "the user's own fix is taken"
+
+    plain = RunFolder.create(tmp_path / "runs", "plain", settings_file(tmp_path / "configs" / "presets", old))
+    settings_file(tmp_path / "configs" / "presets", new)
+    note = plain.refresh_settings() or ""
+    assert "This run keeps its own settings" in note and "fit only" not in note, "nor one from scratch"
+    assert plain.settings.read_text(encoding="utf-8") == old
+
+
+def test_a_file_that_leaves_the_layer_sizes_out_keeps_the_old_size(tmp_path: Path) -> None:
+    """The starters' bigger size is written in their files, not built in, so a bot whose settings leave
+    it out stays 3 layers of 256, with a save and without one (the dashboard reads both ways)."""
+    folder = RunFolder.create(tmp_path / "runs", "a", settings_file(tmp_path, "[run]\nseed = 1\n"))
+    config = folder.load_settings()
+    assert config.model.policy == config.model.value == (256, 256, 256)
+    config = folder.load_settings({"settings": fixed_settings(config)})
+    assert config.model.policy == config.model.value == (256, 256, 256)
+
+
+def test_only_the_runs_own_copy_changed_is_no_change_of_its_file(tmp_path: Path) -> None:
+    """Settings written into the run's own copy before its first save (by hand, or by `nitro train --from`)
+    do not mean its file changed: nothing is said and the copy is kept."""
+    folder = RunFolder.create(tmp_path / "runs", "bot", settings_file(tmp_path, "[run]\nseed = 1\n"))
+    folder.settings.write_text("[run]\nseed = 2\n", encoding="utf-8")
+    assert folder.refresh_settings() is None
+    assert folder.settings.read_text(encoding="utf-8") == "[run]\nseed = 2\n"
 
 
 def test_resume_to_fewer_steps_than_the_run_has_does_nothing(
@@ -340,14 +422,14 @@ def test_the_hints_to_continue_name_a_runs_folder_other_than_the_default(
     from nitro.runs import resume_command
 
     monkeypatch.chdir(tmp_path)
-    assert resume_command(RunFolder(Path("runs") / "a")) == "nitro resume a"
-    assert resume_command(RunFolder(tmp_path / "runs" / "a")) == "nitro resume a"
+    assert resume_command(RunFolder(Path("runs") / "a")) == f"{COMMAND} resume a"
+    assert resume_command(RunFolder(tmp_path / "runs" / "a")) == f"{COMMAND} resume a"
     elsewhere = tmp_path / "other" / "a"
-    assert resume_command(RunFolder(elsewhere)) == f'nitro resume a --runs "{elsewhere.parent}"'
+    assert resume_command(RunFolder(elsewhere)) == f'{COMMAND} resume a --runs "{elsewhere.parent}"'
     folder = RunFolder.create(tmp_path / "other", "b", settings_file(tmp_path / "s"))
     with pytest.raises(FileExistsError) as made:
         RunFolder.create(tmp_path / "other", "b", settings_file(tmp_path / "s"))
-    assert f'nitro resume b --runs "{folder.root.parent}"' in str(made.value)
+    assert f'{COMMAND} resume b --runs "{folder.root.parent}"' in str(made.value)
     assert "It has no save yet: to start it again from" in str(made.value)
 
 

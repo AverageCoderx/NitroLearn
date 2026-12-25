@@ -4,7 +4,11 @@ rem Tools, caches and temporary files are kept inside this folder (same settings
 setlocal
 set "NITRO_ROOT=%~dp0"
 if not exist "%NITRO_ROOT%.venv\Scripts\nitro.exe" (
-    echo NitroLearn is not installed yet: double-click "Install NitroLearn.cmd" in this folder.
+    if exist "%NITRO_ROOT%unins000.exe" (
+        echo NitroLearn is not fully installed. Run NitroLearn-Setup again and choose this folder. Your bots stay.
+    ) else (
+        echo NitroLearn is not fully installed. Double-click "Install NitroLearn.cmd" in this folder. Your bots stay.
+    )
     exit /b 1
 )
 set "UV_PYTHON_INSTALL_DIR=%NITRO_ROOT%.tools\python"

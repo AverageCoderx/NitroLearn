@@ -22,26 +22,32 @@ from nitro import (
     __version__,
     cards_run,
     console,
+    ending,
     exploiter_folders,
     exploiters,
     fp16_sums,
     lessons,
     multigpu,
     my_bots,
+    pc_notices,
     pretrain,
     selector,
+    settings_history,
+    strength,
     tracking,
     transfer,
 )
 from nitro.config.schema import NitroConfig, RunConfig
 from nitro.config.state_setters import StateSetter, metrics_label
 from nitro.envs import EnvPool
+from nitro.farming import Farming, game_of
 from nitro.health import TrainingProblem, TrendWarnings
 from nitro.learner import Learner, signal_columns
 from nitro.metrics import MetricsLog
 from nitro.model import ActorCritic, build_networks
 from nitro.outside import OutsideGames
 from nitro.ppo import discount_from_half_life
+from nitro.problems import plain_words
 from nitro.replay_mix import COLUMNS as MIX_COLUMNS
 from nitro.replay_mix import KICKOFF_COLUMNS as MIX_KICKOFF_COLUMNS
 from nitro.replay_mix import ReplayMix
@@ -59,6 +65,7 @@ from nitro.selector_learning import ModelLearning, model_columns, model_row
 from nitro.selfplay import Frozen, SelfPlay
 from nitro.specialist import Package
 from nitro.trainer import Envs, StageTimes, Trainer, release_memory
+from nitro.typed import in_window
 
 log = logging.getLogger("nitro")
 
@@ -70,23 +77,6 @@ def _shown(line: str) -> None:
 
 
 _MASK64 = (1 << 64) - 1
-# Settings only a new run reads: a resume does not report them as changed.
-_STARTING_ONLY = (
-    "start_from.enabled",
-    "start_from.run",
-    "start_from.at",
-    "start_from.parts",
-    "pretrain.enabled",
-    "pretrain.replays",
-    "pretrain.limit",
-    "pretrain.passes",
-    "pretrain.team_sizes",
-    "pretrain.batch_replays",
-    "pretrain.keep_batches",
-    "pretrain.workers",
-    "pretrain.continue_from",
-    "pretrain.new_only",
-)
 # Gameplay statistics of the learner's cars per iteration (the core's PlayStats; an idea credited to
 # RLMind): what the bots do, whatever they are paid for, so reward hacking and lost skills show.
 PLAY_COLUMNS = (
@@ -447,8 +437,9 @@ def memory_note(reserved: int, total: int) -> str | None:
     return (
         f"The graphics card's memory is nearly full ({reserved / 2**30:.1f} of {total / 2**30:.1f} GB in "
         "use). When it runs out, Windows moves the rest into the computer's own memory and training slows "
-        "to a crawl. Lower env.num_arenas, set ppo.microbatch (for example 5000) so each learning step is "
-        "worked out in parts, or make a new bot with smaller layers in [model]."
+        "to a crawl. In the bot's Settings, lower Games played at once (env.num_arenas), or set Learning "
+        "steps worked out in parts (ppo.microbatch) to 5000. Or make a new bot with a "
+        "smaller brain ([model])."
     )
 
 
@@ -520,6 +511,12 @@ def rotation_rng(run_seed: int, checkpoint: int) -> random.Random:
     """The random stream that picks the active past versions at checkpoint `checkpoint`: the same
     in a straight and in a resumed run."""
     return random.Random(arena_seed(run_seed, checkpoint) ^ 0x5E1F)
+
+
+def shown_warnings(warnings: list[str]) -> list[str]:
+    """Warnings as the Console tab and the progress report show them: in the window, the settings by the names
+    the Settings tab gives them."""
+    return [plain_words(warning) or warning for warning in warnings] if in_window() else warnings
 
 
 class TrainingRun:
@@ -763,10 +760,20 @@ class TrainingRun:
         ]  # fmt: skip
         self.setter_labels = setter_labels(config)
         self.metrics = MetricsLog(folder.metrics, columns, until=self.agent_steps)
+        if self.metrics.set_aside is not None:
+            said = "Its charts file was damaged, so its charts begin again. Its saves are safe."
+            log.warning("%s The damaged file is kept: %s", said, self.metrics.set_aside.name)
+            ending.mishap(
+                folder.root,
+                "charts",
+                "Its charts begin again",
+                f"{said} The damaged file is kept in its folder.",
+            )
         # A selector's held steps have one allowed choice and no entropy, so its mean entropy is lower.
         self.warnings = TrendWarnings(
             config.selfplay.flat_rating_steps if self.selfplay.enabled else 0,
             0.1 / self.selector.hold_steps if self.selector else 0.1,
+            Farming(folder.root, game_of(all_settings(self.written, folder.root)), self.agent_steps),
         )
         self.recent_warnings: list[str] = []
         self.console_warnings: list[str] = []  # new since the last console report
@@ -784,7 +791,7 @@ class TrainingRun:
         log.info("Networks run on %s.", self.device_note)
         if state and "all_settings" in state:
             saved, now = (
-                {k: v for k, v in settings.items() if k not in _STARTING_ONLY}
+                {k: v for k, v in settings.items() if k not in settings_history.STARTING_ONLY}
                 for settings in (state["all_settings"], all_settings(self.written, folder.root))
             )
             moved = "unpacked" in json.loads(folder.info.read_text(encoding="utf-8"))
@@ -798,6 +805,16 @@ class TrainingRun:
                     _shown(f"Applied: {key} changed from {before} to {after}.")
                 else:
                     log.warning("Setting changed since the save: %s: %s -> %s", key, before, after)
+        settings_history.record(folder, state, self.written, self.agent_steps)
+        self._drop_undone_ratings()
+
+    def _drop_undone_ratings(self) -> None:
+        """The strength ratings made after the save the run starts from go, as metrics.csv's rows do: that
+        training is done anew. Never stops training."""
+        try:
+            strength.truncate(self.folder.root / strength.FILE, self.agent_steps)
+        except (OSError, ValueError) as err:
+            log.warning("The ratings after %d agent steps could not be dropped: %s", self.agent_steps, err)
 
     def _refuse_missing(self) -> None:
         """run.missing_data = 'stop': no training when the self-play notes found something or when
@@ -996,7 +1013,7 @@ class TrainingRun:
             notices += self.replay_mix.notices
             self.replay_mix.notices.clear()
         seconds = row["episode_seconds"] if row["episode_seconds"] != "" else None
-        warnings = self.warnings.check(stats, speed, shares, rating, seconds)
+        warnings = self.warnings.check(stats, speed, shares, rating, seconds, self.agent_steps)
         if not self.memory_checked:
             self.memory_checked = True
             memory = card_memory(self.trainer.device)
@@ -1007,6 +1024,7 @@ class TrainingRun:
             notices.append(warning)
         for notice in notices:
             self.recent_warnings = [*self.recent_warnings[-4:], notice]
+        pc_notices.keep(self.folder.root, notices)
         self.console_warnings += notices
         self.last_times = report.times
         return row
@@ -1046,8 +1064,6 @@ class TrainingRun:
                 log.info("The strength chart (strength.anchors) is skipped for this bot: %s.", why)
                 self.said_not_rated = True
             return
-        from nitro import strength
-
         start = time.monotonic()
         try:
             entry = strength.rate_save(self.folder, state, self.config, path)
@@ -1323,7 +1339,9 @@ class TrainingRun:
             "Every save restarts all games from a kickoff (so a resumed run continues exactly), which shows "
             "as a small blip in some charts at each save.",
         ]
-        self.metrics.write_report(self.folder.report, self.folder.root.name, notes, self.recent_warnings)
+        self.metrics.write_report(
+            self.folder.report, self.folder.root.name, notes, shown_warnings(self.recent_warnings)
+        )
 
     def _outside_columns(self) -> dict[str, Any]:
         """The RLBot bot's games this iteration, and the share of its ticks it answered late (each late
@@ -1390,7 +1408,7 @@ class TrainingRun:
             started_from=self.started_from or "",
             transfer=bool(self.started_from) and not self.from_replays,
             next_save=self._next_save(since_save),
-            warnings=self.console_warnings,
+            warnings=shown_warnings(self.console_warnings),
             phase=phase,
         )
         return "\n".join(console.iteration_report(console.averaged(rows), facts))

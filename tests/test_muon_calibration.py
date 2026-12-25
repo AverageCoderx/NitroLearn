@@ -380,7 +380,10 @@ def test_the_settings_default_to_as_before_and_take_their_ranges() -> None:
             "[ppo]\nweight_decay = 0.1\n[model]\nlayer_norm = false\n",
             "ppo.weight_decay: needs model.layer_norm",
         ),
-        ("[ppo]\nweight_decay = 10\n", "weight_decay: x the larger of policy_lr and value_lr"),
+        (
+            "[ppo]\nweight_decay = 10\n",
+            "weight_decay: must stay below 0.001 when multiplied by the larger of policy_lr",
+        ),
         ("[ppo]\nweight_decay = -0.1\n", "weight_decay"),
     ],
 )

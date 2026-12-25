@@ -10,7 +10,7 @@
 .finder-box:focus-within svg { left: auto; right: calc(max(100%, min(330px, 62vw)) - 26px); }
 .finder-box kbd { position: absolute; right: 8px; top: 8px; padding: 1px 5px; border: 1px solid var(--band-rule); color: var(--band-dim); font-family: var(--mono); font-size: 10.5px; font-weight: 700; pointer-events: none; }
 #finder-q:focus + kbd { display: none; }
-@container (max-width: 215px) {
+@container (max-width: 228px) {
   .finder-box kbd { display: none; }
   #finder-q { padding-right: 0; cursor: pointer; }
   #finder-q:focus { padding-right: 10px; cursor: text; }
@@ -29,14 +29,21 @@
 .finder-none { padding: 14px; color: var(--band-dim); font-size: 13px; }
 /* A setting the search opened: marked for a moment. */
 
-/* Narrow windows: the band's parts stand a little closer, so the box's icon fits on the band's one line down
-   to the smallest window. */
-@media (max-width: 1060px) {
-  body #band { gap: 0 12px; }
-  #band .nav { gap: 12px; }
+/* Narrow windows: the band's parts stand closer, then the theme button is its icon alone, so the band stays
+   one line, with every page and the box's icon in it, down to the smallest window. */
+@media (max-width: 1240px) {
+  body #band, #band .nav { gap: 0 12px; }
+  #band .by { display: none; }
 }
-@media (max-width: 1000px) {
-  body #band { gap: 0 8px; }
-  #band .nav { gap: 8px; }
-  #finder-list { right: 12px; }
+@media (max-width: 1060px) {
+  body #band { gap: 0 8px; flex-wrap: nowrap; }
+  #band .nav, .band-tools { gap: 8px; }
+  #theme-switch span { display: none; }
+}
+@media (max-width: 1000px) { #finder-list { right: 12px; } }
+@media (max-width: 960px) { #band .nav button, #band .band-btn { letter-spacing: 0.03em; } }
+@media (max-width: 880px) { /* a small screen at 150% or more: the window may be as narrow as the screen */
+  body #band { gap: 0 6px; }
+  #band .nav { gap: 6px; }
+  #band .band-btn { padding: 7px 8px; }
 }

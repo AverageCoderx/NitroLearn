@@ -14,7 +14,7 @@ from browser import open_bot, open_chromium, playwright_or_skip
 from nitro import cli, loadout
 from nitro.dashboard.api import Api
 from nitro.export import export_run
-from test_dashboard_bot import make_bot, opened
+from test_dashboard_bot import make_bot, opened, planned, until_planned
 from test_export import _saved_run
 
 # What `nitro export` wrote before the editor existed: new bot folders still get exactly this look.
@@ -200,15 +200,15 @@ def test_the_car_design_editor_in_the_page(tmp_path: Path) -> None:
             tab.wait_for_selector("[data-car-item=car_id]")
             assert tab.input_value("[data-car-item=car_id]") == "Octane"
             assert tab.input_value("[data-car-item=wheels_id]") == "Spiralis"
-            tab.wait_for_selector("#tool-command")
-            assert "--loadout" not in tab.text_content("#tool-command"), "untouched: nothing to write"
+            tab.wait_for_function("S.tool.ready")
+            assert "--loadout" not in planned(tab, api), "untouched: nothing to write"
 
             def design() -> Any:
                 return tab.evaluate("S.tool.options.car")
 
             tab.fill("[data-car-item=car_id]", "fennec")
             tab.dispatch_event("[data-car-item=car_id]", "change")
-            tab.wait_for_selector("#tool-command >> text=--loadout")
+            until_planned(tab, api, "--loadout")
             assert (
                 design()["blue"]["car_id"] == 4284 and tab.input_value("[data-car-item=car_id]") == "Fennec"
             )

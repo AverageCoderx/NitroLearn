@@ -110,6 +110,7 @@ def test_a_healthy_run_gets_no_hints_and_without_checks_the_plan_asks_for_one(tm
     advice = coach.advise(run(tmp_path))
     assert advice["hints"] == [] and not advice["too_early"]
     assert not advice["checked"] and advice["current"] == "basics"
+    assert "much later without one" in advice["stages"][0]["about"], "a PC without a card takes far longer"
     assert "Run a skill check" in advice["verdict"]
 
 
@@ -159,7 +160,7 @@ def test_a_skill_never_checked_is_not_called_under_its_bar(tmp_path: Path) -> No
 def test_entropy_collapse(tmp_path: Path) -> None:
     folder = run(tmp_path, change=lambda i, r: r.update(entropy=0.05) if i > 270 else None)
     hint = next(h for h in coach.advise(folder)["hints"] if h["kind"] == "entropy")
-    assert "0.05" in hint["text"] and "ppo.entropy" in hint["try"]
+    assert "0.05" in hint["text"] and "Exploration bonus" in hint["try"] and hint["open"] == "ppo.entropy"
     assert "entropy" not in kinds(
         coach.advise(run(tmp_path / "b", change=lambda i, r: r.update(entropy=0.12)))
     )
@@ -171,7 +172,8 @@ def test_one_reward_paying_almost_everything_is_farming(tmp_path: Path) -> None:
             r.update(paid_abs_velocity_player_to_ball=0.2, paid_abs_strong_touch=0.001, paid_abs_goal=0.001)
 
     hint = next(h for h in coach.advise(run(tmp_path, change=farm))["hints"] if h["kind"] == "farming")
-    assert "velocity_player_to_ball" in hint["text"] and hint["title"].startswith("One reward makes up 99%")
+    assert "Velocity player to ball pays" in hint["text"], "by its name in words"
+    assert hint["title"].startswith("One reward makes up 99%") and hint["open"] == "rewards"
 
     def alone(i: int, r: Row) -> None:  # the only reward paid: a choice, not farming
         r.update(paid_abs_strong_touch=0.0, paid_abs_goal=0.0)

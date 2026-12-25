@@ -473,10 +473,20 @@ def _build_bot(project: Path) -> tuple[Path | None, str]:
     if cargo is None:
         # A program left from an earlier build may hold this computer's folders: only a fresh build is used.
         return None, (
-            "this folder has no ready-made bot program for its code (the installer fetches it) and Rust "
-            f"(cargo) was not found to build one. Run the installer again, or {ADD_RUST}."
+            "this folder has no ready-made bot program for its code, and Rust (cargo) was not found to build "
+            "one. Repair NitroLearn or install it again into the same folder (that brings it), or "
+            f"{ADD_RUST}."
         )
-    print("Building the bot program with cargo (a few minutes the first time)...", flush=True)
+    if version := toolchain.rust_to_download(project):
+        print(
+            f"First this downloads Rust {version}, about 600 MB, once: the bot program is built with it. "
+            "It can take a while and says nothing meanwhile.",
+            flush=True,
+        )
+    print(
+        "Building the program that plays your bot in RLBot. This takes a few minutes the first time.",
+        flush=True,
+    )
     done = subprocess.run(
         [cargo, "build", "--release", "-p", BOT_CRATE],
         cwd=project,

@@ -2,7 +2,7 @@
 (a slope for negative numbers, 0 for ReLU).
 
 PyTorch runs LayerNorm and ReLU as separate passes over the layer's numbers, and under FP16 autocast it
-also converts them to FP32 and back around the LayerNorm; at the presets' size that is about half of an
+also converts them to FP32 and back around the LayerNorm; at 256 wide that is about half of an
 FP16 learning step. Here both run in one pass forward and one backward, with the statistics in FP32
 and the numbers read and written in the layer's own precision. The kernels are CUDA C compiled on first
 use with NVRTC, the runtime compiler PyTorch ships, so no CUDA install is needed; they read FP16 as raw

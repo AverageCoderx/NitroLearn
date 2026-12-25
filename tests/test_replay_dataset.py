@@ -229,7 +229,7 @@ def test_a_missing_chunk_and_an_offline_list_say_so(packed: tuple[Server, dict[s
 @pytest.mark.parametrize(
     ("change", "says"),
     [
-        ({"format": 2}, "format 2"),
+        ({"format": 3}, "format 3"),
         (
             {
                 "chunks": [
@@ -260,13 +260,14 @@ def test_a_missing_chunk_and_an_offline_list_say_so(packed: tuple[Server, dict[s
             },
             "bad replay id",
         ),
-        ({"chunks": "nope"}, "could not be read"),
+        ({"chunks": "nope"}, "string indices"),
     ],
 )
 def test_a_bad_manifest_is_refused(change: dict[str, Any], says: str) -> None:
     raw = {"format": 1, "credit": "c", "chunks": []} | change
-    with pytest.raises(ds.DatasetError, match=says):
+    with pytest.raises(ds.DatasetError) as err:
         ds.read_manifest(json.dumps(raw).encode())
+    assert says in f"{err.value} {err.value.details}"
 
 
 def test_the_command_downloads_from_a_packed_folder_on_this_computer(
@@ -280,7 +281,7 @@ def test_the_command_downloads_from_a_packed_folder_on_this_computer(
     assert main(["get-replays", "--from", str(work / "manifest.json"), "--count", "2", "--no-convert"]) == 0
     assert len(list(ds.size_folder("1v1").glob("*.replay"))) == 3
     assert main(["get-replays", "--from", str(work / "manifest.json"), "--meshes", str(work)]) == 1
-    assert "arena meshes were not found" in capsys.readouterr().err
+    assert "press Get the arena files" in capsys.readouterr().err
 
 
 def test_the_resources_page_downloads_replays_and_shows_the_progress(
@@ -297,10 +298,12 @@ def test_the_resources_page_downloads_replays_and_shows_the_progress(
     api = Api(Path(__file__).parents[1], tmp_path / "runs")
     view = api.dataset()
     assert view["here"] == {"1v1": 3} and view["published"]["2v2"]["replays"] == 4
+    assert view["sizes"] == sorted(view["published"])
     assert view["progress"]["state"] == "downloaded" and view["state"] == "none"
     started: list[tuple[str, int, bool]] = []
 
-    def start(size: str, count: int, convert: bool = True) -> dict[str, Any]:
+    def start(size: str, count: int, convert: bool = True, converted: bool = False) -> dict[str, Any]:
+        assert not converted, "only when it is chosen"
         started.append((size, count, convert))
         return {"started": True}
 
@@ -346,11 +349,11 @@ def test_a_replay_list_not_online_yet_says_so_plainly(
 ) -> None:
     monkeypatch.setattr(replays, "OUT", tmp_path / "replays")
     nothing = Server({})
-    with pytest.raises(ds.NotPublished, match="Replay downloads aren't available yet"):
+    with pytest.raises(ds.NotPublished, match="The replays to download are not there right now"):
         ds.fetch_manifest(ds.MANIFEST_URL, nothing, quiet)
     with pytest.raises(ds.DatasetError) as other:
         ds.fetch_manifest(URL, nothing, quiet)  # a list someone points it at: a plain error
-    assert not isinstance(other.value, ds.NotPublished) and "404" in str(other.value)
+    assert not isinstance(other.value, ds.NotPublished) and "404" in other.value.details
     with pytest.raises(ds.NotPublished):
         ds.get_replays("1v1", 10, ds.MANIFEST_URL, nothing, quiet, convert=False)
 
@@ -386,7 +389,7 @@ def test_the_dashboard_says_downloads_are_not_available_yet(
             tab.set_content(page(api))
             tab.click("[data-go=resources]")
             tab.click("[data-act=ds-start]")
-            tab.wait_for_selector("#dataset >> text=Replay downloads aren't available yet")
+            tab.wait_for_selector("#dataset >> text=The replays to download are not there right now")
             assert tab.locator("[data-act=ds-start]").count() == 0, "no Download button that cannot work"
         finally:
             browser.close()
@@ -407,7 +410,8 @@ def test_a_connection_that_never_brings_a_byte_gives_up_and_keeps_what_came(
         return server(request, seconds)
 
     waits: list[float] = []
-    with pytest.raises(ds.DatasetError, match=r"could not download 1v1-0001\.zip"):
+    with pytest.raises(ds.DatasetError, match="The download stopped") as err:
         ds.get_replays("1v1", 1, URL, broken, quiet, convert=False, wait=waits.append)
+    assert "1v1-0001.zip" in err.value.details
     assert len(waits) == ds.ATTEMPTS
     assert (ds.folder() / "downloads" / "1v1-0001.zip.part").stat().st_size == 1000, "kept for next time"

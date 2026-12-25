@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import time
 from pathlib import Path
 
 from nitro import toolchain
+from nitro.typed import in_window
 
 LIST = Path("my-settings") / "rust-files.txt"
 # Newer than the core's last build: the build reads the list again (crates/nitro_core/build.rs).
@@ -136,12 +138,12 @@ def missing_tools(has_cargo: bool | None = None, has_compiler: bool | None = Non
         has_compiler = compiler_found()
     missing = []
     if not has_cargo:
-        missing.append(f"Rust, which goes into NitroLearn's folder: {ADD_RUST}.")
+        missing.append(f"the build tools (Rust), which go into NitroLearn's folder: {ADD_RUST}.")
     if not has_compiler:
         missing.append(
             "Microsoft's C++ build tools: install 'Build Tools for Visual Studio 2022' from "
             "https://visualstudio.microsoft.com/downloads/ and tick 'Desktop development with C++'. "
-            "NitroLearn's installer never installs them, because they change Windows itself."
+            "NitroLearn never installs them for you, because they change Windows itself."
             if sys.platform == "win32"
             else "a C compiler: your system's build tools (on Ubuntu or Debian: "
             "sudo apt install build-essential)."
@@ -149,30 +151,99 @@ def missing_tools(has_cargo: bool | None = None, has_compiler: bool | None = Non
     return missing
 
 
+def _say_missing(needed: list[str]) -> None:
+    print("\nBuilding your own Rust rewards needs what this PC does not have yet:")
+    for text in needed:
+        print(f"- {text}")
+    print("Then start the build again.")
+
+
+def _build(root: Path) -> tuple[int, str]:
+    """Runs the build; its exit code and, started from the window, what it said (a terminal gets the build's
+    own output, progress bars and all)."""
+    if not in_window():
+        done = subprocess.run(build_command(), cwd=root, env=build_environment(), check=False)
+        return done.returncode, ""
+    raw = getattr(sys.stdout, "raw", None)  # its lines as they are (nitro.cli takes commands out of ours)
+    out = raw() if callable(raw) else sys.stdout
+    said = []
+    with subprocess.Popen(
+        build_command(),
+        cwd=root,
+        env=build_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ) as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            out.write(line)
+            out.flush()
+            said.append(line)
+    return process.returncode, "".join(said)
+
+
+def _build_failed(said: str, files: list[Path]) -> str:
+    """Why the build failed, in a sentence: a mistake in one of the user's files only when the build names
+    one."""
+    if not in_window():
+        return (
+            "The build failed: the messages above say why. For a file of your own they name its file and "
+            "line; the guide (docs/your_own_rewards.md) shows how a reward file is written."
+        )
+    errors = re.findall(r"^\s*--> (.+?):(\d+):\d+$", said, re.MULTILINE)
+    for named, line in errors:
+        if (name := re.split(r"[\\/]", named)[-1]) in {path.name for path in files}:
+            return (
+                f"The build failed: your reward file {name} has a mistake at line {line}. The guide on your "
+                "own rewards shows how a reward file is written."
+            )
+    if re.search(r"no space left|os error 112|os error 28", said, re.IGNORECASE):
+        return "The build stopped: the disk is full. Free some space, then build again."
+    if re.search(
+        r"could(?:n't| not) resolve host|failed to download|network failure|spurious network|timed out|"
+        r"failed to connect",
+        said,
+        re.IGNORECASE,
+    ):
+        return (
+            "The build stopped: it needs the internet the first time. Check your connection, then build "
+            "again."
+        )
+    if re.search(r"access is denied|being used by another process|os error (?:5|32)\b", said, re.IGNORECASE):
+        return (
+            "The build stopped: another program (an antivirus, a backup) holds one of its files. Close it, "
+            "then build again."
+        )
+    return "The build did not work. NitroLearn still runs as before."
+
+
 def rebuild(root: Path) -> int:
+    from nitro.doctor import find_cargo
+
     files = listed(root)
     names = ", ".join(path.name for path in files) or "no reward files of your own (the example only)"
     print(f"Building NitroLearn with {names}. This takes a few minutes ...", flush=True)
     missing = [path for path in files if not path.is_file()]
     if missing:
-        print(f"Not found: {', '.join(map(str, missing))}. Put them back or take them off the list.")
+        names = ", ".join(path.name for path in missing)
+        print(f"Your reward files are not there any more: {names}. Put them back or take them off the list.")
+        return 1
+    if (needed := missing_tools()) and find_cargo() is None:  # it cannot work: said now, not in minutes
+        _say_missing(needed)
         return 1
     with contextlib.suppress(OSError):  # without it, a list made since the last build may be missed
         (root / STAMP).touch()
     moved = set_aside_loaded_core(root / "python" / "nitro")
-    if subprocess.run(build_command(), cwd=root, env=build_environment(), check=False).returncode != 0:
+    code, said = _build(root)
+    if code != 0:
         put_back(moved)
-        needed = missing_tools()
         if needed:
-            print("Building your own Rust rewards needs what this PC does not have yet:")
-            for text in needed:
-                print(f"- {text}")
-            print("Then start the build again.")
+            _say_missing(needed)
             return 1
-        print(
-            "The build failed: the messages above say why. For a file of your own they name its file and "
-            "line; the guide (docs/your_own_rewards.md) shows how a reward file is written."
-        )
+        print(_build_failed(said, files))
         return 1
     check = subprocess.run(
         [

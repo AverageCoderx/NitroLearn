@@ -1,4 +1,4 @@
-"""The gauntlet's report card as the run folder keeps it : read without PyTorch, for the dashboard."""
+"""The gauntlet's report card as the run folder keeps it: read without PyTorch, for the dashboard."""
 
 from __future__ import annotations
 
@@ -10,15 +10,16 @@ REPORT = "gauntlet.json"  # in the run folder: one entry per save played
 
 
 def verdict(entry: dict[str, Any]) -> str:
-    """One line of the report card: 'beats chaser 97% (95-99)'."""
+    """One line: 'beats chaser: scored 97 of 100 goals (97%, likely between 92% and 99%)'."""
     name = entry["opponent"]
     if entry["share"] is None:
         return f"{name}: nobody scored in {entry['points']} points"
     low, high, share = entry["low"], entry["high"], entry["share"]
     word = "beats" if low > 0.5 else "loses to" if high < 0.5 else "even with"
+    draws = f"; {entry['draws']} of {entry['points']} points had no goal" if entry["draws"] else ""
     return (
-        f"{word} {name} {share:.0%} ({low * 100:.0f}-{high * 100:.0f}) of {entry['won'] + entry['lost']} "
-        f"goals; {entry['draws']} of {entry['points']} points without one"
+        f"{word} {name}: scored {entry['won']} of {entry['won'] + entry['lost']} goals "
+        f"({share:.0%}, likely between {low:.0%} and {high:.0%}){draws}"
     )
 
 

@@ -94,9 +94,7 @@ class _Slow(io.BytesIO):
 
 def test_a_stalled_or_failed_download_says_what_holds_downloads_back() -> None:
     assert rl.download("u", opener=lambda url, timeout: io.BytesIO(MSI)) == MSI
-    with pytest.raises(
-        rl.RLBotInstallError, match=r"stopped after 0\.001 minutes without finishing\. Check the"
-    ):
+    with pytest.raises(rl.RLBotInstallError, match=r"took too long, so it was stopped\. Check the"):
         rl.download("u", minutes=0.001, opener=lambda url, timeout: _Slow(MSI, 0.02))
 
     def offline(url: str, timeout: float) -> Any:
@@ -104,16 +102,9 @@ def test_a_stalled_or_failed_download_says_what_holds_downloads_back() -> None:
 
     with pytest.raises(rl.RLBotInstallError, match="could not be downloaded") as err:
         rl.download("u", opener=offline)
-    assert str(err.value).endswith(rl.DOWNLOAD_HINT)
-
-
-def test_the_hint_is_the_installers_own() -> None:
-    sys.path.insert(0, str(ROOT / "tools"))
-    try:
-        import install_steps
-    finally:
-        sys.path.remove(str(ROOT / "tools"))
-    assert rl.DOWNLOAD_HINT == install_steps.DOWNLOAD_HINT
+    assert str(err.value).endswith(rl.DOWNLOAD_HINT) and "no route" not in str(err.value)
+    assert "no route" in err.value.details
+    assert "installer again" not in rl.DOWNLOAD_HINT, "it is tried again from the window too"
 
 
 def _launcher(local: Path) -> Path:
@@ -183,7 +174,7 @@ def test_install_runs_nothing_it_cannot_trust_and_says_so(
     listed = rl.pick_installer(RELEASE)
     assert listed is not None
     assert rl.install(runs, tmp, True, local, lambda: listed, lambda url: b"<html>", msiexec) == 1
-    assert ran == [] and "Nothing from it was run" in capsys.readouterr().out
+    assert ran == [] and "so nothing from it was run" in capsys.readouterr().out
 
     def stalled(url: str) -> bytes:
         raise rl.RLBotInstallError("stopped. " + rl.DOWNLOAD_HINT)
@@ -192,7 +183,7 @@ def test_install_runs_nothing_it_cannot_trust_and_says_so(
     # Cancelled in RLBot's own window: nothing found, and it says so.
     assert rl.install(runs, tmp, True, local, lambda: listed, lambda url: MSI, msiexec) == 1
     out = capsys.readouterr().out
-    assert len(ran) == 1 and "cancelled" in out and "not found" in out
+    assert len(ran) == 1 and "cancelled, so RLBot is not installed" in out and "code" not in out
     assert not (runs / ".dashboard" / "prefs.json").exists()
 
 
@@ -287,7 +278,7 @@ def test_the_dashboard_opens_only_rlbot_v5(tmp_path: Path, monkeypatch: pytest.M
 
     api._window = Window(older)
     answer = api.choose_rlbot()
-    assert "RLBot v4" in answer["error"] and "RLBot5" in answer["error"] and opened == []
+    assert "older RLBot (v4)" in answer["error"] and "RLBot5" in answer["error"] and opened == []
     launcher = _launcher(tmp_path / "Local")
     api._window = Window(launcher)
     assert api.choose_rlbot() == {"opened": str(launcher)} and opened == [launcher]

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -193,10 +195,57 @@ def test_a_bot_started_from_another_takes_its_activation(tmp_path: Path) -> None
     relu = dataclasses.replace(SMALL, activation="relu")
     saved_run(tmp_path, "older", config(model=relu), (100,), actions=90)
     runs = tmp_path / "runs"
-    assert _check_source(config(start='run = "older"'), runs) == "relu"
-    assert _check_source(config(start='run = "older"', model=relu), runs) is None, (
-        "the same: nothing to change"
-    )
+    assert _check_source(config(start='run = "older"'), runs) == {"model.activation": "relu"}
+    assert _check_source(config(start='run = "older"', model=relu), runs) == {}, "the same: nothing to change"
+
+
+def test_a_bot_started_from_a_smaller_one_takes_its_layer_sizes(tmp_path: Path) -> None:
+    """The starters grew to 3 layers of 512; `nitro train <starter> --from <older bot>` goes on working, at
+    the older bot's size, unless something else keeps its networks out."""
+    from nitro.cli import _check_source
+
+    runs = tmp_path / "runs"
+    shared = ModelConfig(shared=(8,), policy=(16,), value=(16,))
+    saved_run(tmp_path, "older", config(), (100,), actions=90)
+    saved_run(tmp_path, "trunk", config(model=shared), (100,), actions=90)
+    bigger = ModelConfig(policy=(32, 32), value=(24,), activation="relu")
+
+    def taken(start: str, env: str = "", model: ModelConfig = bigger) -> dict[str, object]:
+        return _check_source(config(env, start, model), runs)
+
+    activation = {"model.activation": "leaky_relu"}
+    both = {"model.policy": [16], "model.value": [16]}
+    assert taken('run = "older"') == activation | both
+    assert taken('run = "older"\nparts = "policy"') == activation | both
+    assert taken('run = "older"\nparts = "matching"') == activation | {"model.policy": [16]}
+    assert taken('run = "trunk"') == activation | both | {"model.shared": [8]}
+    assert taken('run = "older"', model=shared) == {"model.shared": []}, "only what differs"
+    with pytest.raises(TransferError, match=r"model\.policy is \[16\] there and \[32, 32\] here.*env\.obs"):
+        taken('run = "older"', env='observation = "native"')
+
+
+def test_train_from_a_smaller_bot_says_what_matching_does_with_the_value_network(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nitro import cli
+
+    monkeypatch.setattr(cli, "_run", lambda *_: 0)  # everything up to the training itself
+    saved_run(tmp_path, "older", config(), (100,), actions=90)
+    settings = tmp_path / "bigger.toml"
+
+    def said(parts: str) -> str:
+        settings.write_text(
+            f'[model]\npolicy = [32, 32]\nvalue = [24]\n[start_from]\nparts = "{parts}"\n', encoding="utf-8"
+        )
+        argv = ["train", str(settings), "--from", "older", "--runs", str(tmp_path / "runs"), "--name", parts]
+        assert cli.main(argv) == 0
+        return capsys.readouterr().out
+
+    out = said("matching")
+    assert "model.policy = [16]: older's own size" in out
+    assert "model.value stays [24]" in out and "older's value network is taken, the rest starts fresh" in out
+    out = said("all")
+    assert "model.policy = [16], model.value = [16]: older's own size" in out and "stays" not in out
 
 
 def test_train_from_a_source_that_cannot_start_the_run_makes_no_run_folder(
@@ -221,8 +270,141 @@ def test_train_from_a_source_that_cannot_start_the_run_makes_no_run_folder(
     for source in ("older", "missing"):
         argv = ["train", str(settings), "--from", source, "--runs", str(runs), "--name", "bad-from"]
         assert main(argv) == 1
-        assert "Cannot start: start_from" in capsys.readouterr().err
+        assert f"Nothing was made. --from {source}: " in capsys.readouterr().err
         assert not (runs / "bad-from").exists(), f"--from {source}: no run folder is left behind"
+
+
+def test_a_run_from_a_smaller_bot_reads_its_corrected_settings_file_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `nitro train --from` wrote into the run's copy is not an edit by the user: until the first
+    save a corrected file is read again, with the old bot's sizes written in again where they are needed."""
+    from nitro import cli
+
+    started: list[NitroConfig] = []
+    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)  # stops before a save
+    saved_run(tmp_path, "older", config(), (100, 200), actions=90)
+    runs, file = tmp_path / "runs", tmp_path / "my own" / "bigger.toml"
+    file.parent.mkdir()
+    model = "[model]\npolicy = [32, 32]\nvalue = [24]\n"
+
+    def resumed(text: str) -> tuple[NitroConfig | None, str]:
+        file.write_text(text, encoding="utf-8")
+        started.clear()
+        cli.main(["resume", "new", "--runs", str(runs)])
+        said = capsys.readouterr()
+        return (started[0] if started else None), said.out + said.err
+
+    file.write_text(model, encoding="utf-8")
+    train = ["train", str(file), "--name", "new", "--from", "older", "--from-at", "100", "--runs", str(runs)]
+    cli.main(train)
+    capsys.readouterr()
+    own = RunFolder(runs / "new").settings
+    for seed in (5, 6):  # corrected, and corrected once more
+        config_now, said = resumed(f"[run]\nseed = {seed}\n{model}")
+        assert config_now is not None and config_now.run.seed == seed
+        assert (config_now.model.policy, config_now.model.value) == ((16,), (16,))
+        assert (config_now.start_from.source, config_now.start_from.at) == ("older", 100)
+        assert "with the new settings, but with model.policy = [16], model.value = [16]: older's own" in said
+    before = own.read_text(encoding="utf-8")
+    config_now, said = resumed(f"[run]\nseed = -7\n{model}")
+    assert config_now is None and f"in {file}" in said and "run.seed" in said, "the file with the mistake"
+    assert own.read_text(encoding="utf-8") == before
+    (runs / "older").rename(runs / "away")
+    _, said = resumed(f"[run]\nseed = 7\n{model}")
+    assert "new settings" not in said and own.read_text(encoding="utf-8") == before, "the file waits"
+    (runs / "away").rename(runs / "older")
+    config_now, _ = resumed(f"[run]\nseed = 7\n{model}")
+    assert config_now is not None and (config_now.run.seed, config_now.model.policy) == (7, (16,))
+
+    # The user edited the copy as well: it is used, and the command that starts anew keeps the old bot.
+    own.write_text(own.read_text(encoding="utf-8") + "[env]\nnum_arenas = 8\n", encoding="utf-8")
+    config_now, said = resumed(f"[run]\nseed = 8\n{model}")
+    assert config_now is not None and config_now.env.num_arenas == 8 and "the run uses its copy" in said
+    command = said.split("and run: ")[1].splitlines()[0]
+    shutil.rmtree(runs / "new")
+    started.clear()
+    again = [word.strip('"') for word in re.findall(r'"[^"]*"|\S+', command)]
+    assert again == ["nitro", "train", str(file), "--name", "new", *train[4:]], "as it was typed"
+    cli.main(again[1:])
+    assert (started[0].run.seed, started[0].model.policy) == (8, (16,))
+    assert (started[0].start_from.source, started[0].start_from.at) == ("older", 100)
+
+
+@pytest.mark.parametrize("typed", [False, True], ids=["in the file", "with --from"])
+def test_the_command_a_changed_run_is_given_starts_from_the_bot_its_file_names_now(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, typed: bool
+) -> None:
+    """The user edited the run's copy, then its settings file: the command the note gives is followed as
+    printed, and then with what its second line says to add or leave out."""
+    from nitro import cli
+
+    started: list[NitroConfig] = []
+    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)
+    for name in ("older", "other"):
+        saved_run(tmp_path, name, config(), (100, 200), actions=90)
+    runs, file = tmp_path / "runs", tmp_path / "mine.toml"
+    base = '[model]\npolicy = [16]\nvalue = [16]\nactivation = "relu"\n'
+    older = '[start_from]\nrun = "older"\nat = 200\n'
+    flags = "--from older --from-at 200"
+
+    def start(words: list[str]) -> tuple[str, int, bool]:
+        shutil.rmtree(runs / "new", ignore_errors=True)
+        started.clear()
+        cli.main(words)
+        (now,) = started
+        return now.start_from.source, now.start_from.at, now.pretrain.enabled
+
+    def follow(text: str) -> tuple[tuple[str, int, bool], list[str], str]:
+        file.write_text(base + ("" if typed else older), encoding="utf-8")
+        start(["train", str(file), "--name", "new", *(flags.split() if typed else []), "--runs", str(runs)])
+        copy = RunFolder(runs / "new").settings
+        copy.write_text(copy.read_text(encoding="utf-8") + "[env]\nnum_arenas = 8\n", encoding="utf-8")
+        file.write_text(base + text, encoding="utf-8")
+        capsys.readouterr()
+        cli.main(["resume", "new", "--runs", str(runs)])
+        said = capsys.readouterr().out.split("and run: nitro ")[1].splitlines()
+        more = said[1] if said[1:] and said[1].startswith("That command") else ""
+        return start(said[0].split()), said[0].split(), more
+
+    copies = "[pretrain]\nenabled = true\n"
+    assert follow(copies)[::2] == (("", 0, True), "")
+    assert follow('[start_from]\nenabled = false\nrun = "older"\n')[::2] == (("", 0, False), "")
+    began, words, more = follow('[start_from]\nrun = "other"\n')
+    if typed:
+        assert began == ("older", 200, False) and f"leave {flags} out" in more
+        assert start([word for word in words if word not in flags.split()]) == ("other", 0, False)
+        assert follow("[run]\nseed = 5\n") == (("older", 200, False), words, "")
+    else:
+        assert began == ("other", 0, False) and f"add {flags} to start" in more
+        assert follow('[start_from]\nrun = "older"\nat = 100\n')[0] == ("older", 100, False)
+        began, words, more = follow("")
+        assert began == ("", 0, False) and f"add {flags} to start" in more
+        assert start([*words, *flags.split()]) == ("older", 200, False)
+
+
+def test_an_update_of_a_starter_reaches_a_run_from_a_smaller_bot_without_its_layer_sizes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nitro import cli
+
+    started: list[NitroConfig] = []
+    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)
+    monkeypatch.setattr("nitro.runs.PROJECT", tmp_path)
+    saved_run(tmp_path, "older", config(), (100,), actions=90)
+    preset = tmp_path / "configs" / "presets" / "starter.toml"
+    preset.parent.mkdir(parents=True)
+    preset.write_text("[model]\npolicy = [32]\nvalue = [32]\n", encoding="utf-8")
+    where = ["--runs", str(tmp_path / "runs")]
+    cli.main(["train", str(preset), "--name", "new", "--from", "older", *where])
+    update = "[model]\npolicy = [48]\nvalue = [48]\n[ppo]\npolicy_lr = 0.0001\n"
+    preset.write_text(update, encoding="utf-8")
+    cli.main(["resume", "new", *where])
+    assert (started[-1].model.policy, started[-1].ppo.policy_lr) == ((16,), 0.0001)
+    preset.write_text(update + '[env]\nobservation = "native"\n', encoding="utf-8")
+    capsys.readouterr()
+    cli.main(["resume", "new", *where])
+    assert started[-1].model.policy == (16,) and "it keeps its own settings" in capsys.readouterr().out
 
 
 def test_a_tick_skip_change_gives_lambdas_same_seconds_and_the_settings_counted_in_steps() -> None:

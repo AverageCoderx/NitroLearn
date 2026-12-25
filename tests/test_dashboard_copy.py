@@ -194,7 +194,7 @@ def test_converting_refuses_a_missing_folder_and_reads_its_progress(
 
     monkeypatch.setattr(replays_module, "OUT", tmp_path / "project-replays")
     api = Api(ROOT, tmp_path / "runs")
-    assert "not a folder" in api.convert_start([str(tmp_path / "gone")])["error"]
+    assert "Not there any more: gone" in api.convert_start([str(tmp_path / "gone")])["error"]
     live = replays_module.converting_file()
     live.parent.mkdir(parents=True)
     live.write_text(json.dumps({"state": "converting", "done": 3, "todo": 10}), encoding="utf-8")

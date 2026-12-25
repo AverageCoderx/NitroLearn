@@ -25,7 +25,7 @@ on:
   workflow_dispatch: # a trial build: the files are kept as the run's artifacts (release-files), no release
     inputs:
       publish:
-        description: "Publish this version: create its tag (v + Cargo.toml's version) and its release from main"
+        description: "Make this version's release from main, as a draft nobody sees yet; publish.yml makes it public"
         type: boolean
         default: false
 
@@ -273,6 +273,15 @@ jobs:
                    END { if (NR > 0) print joined }' \
             | sed -E 's/\*\*//g; s/`//g; s/\[([^]]*)\]\([^)]*\)/\1/g' > notes.md
           test -s notes.md || { echo "README.md has no What's new section" >&2; exit 1; }
+          if grep -q "^## What.s new in the next version" notes.md; then
+            echo "README.md: write this release's version number in the newest What's new heading" >&2
+            exit 1
+          fi
+          # Forgotten in Cargo.toml, nobody would be offered this release: an update goes by that number.
+          if ! head -n 1 notes.md | grep -qxF -e "## What's new in $VERSION" -e "## What’s new in $VERSION"; then
+            echo "README.md's newest What's new heading and Cargo.toml's version ($VERSION) differ" >&2
+            exit 1
+          fi
           {
             echo
             echo "## Install"
@@ -289,13 +298,14 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" release/* --title "NitroLearn $VERSION" --notes-file notes.md
           fi
-      - name: Publish this version (a manual run with publish ticked, from main)
+      # A draft: these files are built anew, so they are checked once more before anyone can download them.
+      - name: Make this version's release as a draft (a manual run with publish ticked, from main)
         if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "v$VERSION" > /dev/null 2>&1; then
-            echo "v$VERSION is published already" >&2
+            echo "v$VERSION has a release or a draft already" >&2
             exit 1
           fi
-          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "NitroLearn $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" release/* --draft --target "$GITHUB_SHA" --title "NitroLearn $VERSION" --notes-file notes.md

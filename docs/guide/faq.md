@@ -19,9 +19,9 @@ No. Training runs in a simulator, with the arena files NitroLearn downloads. You
 RLBot v5) only to play your bot in a real match.
 
 **How long until my bot is good?**
-With an NVIDIA card: the first save after a few minutes, chasing and touching the ball within the first
+With an NVIDIA card: the first save after about 15 minutes, chasing and touching the ball within the first
 hour, and many hours (a day or more) before it is fun to play against. The [training coach](coach.md) shows
-how far it has come.
+how far it has come. Without an NVIDIA card, expect many times longer.
 
 **Can I use my PC while it trains?**
 Yes, for light work. Games and other programs that use the graphics card slow training down and can run the
@@ -37,6 +37,11 @@ unless you turn them on. Updates never touch your bots, saves, settings or repla
 
 **Which bot should I make first?**
 The **1v1 starter**, with the suggested size. Its settings are the best tested.
+
+**Is there a bot I can play against right away?**
+Yes: the ready-trained bot that comes with NitroLearn. Add it on the **Bots** page, then press **Make RLBot bot**
+on its page. It plays 1v1, and you can train it further like a bot of your own. See
+[Your first bot](first-bot.md#no-time-to-wait).
 
 **Should I change the rewards?**
 Not for a first bot: the starters come with a proven mix. Once it plays, see [Rewards](rewards.md).

@@ -7,6 +7,7 @@ version adds) lands in "Other" under its name in words, so nothing recorded is e
 
 from __future__ import annotations
 
+import bisect
 import inspect
 import math
 import re
@@ -1029,7 +1030,8 @@ def view(
     """The bot's charts (folders, every chart, the default "Your charts") and the points of the charts `ids`
     (every chart when None) over the metrics rows from `first` on (of `m`, the bot's metrics when None), at
     most `points` (2 or more) each: the rows' means in equal stretches of agent steps, so a spike in a long
-    run still moves its stretch, and the newest row as it is."""
+    run still moves its stretch, and last the mean of the newest `bots.latest_rounds` rows (the chart's "now":
+    one round alone jumps about)."""
     m = m or bots.metrics(folder)
     per_minute = decisions_a_minute(folder)
     charts = catalog(m.header, per_minute) if m.header else []
@@ -1038,14 +1040,7 @@ def view(
         charts.append(strength[0])
     by_id = {chart.id: chart for chart in charts}
     wanted = list(by_id) if ids is None else [i for i in ids if i in by_id]
-    # The file as read (a resume writes it anew, maybe with as many rows), and what the points depend on.
-    key = (m.identity, m.count, first, points, per_minute)
-    cached = _SERIES.get(folder.metrics)
-    done = cached[1] if cached is not None and cached[0] == key else {}
-    missing = [i for i in wanted if i not in done]
-    if missing:
-        done = {**done, **_points(m, first, [by_id[i] for i in missing if i != STRENGTH], points)}
-        _SERIES[folder.metrics] = (key, done)
+    done = _series(folder, m, first, [by_id[i] for i in wanted if i != STRENGTH], points, per_minute)
     if strength is not None:
         done = {**done, STRENGTH: strength[1]}
     return {
@@ -1054,76 +1049,172 @@ def view(
         "default": [i for i in DEFAULT_PINNED if i in by_id],
         "series": {i: done[i] for i in wanted},
         "rows": m.count,
+        # The strength chart's 95% range per rating, drawn under its line.
+        "bands": {STRENGTH: strength[2]} if strength is not None and STRENGTH in wanted else {},
     }
+
+
+def _series(
+    folder: RunFolder, m: bots.Metrics, first: int, charts: list[Chart], points: int, per_minute: float
+) -> dict[str, list[list[float]]]:
+    """The points of at least `charts` over the rows from `first` on, kept until the file or range changes."""
+    # The file as read (a resume writes it anew, maybe with as many rows), and what the points depend on.
+    key = (m.identity, m.count, first, points, per_minute)
+    cached = _SERIES.get(folder.metrics)
+    done = cached[1] if cached is not None and cached[0] == key else {}
+    missing = [chart for chart in charts if chart.id not in done]
+    if missing:
+        done = {**done, **_points(m, first, missing, points)}
+        _SERIES[folder.metrics] = (key, done)
+    return done
+
+
+_PART_POINTS = 600  # the most points of a part of a chart, and the most of its rows read for them
+_PART_ROWS = 2400
+
+
+def large(
+    folder: RunFolder, m: bots.Metrics, first: int, chart_id: str, part: list[float | None] | None = None
+) -> dict[str, Any]:
+    """One chart for the large window: its `points` (and `band`) over the rows from `first` on, the same ones
+    `view` gives. With `part` (two agent steps, the second None for the newest) also `detail`: the points
+    between them from the part's own rows, those a long run's chart leaves out too, with a neighbour on each
+    side so the line reaches the edges, `detail_band`, and `every`: whether each point is one round. Nothing
+    but empty lists for a bot without this chart."""
+    out: dict[str, Any] = {"points": [], "band": [], "detail": None, "detail_band": [], "every": False}
+    if chart_id == STRENGTH:
+        strength = _strength(folder, m, first)
+        if strength is not None:
+            out |= {"points": strength[1], "band": strength[2]}
+        if part is not None:
+            steps = [p[0] for p in out["points"]]
+            start = max(0, bisect.bisect_left(steps, part[0] or 0) - 1)
+            end = len(steps) if part[1] is None else bisect.bisect_right(steps, part[1]) + 1
+            out |= {"detail": out["points"][start:end], "detail_band": out["band"][start:end], "every": True}
+        return out
+    per_minute = decisions_a_minute(folder)
+    chart = next((c for c in catalog(m.header, per_minute) if c.id == chart_id), None)
+    if chart is None:
+        return out | {"detail": None if part is None else []}
+    out["points"] = _series(folder, m, first, [chart], 240, per_minute)[chart_id]
+    if part is not None:
+        start = max(0, m.after(part[0] or 0) - 1)
+        end = m.count if part[1] is None else min(m.count, m.after(part[1]) + 1)
+        out |= {"detail": _part(m, start, end, chart), "every": end - start <= _PART_POINTS}
+    return out
 
 
 STRENGTH = "strength"
 
 
-def _strength(folder: RunFolder, m: bots.Metrics, first: int) -> tuple[Chart, list[list[float]]] | None:
+def _strength(
+    folder: RunFolder, m: bots.Metrics, first: int
+) -> tuple[Chart, list[list[float]], list[list[float]]] | None:
     """The strength chart against the pinned anchors (`nitro.strength`), from its own file: the ratings of
-    the saves made from metrics row `first` on."""
+    the saves made from metrics row `first` on, and their 95% ranges."""
     from nitro.strength import FILE, read
 
     ratings = read(folder.root / FILE)["ratings"]
     if not ratings:
         return None
     since = m.value("agent_steps", first) if first and first < m.count else None
-    shown = [[r["agent_steps"], r["rating"]] for r in ratings if since is None or r["agent_steps"] >= since]
+    kept = [r for r in ratings if since is None or r["agent_steps"] >= since]
+    shown = [[r["agent_steps"], r["rating"]] for r in kept]
+    band = [[r["agent_steps"], r["low"], r["high"]] for r in kept]
     chart = Chart(
         STRENGTH,
         "selfplay",
         "Strength against the pinned anchors",
         "The bot's rating after each save against a few saves pinned as fixed points (strength.anchors): the "
-        "first anchor is 0, 400 more means about ten goals for every one against. nitro strength prints "
-        "each rating's 95% range. For your own reading of the run.",
+        "first anchor is 0, 400 more means about ten goals for every one against. The shade around the line "
+        "is each rating's 95% range. For your own reading of the run.",
         nerd="strength.json",
     )
-    return chart, shown
+    return chart, shown, band
 
 
 def _points(m: bots.Metrics, first: int, charts: list[Chart], points: int) -> dict[str, list[list[float]]]:
     rows = m.rows_from(first)
     m.prefetch(rows)  # every chart reads these rows: their numbers read once, in one pass
-    steps = [m.value("agent_steps", row) for row in rows]
+    steps = m.values(["agent_steps"], rows)["agent_steps"]
     kept = [(row, x) for row, x in zip(rows, steps, strict=True) if x is not None]
     if not kept:
         return {chart.id: [] for chart in charts}
-    # Equal stretches of steps, but the newest row alone in the last: its number is the chart's "now".
+    # Equal stretches of steps, and a last point of its own: the chart's "now", at the newest row.
     x0, x1 = kept[0][1], kept[-1][1]
     width = (x1 - x0) / (points - 1) if x1 > x0 else 1.0
     buckets = [min(points - 2, int((x - x0) / width)) for _, x in kept[:-1]] + [points - 1]
-    shares = (
-        _share_sums(m, [row for row, _ in kept]) if any(c.id.startswith("share_") for c in charts) else []
-    )
-    out = {}
+    kept_rows = [row for row, _ in kept]
+    columns = ["paid_abs_" + c.id[6:] if c.id.startswith("share_") else c.id for c in charts]
+    table = m.values(columns, kept_rows)
+    shares = _share_sums(m, kept_rows) if any(c.id.startswith("share_") for c in charts) else []
+    newest = bots.latest_rounds(len(kept))
+    out: dict[str, list[list[float]]] = {}
+    xs = [x for _, x in kept]
     for chart in charts:
         share = chart.id.startswith("share_")
-        column = "paid_abs_" + chart.id[6:] if share else chart.id
-        found: list[tuple[int, float, float]] = []  # (stretch, steps, number) of the rows that hold one
-        for k, ((row, x), bucket) in enumerate(zip(kept, buckets, strict=True)):
-            value = m.value(column, row)
-            if value is None or (share and not shares[k]):
+        numbers = table["paid_abs_" + chart.id[6:] if share else chart.id]
+        if share:
+            numbers = [v / shares[k] if v is not None and shares[k] else None for k, v in enumerate(numbers)]
+        # The newest row holding a number goes alone into the last stretch; each stretch's sums are added in
+        # row order.
+        last = next((k for k in range(len(numbers) - 1, -1, -1) if numbers[k] is not None), None)
+        if last is None:
+            out[chart.id] = []
+            continue
+        sx, sy, n = [0.0] * points, [0.0] * points, [0] * points
+        for k, (x, value, bucket) in enumerate(zip(xs, numbers, buckets, strict=True)):
+            if value is None:
                 continue
-            found.append((bucket, x, value / shares[k] if share else value))
-        if found:  # the newest row holding a number alone at the end, as it is (a column left blank at times)
-            found[-1] = (points - 1, *found[-1][1:])
-        sums: dict[int, list[float]] = {}
-        for bucket, x, value in found:
-            got = sums.setdefault(bucket, [0.0, 0.0, 0.0])
-            got[0] += x
-            got[1] += value
-            got[2] += 1
+            if k == last:
+                bucket = points - 1
+            sx[bucket] += x
+            sy[bucket] += value
+            n[bucket] += 1
+        # Its number: the mean of the newest rounds (as it is, for a column blank in all of them).
+        latest = [v for v in numbers[-newest:] if v is not None]
+        if latest:
+            sy[-1] = sum(latest) / len(latest)
         out[chart.id] = [
-            [round(sx / n), _round(sy / n * chart.scale)] for _, (sx, sy, n) in sorted(sums.items())
+            [round(sx[b] / n[b]), _round(sy[b] / n[b] * chart.scale)] for b in range(points) if n[b]
         ]
     return out
 
 
-def _share_sums(m: bots.Metrics, rows: list[int]) -> list[float]:
+def _part(m: bots.Metrics, start: int, end: int, chart: Chart) -> list[list[float]]:
+    """The points of `chart` over the rows from `start` up to `end`: each round's own number, or the means of
+    equal stretches when there are more than `_PART_POINTS`."""
+    rows = list(range(start, end))
+    if len(rows) > _PART_ROWS:
+        # Spread over the part but not in step with anything: a column written every tenth round is found too.
+        gap = len(rows) / _PART_ROWS
+        spread = {start + int((k + k * 0.618034 % 1) * gap) for k in range(_PART_ROWS)}
+        rows = sorted({start, *spread, end - 1})
+    column = "paid_abs_" + chart.id[6:] if chart.id.startswith("share_") else chart.id
+    table = m.values(["agent_steps", column], rows, every=True)
+    numbers = table[column]
+    if column != chart.id:
+        sums = _share_sums(m, rows, every=True)
+        numbers = [
+            v / total if v is not None and total else None for v, total in zip(numbers, sums, strict=True)
+        ]
+    points = min(len(rows), _PART_POINTS)
+    held: list[list[tuple[float, float]]] = [[] for _ in range(points)]
+    for k, (x, value) in enumerate(zip(table["agent_steps"], numbers, strict=True)):
+        if x is not None and value is not None:
+            held[k * points // len(rows)].append((x, value))
+    return [
+        [round(sum(x for x, _ in h) / len(h)), _round(sum(v for _, v in h) / len(h) * chart.scale)]
+        for h in held
+        if h
+    ]
+
+
+def _share_sums(m: bots.Metrics, rows: list[int], every: bool = False) -> list[float]:
     """Each row's sum of every reward's `paid_abs_`: what its shares are of."""
     columns = [c for c in m.header if c.startswith("paid_abs_")]
-    return [sum(m.value(c, row) or 0.0 for c in columns) for row in rows]
+    each = m.values(columns, rows, every)
+    return [sum(each[c][k] or 0.0 for c in columns) for k in range(len(rows))]
 
 
 def _round(value: float) -> float:

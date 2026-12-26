@@ -20,6 +20,7 @@ from nitro import my_bots
 from nitro.config.loader import parse_toml
 from nitro.config.schema import NitroConfig
 from nitro.model import build_networks
+from nitro.runs import RunFolder, fixed_settings
 from nitro.selfplay import SelfPlay
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +102,30 @@ def test_a_bot_that_is_missing_or_reads_another_observation_is_refused_by_name(t
     config = settings('[opponents]\nmy_bots = ["ghost"]\n', tmp_path)
     with pytest.raises(my_bots.MyBotError, match="no bot called 'ghost'"):
         my_bots.frozen_for(config, tmp_path / "runs")
+
+
+def test_a_bot_brought_over_from_another_framework_plays_as_itself(tmp_path: Path) -> None:
+    """Its input map is no layer of the policy, but without it the policy reads other numbers."""
+    file = tmp_path / "ported.toml"
+    file.write_text("[model]\ninput_map = 30\nshared = [16]\npolicy = [16]\nvalue = [16]\n", encoding="utf-8")
+    runs = tmp_path / "runs"
+    folder = RunFolder.create(runs, "ported", file)
+    ported = build_networks(folder.load_settings(), 40, 90)
+    ported.input_map.index.copy_(torch.arange(30).flip(0))
+    ported.input_map.scale.uniform_(0.5, 3.0)
+    state = {
+        "agent_steps": 500,
+        "learner": {"model": ported.state_dict()},
+        "settings": fixed_settings(folder.load_settings()),
+    }
+    folder.save_checkpoint(state, 500, keep=5, milestone_steps=0)
+    text = '[env]\nnum_arenas = 8\n[opponents]\nmy_bots = ["ported"]\nmy_bots_share = 0.5\n'
+    config = settings(text, tmp_path)
+    frozen, _ = my_bots.frozen_for(config, runs)
+    ((_, plays),) = selfplay_of(config, 1, frozen).frozen_blocks
+    seen = torch.randn(50, 40)
+    with torch.no_grad():
+        assert torch.equal(plays.logits(seen), ported.logits(seen))
 
 
 @NEEDS_MESHES

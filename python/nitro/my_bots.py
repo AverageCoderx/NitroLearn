@@ -15,6 +15,7 @@ from pathlib import Path
 import torch
 
 from nitro.config.schema import NitroConfig
+from nitro.model import policy_weights
 from nitro.runs import RunFolder, actions_problem
 from nitro.selfplay import Frozen
 
@@ -69,8 +70,7 @@ def load(name: str, runs: Path, config: NitroConfig) -> tuple[dict[str, torch.Te
             f"opponents.my_bots: {what} reads another observation than this bot, so it cannot play here: "
             + "; ".join(differs)
         )
-    weights = {k: v for k, v in model.items() if k.startswith(("shared.", "policy."))}
-    return weights, theirs, what
+    return policy_weights(model), theirs, what
 
 
 def frozen_for(config: NitroConfig, runs: Path) -> tuple[Frozen | None, list[str]]:

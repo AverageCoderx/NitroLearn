@@ -46,6 +46,10 @@ When you ask, paste the report from the Help page's **Copy a report for Discord*
 NitroLearn's version, what Check this PC found, the end of the bot's console and its settings, with your
 user name and folder names taken out. Look it over before you post it.
 
+## What's new in 1.0.11
+- **Bots brought over from RLGym-PPO** no longer play nonsense as another bot's opponent or as a specialist. Their own
+  training was right. A specialist made from one before has to be made again, and says so. Other bots: no change.
+
 ## What's new in 1.0.10
 - **Your bots against each other, the ladder (new):** press **Ladder** in the dashboard's top band, then
   **Play everyone**. Each bot's newest save plays every other bot of its game size and a scripted player, in

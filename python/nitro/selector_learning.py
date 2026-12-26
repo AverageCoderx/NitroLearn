@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 from nitro.config.schema import NitroConfig
 from nitro.learner import Learner, LearnStats
-from nitro.model import ActorCritic
+from nitro.model import ActorCritic, policy_weights
 from nitro.rollout import Rollout
 from nitro.selector import GoalHeads, Recorded, Specialist
 
@@ -211,7 +211,7 @@ class ModelLearning:
                     )
                 # Its weights when this run first trained it.
                 start = specialist.start if specialist.start is not None else model.state_dict()
-                learner.set_anchor({k: v for k, v in start.items() if k.startswith(("shared.", "policy."))})
+                learner.set_anchor(policy_weights(start))
                 learner.anchor_weight = config.selector.model_pull
                 self.learners.append(learner)
         self.goal_optimizer = (

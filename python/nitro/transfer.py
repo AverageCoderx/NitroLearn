@@ -23,6 +23,7 @@ import torch
 
 from nitro.config.schema import NitroConfig, StartFromConfig
 from nitro.learner import Learner
+from nitro.model import POLICY_PARTS
 from nitro.ppo import discount_from_half_life
 from nitro.runs import (
     RunFolder,
@@ -45,8 +46,6 @@ _SAME = (
     "env.ball_prediction",
 )
 _SAME_GAME = ("env.team_size", "env.opponents")
-# What the bot decides with: 'matching' takes it whole or not at all.
-_POLICY_SIDE = ("shared.", "policy.")
 
 log = logging.getLogger("nitro")
 
@@ -271,16 +270,16 @@ class Matching:
 
 def matching(own: dict[str, torch.Tensor], saved: dict[str, torch.Tensor], label: str) -> Matching:
     """`own` (a model's state) with every tensor of `saved` that has the same name and shape; refused when
-    any of the policy or shared trunk would not be taken (part of a policy decides like neither)."""
+    any of the policy (`POLICY_PARTS`) would not be taken: part of a policy decides like neither."""
     taken = {k: v for k, v in saved.items() if k in own and own[k].shape == v.shape}
     for key in (*own, *saved):
-        if key.startswith(_POLICY_SIDE) and key not in taken:
+        if key.startswith(POLICY_PARTS) and key not in taken:
             there = tuple(saved[key].shape) if key in saved else "missing"
             here = tuple(own[key].shape) if key in own else "missing"
+            keep = "model.input_map" if key.startswith("input_map.") else "model.shared and model.policy"
             raise TransferError(
                 f"start_from: {label}'s policy does not fit this run whole ({key}: {there} there, {here} "
-                'here); parts = "matching" never takes part of a policy: keep model.shared and '
-                "model.policy as the source's"
+                f'here); parts = "matching" never takes part of a policy: keep {keep} as the source\'s'
             )
     fresh = [k for k in own if k not in taken]
     restarted = {_network(k) for k in fresh}

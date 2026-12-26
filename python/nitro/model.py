@@ -12,7 +12,7 @@ import dataclasses
 import itertools
 import math
 import weakref
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import torch
@@ -76,6 +76,16 @@ class _ReLU(nn.Module):
         elif not self.to_half and not self.keep and x.dtype == torch.float16:
             return torch.relu_(x).float()
         return torch.relu_(x)
+
+
+# What belongs to a policy in a model's state: its layers, any shared trunk, and the input map of a bot
+# brought over from another framework (`model.input_map`), without which it reads other numbers.
+POLICY_PARTS = ("shared.", "policy.", "input_map.")
+
+
+def policy_weights(state: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Of a model's state, all that its policy needs to play as it does."""
+    return {name: value for name, value in state.items() if name.startswith(POLICY_PARTS)}
 
 
 class InputMap(nn.Module):
@@ -1281,8 +1291,8 @@ class ActorCritic(nn.Module):
         return self.logits_from(self.shared(obs))
 
     def policy_state_dict(self) -> dict[str, torch.Tensor]:
-        """The weights a frozen copy needs: the policy and any shared trunk, never the value network."""
-        return {k: v for k, v in self.state_dict().items() if k.startswith(("shared.", "policy."))}
+        """The weights a frozen copy needs (`policy_weights`), never the value network."""
+        return policy_weights(self.state_dict())
 
     def load_policy_state_dict(self, state: dict[str, torch.Tensor]) -> None:
         """Copies policy (and trunk) weights in place, so tensors captured in a CUDA graph stay valid."""

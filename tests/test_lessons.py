@@ -273,6 +273,37 @@ def test_the_teacher_is_the_packaged_policy(tmp_path: Path) -> None:
     assert not any(p.requires_grad for p in teacher.parameters())
 
 
+def test_a_specialist_brought_over_from_another_framework_teaches_as_itself(tmp_path: Path) -> None:
+    """Its package holds the input map too; one made without it is refused, saying what to do."""
+    file = tmp_path / "ported.toml"
+    file.write_text(SPECIALIST_SETTINGS.replace("[model]\n", "[model]\ninput_map = 30\n"), encoding="utf-8")
+    run = RunFolder.create(tmp_path / "runs", "ported", file)
+    size = specialist.observation_size(run.load_settings())
+    ported = build_networks(run.load_settings(), size, specialist.BASE_ACTIONS)
+    ported.input_map.index.copy_(torch.arange(30).flip(0))
+    ported.input_map.scale.uniform_(0.5, 3.0)
+    state = {"agent_steps": 500, "learner": {"model": ported.state_dict()}}
+    run.save_checkpoint(state, 500, keep=5, milestone_steps=0)
+    folder = tmp_path / "specialists"
+    root = specialist.package_run(
+        run.root, "toucher", success='{ name = "touch_ball" }', min_pay=0.5, max_seconds=3.0, folder=folder
+    )
+    teacher = specialist.teacher(specialist.load("toucher", folder), CPU)
+    seen = torch.randn(50, size)
+    with torch.no_grad():
+        assert torch.equal(teacher.logits(seen), ported.logits(seen))
+
+    saved = torch.load(root / "policy.pt", weights_only=True)
+    saved["policy"] = {k: v for k, v in saved["policy"].items() if not k.startswith("input_map.")}
+    torch.save(saved, root / "policy.pt")
+    with pytest.raises(specialist.PackageError, match=r"toucher: .*Make the specialist again from that bot"):
+        specialist.load("toucher", folder)
+    (found,) = specialist.listing(folder)
+    assert "Make the specialist again" in found["problem"]
+    torch.save({"other": 1}, root / "policy.pt")  # not a package's: a damaged one never hides the others
+    assert [one["name"] for one in specialist.listing(folder)] == ["toucher"]
+
+
 # ---------- the coach ----------
 
 

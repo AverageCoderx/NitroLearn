@@ -444,6 +444,12 @@ def load(name: str, folder: Path | None = None) -> Package:
         )
     if problem := game_problem(settings):
         raise PackageError(f"{root.name}: {problem}")
+    if settings.model.input_map and not _has_input_map(root):
+        raise PackageError(
+            f"{root.name}: it was made from a bot brought over from another framework, by an earlier version "
+            "of NitroLearn that left out how that bot reads the game, so it would teach nonsense. Make the "
+            "specialist again from that bot, under a new name, and choose the new one in your lessons"
+        )
     stages = tuple(_stages(root, starts, settings))
     # The snapshots starts' files too (the settings' own, which the default stage plays, and a stage's)
     setters = [
@@ -456,6 +462,20 @@ def load(name: str, folder: Path | None = None) -> Package:
     fingerprint = _fingerprint(root, [*(stage.snapshots for stage in stages if stage.snapshots), *files])
     check = _read_check(root, fingerprint)
     return Package(root, file, settings, tuple(r for r in rewards if r.enabled), stages, fingerprint, check)
+
+
+def _has_input_map(root: Path) -> bool:
+    import torch
+
+    from nitro.runs import UNREADABLE
+
+    try:
+        saved = torch.load(root / "policy.pt", map_location="cpu", weights_only=True)
+    except UNREADABLE:  # a damaged file, which `teacher` meets as with any package
+        return True
+    if not isinstance(saved, dict) or "policy" not in saved:  # as damaged
+        return True
+    return "input_map.index" in saved["policy"]
 
 
 def game_problem(settings: NitroConfig) -> str | None:
@@ -666,6 +686,7 @@ def package_run(
     folder = folder or FOLDER
     import torch
 
+    from nitro.model import policy_weights
     from nitro.runs import RunFolder
 
     if not _NAME.match(name):
@@ -683,7 +704,7 @@ def package_run(
     if problem := game_problem(config):
         raise PackageError(f"{run.name} cannot be a specialist: {problem}")
     weights = state["learner"]["model"]
-    policy = {k: v for k, v in weights.items() if k.startswith(("shared.", "policy."))}
+    policy = policy_weights(weights)
     (folder / ".partial").mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix=f"package-{name}-", dir=folder / ".partial"))  # its own
     work = scratch / name

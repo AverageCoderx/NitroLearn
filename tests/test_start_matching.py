@@ -147,6 +147,17 @@ def test_matching_refuses_another_policy_observation_or_action_count() -> None:
     assert problems(source, other_value) == [], "the value side may differ"
 
 
+def test_matching_never_leaves_out_an_input_map() -> None:
+    """A bot brought over from another framework reads the game through it (`model.input_map`)."""
+    ported = ActorCritic(OBS, ACTIONS, dataclasses.replace(SOURCE, input_map=OBS)).state_dict()
+    ported["input_map.scale"].fill_(2.0)
+    plain = ActorCritic(OBS, ACTIONS, SOURCE).state_dict()
+    with pytest.raises(TransferError, match=r"input_map.*keep model\.input_map as the source's"):
+        matching(plain, ported, "ported")
+    own = ActorCritic(OBS, ACTIONS, dataclasses.replace(SOURCE, input_map=OBS)).state_dict()
+    assert torch.equal(matching(own, ported, "ported").weights["input_map.scale"], ported["input_map.scale"])
+
+
 # --- 'all' and 'policy' exactly as before ---------------------------------------------------------------
 
 

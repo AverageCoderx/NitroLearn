@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from browser import open_chromium, playwright_or_skip
+from browser import open_chromium, open_practice, playwright_or_skip
 from nitro import replays
 from nitro.dashboard.api import Api
 from nitro.runs import RunFolder
@@ -97,12 +97,13 @@ def test_the_tab_in_the_page(tmp_path: Path, store: Path) -> None:
             tab.click("[data-tab=settings]")
             tab.click("[data-setgroup=replay_mix]")
             tab.wait_for_selector("#set-main >> text=Open the Replays in training tab")
-            assert tab.locator("#set-main [data-item^='replay_mix.']").count() == 2, "its two basic settings"
+            assert tab.locator("#set-main [data-item^='replay_mix.']").count() == 1, "its switch"
             tab.fill("#settings-search", "copy step")
             tab.wait_for_selector("text=Copying replays while training has its own tab.")
-            tabs = tab.locator(".tabs button").all_text_contents()
-            assert tabs.index("Replays in training") == tabs.index("Lessons") + 1, "after Starts and Lessons"
-            tab.click("[data-tab=replays]")
+            open_practice(tab, "replays")
+            parts = tab.locator("#practice button").all_text_contents()
+            assert parts == ["Starts", "Lessons", "Replays in training"]
+            tab.click("#rm-settings summary")
             for key in ("enabled", "share", "lr", "minibatch", "kickoff_only_seconds", "replays"):
                 tab.wait_for_selector(f"[data-item='replay_mix.{key}']")
             assert not tab.locator("#rm-settings [disabled]").count(), "none is fixed on a bot with saves"
@@ -122,7 +123,7 @@ def test_the_tab_in_the_page(tmp_path: Path, store: Path) -> None:
             tab.click("[data-act=rm-add]")
             tab.wait_for_selector("#rm-store >> text=Its folders hold 3 converted replays.")
             tab.wait_for_selector("[data-item='replay_mix.replays'] >> text=3 replays")
-            assert tab.inner_text("[data-tab=replays] .count") == "3"
+            assert tab.inner_text("#practice [data-tab=replays] .count") == "3"
             assert not tab.locator("[data-tab=settings] .count").count()
             tab.click("[data-act=apply]")
             tab.click("[data-act=apply-go]")

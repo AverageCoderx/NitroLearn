@@ -21,7 +21,7 @@ function ladderLeast(n) { return "at least " + whole(n >= 10 ? Math.floor(n / 10
 function ladderWho(r) {
   const bot = r.kind === "save" ? homeBot(r.run) : null, own = r.kind !== "scripted";
   const sub = r.kind === "scripted" ? (r.script === "chaser" ? "the scale's 0" : "")
-    : `${steps(r.steps)} steps${r.gone ? " · this save is gone" : ""}`;
+    : `${steps(r.steps)} steps${r.aside ? " · set aside when it went back" : r.gone ? " · this save is gone" : ""}`;
   const mark = bot ? emblem(bot.livery, 38) : '<span class="ld-script" aria-hidden="true"></span>';
   const name = r.kind === "scripted" ? LADDER_SCRIPTS[r.script] || r.name : r.kind === "save" ? r.run : r.name;
   return `<td class="ld-who"><span class="ld-id">${mark}<span><b class="${own ? "display" : ""}">${esc(name)}</b><span class="muted">${esc(sub)}</span></span></span></td>`;
@@ -43,14 +43,13 @@ function ladderCardHTML(d, older) {
     const next = t.rows[i + (r.ahead ? 1 : -1)], of = next && next.name === r.of ? "" : `<span>${esc(label(r.of))}</span>`;
     return `<span class="muted ld-least">${ladderLeast(r.ahead || r.behind)} ${r.ahead ? "ahead" + (of && " of " + of) : "behind" + (of && " " + of)}</span>`;
   };
-  let rank = 0;
   const row = (r, i) => {
     // Two sides of the table with hardly a goal between them: each ± is for its own side. Said by a line, unless
     // one of the two rows says it already. Without a least distance, not even their order is sure.
     const next = t.rows[i + 1], gap = next && t.gaps.find(g => g[0] === r.name && g[1] === next.name);
     const said = gap && (gap[2] ? `${ladderLeast(gap[2]).replace("a", "A")} points between these two: too few goals to say how far apart.` : "Too few goals between these two to say how far apart they are, or which is better.");
     const cut = gap && r.of !== next.name && next.of !== r.name ? `<tr class="ld-gap"><td></td><td colspan="5">${said}</td></tr>` : "";
-    const place = r.kind !== "scripted" && r.rating != null ? ++rank : "";
+    const place = r.rank ? `${r.rank[0]}${r.rank[1] ? '<span class="ld-shared" title="Too close to call: they share this place"> =</span>' : ""}` : "";
     return `<tr data-kind="${esc(r.kind)}" data-name="${esc(r.name)}"><td class="ld-rank display">${place}</td>${ladderWho(r)}<td class="num ld-rating">${r.rating == null ? '<span class="muted">not rated yet</span>' : Math.round(r.rating) + beside(r, i)}</td><td class="ld-range">${r.rating == null ? "" : bar(r)}</td><td class="num">${r.matches ? `${whole(r.won)} <span class="muted">of ${whole(r.matches)}</span>` : "–"}</td><td class="num">${r.matches ? `${whole(r.scored)} <span class="muted">– ${whole(r.let_in)}</span>` : "–"}</td></tr>${cut}`;
   };
   const close = t.close.length ? `<p class="ld-close"><b>Too close to call:</b> ${t.close.slice(0, 8).map(c => `${esc(label(c[0]))} and ${esc(label(c[1]))}`).join("; ")}${t.close.length > 8 ? `; and ${t.close.length - 8} more pairs` : ""}. More matches settle it.</p>` : "";
@@ -83,15 +82,19 @@ function ladderPlayHTML(d) {
   const able = d.bots.filter(b => !b.out && (!b.why || b.again));
   const alone = able.length === 1 ? `. Only ${able[0].name} can play at this size, so it would meet just the scripted players` : "";
   const cannot = d.to_play || again ? d.blocked && d.blocked + alone : none;  // stopping a bot's training would not help then
-  return `<div class="ld-go"><button type="button" class="btn primary" data-act="ladder-play" ${cannot || d.problem ? "disabled" : ""}>${ICON.play}Play everyone</button>
-      <span class="muted">${cannot ? esc(cannot) + (/[.)]$/.test(cannot) ? "" : ".") : again ? "None of your bots could play last time (the reasons are below): this tries them again." : `${whole(d.to_play)}${d.table.matches ? " more" : ""} ${d.to_play === 1 ? "match" : "matches"}. Stop when you like: every match counts.`}</span></div>`;
+  const pauses = !cannot && (d.pauses || []).length;
+  return `<div class="ld-go"><button type="button" class="btn primary" data-act="ladder-play" ${cannot || d.problem ? "disabled" : ""}>${ICON.play}${pauses ? "Pause training and play everyone" : "Play everyone"}</button>
+      <span class="muted">${pauses ? `${esc(andList(d.pauses))} ${d.pauses.length > 1 ? "are training: they save and stop for the matches, and carry on by themselves" : "is training: it saves and stops for the matches, and carries on by itself"} afterwards. ` : ""}${cannot ? esc(cannot) + (/[.)]$/.test(cannot) ? "" : ".") : again ? "None of your bots could play last time (the reasons are below): this tries them again." : `${whole(d.to_play)}${d.table.matches ? " more" : ""} ${d.to_play === 1 ? "match" : "matches"}. Stop when you like: every match counts.${d.to_play >= 200 ? " This can take many hours." : ""}`}</span></div>`;
 }
 function ladderLastHTML(d) {
   return d.last && d.last.state === "failed" ? troubleHTML(d.last, { lead: "The matches ended early. Those already played are kept.", key: "ladder" }) : "";
 }
 function ladderBotsHTML(d) {
   const row = b => `<label class="check${b.why ? " off" : ""}"><input type="checkbox" data-ladder-bot="${esc(b.name)}" ${b.out || b.why && !b.again ? "" : "checked"} ${b.why && !b.again || d.playing ? "disabled" : ""}><span><b>${esc(b.name)}</b> <span class="muted">${b.why ? esc(b.why) : `its newest save, ${steps(b.steps)} steps`}</span></span></label>`;
-  return `<section class="ld-bots" aria-label="Who plays"><div class="heading"><h3>Who plays</h3><label class="check"><input type="checkbox" id="ld-older" ${S.ld.older ? "checked" : ""}><span>Show older saves in the table</span></label></div><div class="ld-list">${d.bots.map(row).join("")}</div></section>`;
+  const can = d.bots.filter(b => !b.why || b.again), cannot = d.bots.filter(b => b.why && !b.again), off = d.playing ? "disabled" : "";
+  const all = can.length > 1 ? `<span class="ld-all"><button type="button" class="btn small" data-act="ladder-tick" data-on="1" ${off}>Tick all</button><button type="button" class="btn small" data-act="ladder-tick" ${off}>Untick all</button></span>` : "";
+  const rest = cannot.length && can.length ? `<details class="ld-cannot" data-tech="ladder-cannot" ${DETAILS_OPEN["ladder-cannot"] ? "open" : ""}><summary class="more">${cannot.length} ${cannot.length === 1 ? "bot" : "bots"} cannot play yet</summary><div class="ld-list">${cannot.map(row).join("")}</div></details>` : cannot.length ? `<div class="ld-list">${cannot.map(row).join("")}</div>` : "";
+  return `<section class="ld-bots" aria-label="Who plays"><div class="heading"><h3>Who plays</h3>${all}<label class="check"><input type="checkbox" id="ld-older" ${S.ld.older ? "checked" : ""}><span>Show older saves in the table</span></label></div>${can.length ? `<div class="ld-list">${can.map(row).join("")}</div>` : ""}${rest}</section>`;
 }
 
 // ---------- the page ----------
@@ -117,8 +120,17 @@ on("change", el => {
   prefs.ladder_without = [...out];
   call("set_pref", "ladder_without", prefs.ladder_without).then(loadLadder);
 });
+// Every bot of this size in or out at once; those of other sizes stay as they are.
+ACTIONS["ladder-tick"] = async el => {
+  const prefs = (S.home && S.home.prefs) || {}, out = new Set(prefs.ladder_without || []);
+  for (const b of S.ld.data.bots) if (!b.why || b.again) { if (el.dataset.on) out.delete(b.name); else out.add(b.name); }
+  prefs.ladder_without = [...out];
+  const said = await call("set_pref", "ladder_without", prefs.ladder_without);
+  if (said.error) toast(said, true);
+  return loadLadder();
+};
 ACTIONS["ladder-play"] = async () => {
-  const out = await call("ladder_start", S.ld.size);
+  const out = await call("ladder_start", S.ld.size, ((S.ld.data || {}).pauses || []).length > 0);
   if (out.error) toast(out, true);
   await loadLadder();
 };
@@ -127,4 +139,4 @@ ACTIONS["ladder-stop"] = async () => {
   if (out.error) toast(out, true);
   await loadLadder();
 };
-function pollLadder() { if (S.view === "ladder" && $("#modal").hidden) loadLadder(); }
+function pollLadder() { if (S.view === "ladder" && $("#modal").hidden) return loadLadder(); }

@@ -142,10 +142,10 @@ def load_toml(file: Path, schema: type[T]) -> T:
     return parse_toml(text, schema, file=file, base_dir=file.resolve().parent)
 
 
-def parse_toml(text: str, schema: type[T], *, file: Path, base_dir: Path) -> T:
-    """Builds `schema` from TOML text; `file` is only used in error messages."""
+def written_values(text: str, file: Path) -> dict[str, Any]:
+    """What a settings file's `text` holds, read as TOML only; ConfigError, with the line, when it is none."""
     try:
-        data = tomllib.loads(text)
+        return tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
         line = getattr(err, "lineno", None)
         message = str(err)
@@ -155,10 +155,25 @@ def parse_toml(text: str, schema: type[T], *, file: Path, base_dir: Path) -> T:
         plain = "this line cannot be read: it is not written the way a settings file is"
         raise ConfigError(file, [ConfigIssue("", f"{plain} (TOML says: {message})", line)]) from None
 
+
+def parse_toml(text: str, schema: type[T], *, file: Path, base_dir: Path) -> T:
+    """Builds `schema` from TOML text; `file` is only used in error messages."""
+    data = written_values(text, file)
+
     context = _Context(KeyLocator(text), base_dir)
     result = _build(schema, data, "", context)
     if context.issues:
         raise ConfigError(file, context.issues)
+    return result
+
+
+def from_plain(table: dict[str, Any], schema: type[T], *, what: str, base_dir: Path) -> T:
+    """Builds `schema` from plain values (settings as a save keeps them: `runs.all_settings` with its lists
+    spelled out per item); `what` names their source in error messages."""
+    context = _Context(KeyLocator(""), base_dir)
+    result = _build(schema, table, "", context)
+    if context.issues:
+        raise ConfigError(Path(what), context.issues)
     return result
 
 

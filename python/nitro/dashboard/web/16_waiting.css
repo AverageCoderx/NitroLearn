@@ -1,0 +1,4 @@
+/* What the window waits for (16_waiting.js): a quiet line at the bottom left, the toasts' other side. */
+#waiting { position: fixed; left: 0; bottom: 0; max-width: min(620px, 100vw); padding: 14px 20px; background: var(--band); color: var(--band-text); border: 1px solid var(--band-rule); border-left: 6px solid var(--yellow); font-size: 14px; z-index: 55; }
+#waiting[hidden] { display: none; }
+body.has-pending #waiting { bottom: var(--bar, 72px); }

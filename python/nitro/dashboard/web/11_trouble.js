@@ -30,6 +30,9 @@ function showArena(state) {
   document.querySelectorAll(".arena-get").forEach(el => { el.innerHTML = arenaGetHTML(el.dataset.for, el.dataset.look); });
   if (S.view === "bot") updateHead();
 }
+// The internet gave no answer: what was pressed is worth pressing again. `run` as the button of its message.
+function offline(p) { return /answer from the internet|internet connection|secure connection/i.test(troubleSays(p)); }
+function againButton(p, run) { return offline(p) && !(p.actions || []).some(a => a && DO[a.do]) ? { label: "Try again", run } : undefined; }
 function troubleSays(p) { return typeof p === "string" ? p : (p && (p.why || p.error)) || ""; }
 // A red banner. `lead`: words in bold before the sentence; `bot`: whom its buttons are about; `more`: the
 // caller's own buttons (HTML), after the problem's; `attrs`: for the banner's element; `key`: its details'.
@@ -84,7 +87,7 @@ async function botFixed(bot, said) {
   await loadHome();
   if (S.view === "bot" && S.bot === bot) { await refreshBot(); updateHead(); } else render();
   const b = homeBot(bot);
-  if (said) toast(said, false, b && b.status === "stopped" ? { label: b.saves ? "Carry on training" : "Start training", run: () => DO.carry_on({ bot }) } : undefined);
+  if (said) toast(said, false, b && b.status === "stopped" ? { label: b.saves ? "Carry on training" : "Start training", run: () => DO.carry_on({ bot }) } : undefined, true);
 }
 // A setting of the bot, opened where it is changed: some have a tab of their own.
 async function showSettingOf(bot, path) {
@@ -115,6 +118,7 @@ const DO = {
   check_pc: () => { closeModal(); goTo("doctor"); if (S.doctor && !S.doctor.running) return ACTIONS["doctor-run"](); },
   carry_on: async a => { if (await toBot(a.bot)) return ACTIONS.start(); },
   open_setting: a => showSettingOf(a.bot, a.path),
+  open_wish: async a => { if (await toBot(a.bot)) { S.want = a.wish; showSetPage("~want"); } },
   set_setting: async a => {
     const out = await call("stage", a.bot, a.path, a.value);
     if (out.error) return toast(out, true);
@@ -149,6 +153,7 @@ const DO = {
   install_rlbot: () => { rlbotModal(); return ACTIONS["rlbot-install"](); },
   update: () => { const go = goToPart("prefs", "#update"); const u = S.upd; if (!u || !["checking", "running"].includes(u.phase)) ACTIONS["upd-check"](); return go; },
   finish_update: () => S.upd ? ACTIONS["upd-restart"]() : DO.update(),
+  open_ladder: () => { closeModal(); goTo("ladder"); },
   resources: () => { closeModal(); goTo("resources"); },
   converted_replays: () => goToPart("resources", "#convert"),
   download_replays: () => goToPart("resources", "#dataset"),

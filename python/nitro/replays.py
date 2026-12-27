@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from nitro import prebuilt
+from nitro import prebuilt, replay_look
 from nitro.doctor import ADD_RUST
 from nitro.toolchain import cargo_env, find_cargo
 
@@ -542,16 +542,40 @@ def _source_stamp() -> str:
     return prebuilt.nitro_replicar_source(NITRO_REPLICAR_SOURCE.parents[1])
 
 
+def _run_stoppable(command: list[str], env: dict[str, str] | None = None) -> int:
+    """Runs `command` and waits in short steps, so the page's Stop, which cannot wake a waiting program, is
+    heard within half a second; the command ends with it. Its exit code."""
+    process = subprocess.Popen(command, env=env, **_no_window(), **_our_output())
+    try:
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                return process.wait(timeout=0.5)
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+
+
+def _replicar_built() -> tuple[Path, Path, str]:
+    """nitro-replicar's program, the file saying from which source it was built, and what that must say."""
+    name = "nitro-replicar.exe" if sys.platform == "win32" else "nitro-replicar"
+    return NITRO_REPLICAR_ROOT / "bin" / name, NITRO_REPLICAR_ROOT / "built-from.txt", _source_stamp()
+
+
+def converter_built() -> bool:
+    """Whether the converter is there; else the first use builds it (a few minutes)."""
+    tool, stamp, wanted = _replicar_built()
+    if tool.exists() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == wanted:
+        return True
+    return prebuilt.program("nitro-replicar", wanted, ROOT) is not None
+
+
 def nitro_replicar_tool() -> Path:
     """NitroLearn's own build of replicar (crates/nitro_replicar): the release's ready-made one while its
     source is unchanged, else built the first time (a few minutes) and again when its source changes. Not
     for this processor alone (`target-cpu=native`): that changed the states in their last bits (fused
     multiply-adds); the point is replicar's states exactly."""
-    tool = (
-        NITRO_REPLICAR_ROOT / "bin" / ("nitro-replicar.exe" if sys.platform == "win32" else "nitro-replicar")
-    )
-    stamp = NITRO_REPLICAR_ROOT / "built-from.txt"
-    wanted = _source_stamp()
+    tool, stamp, wanted = _replicar_built()
     if tool.exists() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == wanted:
         return tool
     shipped = prebuilt.program("nitro-replicar", wanted, ROOT)
@@ -568,16 +592,9 @@ def nitro_replicar_tool() -> Path:
         flush=True,
     )
     command = [str(cargo), "install", "--path", str(NITRO_REPLICAR_SOURCE), "--locked", "--force"]
-    try:
-        subprocess.run(
-            [*command, "--root", str(NITRO_REPLICAR_ROOT)],
-            check=True,
-            env=cargo_env(),
-            **_no_window(),
-            **_our_output(),
-        )
-    except subprocess.CalledProcessError as err:
-        raise ReplayError(f"building nitro-replicar failed (cargo exit code {err.returncode})") from None
+    code = _run_stoppable([*command, "--root", str(NITRO_REPLICAR_ROOT)], cargo_env())
+    if code:
+        raise ReplayError(f"building nitro-replicar failed (cargo exit code {code})")
     stamp.write_text(wanted + "\n", encoding="utf-8")
     return tool
 
@@ -1120,6 +1137,7 @@ class Converting:
 
     found: int = 0  # replays in the folders
     todo: int = 0  # not converted before
+    left_out: int = 0  # broken, there twice or no 1v1, 2v2 or 3v3 (nitro.replay_look)
     done: int = 0  # converted now, kept or not
     kept: int = 0  # kept in the store
     by_size: Counter[str] = field(default_factory=Counter)
@@ -1134,6 +1152,7 @@ class Converting:
             "state": state,
             "found": self.found,
             "todo": self.todo,
+            "left_out": self.left_out,
             "done": self.done,
             "kept": self.kept,
             "by_size": dict(self.by_size),
@@ -1264,6 +1283,9 @@ def _convert_to_store(
     sizes = Sizes(OUT)
     todo = [p for p in found if not converted_before(p.stem, sizes, store, reconvert)]
     before = len(found) - len(todo)
+    no_use = replay_look.unusable(todo, (1, 2, 3), replay_look.seen())
+    todo = [p for p in todo if p not in no_use]
+    status.left_out = len(no_use)
     todo = todo[:limit] if limit else todo
     status.todo = len(todo)
     workers = workers or os.cpu_count() or 2
@@ -1275,14 +1297,16 @@ def _convert_to_store(
         partial.replace(live)
 
     say(
-        f"{status.found:,} replays found, {before:,} converted before or not usable; converting "
-        f"{status.todo:,}, {workers} at once."
+        f"{status.found:,} replays found, {before:,} converted before or not usable; "
+        + (f"{status.left_out:,} broken, there twice or of another mode; " if status.left_out else "")
+        + f"converting {status.todo:,}, {workers} at once."
     )
     report("converting")
     if not todo:
         report("done")
         return status
     tool = nitro_replicar_tool()
+    status.began = time.time()  # building the converter, once, is no part of its speed
     # Its own folder: pretraining converts into OUT / "converted" at the same time.
     work = OUT / "converted" / ("store-pass-fitted" if _store_fitted(store) else "store-pass")
     work.mkdir(parents=True, exist_ok=True)

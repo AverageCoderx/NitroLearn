@@ -233,7 +233,7 @@ def test_resume_goes_on_from_the_save_before_one_that_does_not_read(
     newest = folder.checkpoints / f"{700:012d}" / "state.pt"
     newest.write_bytes(newest.read_bytes()[:100])
     resumed: list[Any] = []
-    monkeypatch.setattr(cli, "_run", lambda config, folder, state, *rest: resumed.append(state) or 0)
+    monkeypatch.setattr(cli, "_run", lambda config, folder, state, *rest, **more: resumed.append(state) or 0)
     assert main(["resume", "my-bot", "--runs", str(runs)]) == 0
     assert resumed[0]["agent_steps"] == 300
     err = capsys.readouterr().err
@@ -489,7 +489,7 @@ def test_resume_says_when_the_file_it_was_made_from_changed(
     save.mkdir()
     torch.save({"agent_steps": 1000}, save / "state.pt")
     monkeypatch.setattr(RunFolder, "load_settings", lambda self, state=None, text=None: None)
-    monkeypatch.setattr(cli, "_run", lambda *args: 0)
+    monkeypatch.setattr(cli, "_run", lambda *args, **more: 0)
 
     def resumed() -> str:
         assert main(["resume", "racer"]) == 0
@@ -530,8 +530,10 @@ def test_a_mistyped_bot_or_file_names_the_right_one(small: Path, capsys: pytest.
     assert main(["new", str(small), "--name", "my-bot"]) == 0
     capsys.readouterr()
     where = f"in {(small.parent / 'runs').resolve()}. Did you mean my-bot? Your bots: my-bot."
+    # Where My-Bot is the same folder (Windows), it is no mistake.
+    other_case = "my-bo" if (small.parent / "runs" / "My-Bot").exists() else "My-Bot"
     for command in (
-        ["resume", "My-Bot"], ["watch", "my-bo"], ["export", "runs/my-bot"], ["strength", "mybot"],
+        ["resume", other_case], ["watch", "my-bo"], ["export", "runs/my-bot"], ["strength", "mybot"],
         ["skills", "my-bo"], ["gauntlet", "my-bo"], ["surgery", "my-bo", "--widen", "2"],
         ["pack", "my-bo"],
     ):  # fmt: skip
@@ -570,7 +572,7 @@ def test_nitro_alone_and_a_mistyped_command_say_what_to_type(capsys: pytest.Capt
         main(["--help"])
     out = capsys.readouterr().out
     assert not re.search(r"\bD\d{2,}", out), "the help has no internal codes"
-    assert "rlgym-learn bots: not yet" in " ".join(out.split())
+    assert "rlgym-learn: a new bot with its rewards" in " ".join(out.split())
 
 
 @pytest.mark.parametrize(

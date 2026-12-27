@@ -12,18 +12,21 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from browser import open_chromium, playwright_or_skip
+from browser import open_bot, open_chromium, playwright_or_skip
 from nitro import viewer
 from nitro.dashboard import app, watching
 from nitro.dashboard.api import Api
 from nitro.dashboard.jobs import CONSOLE, Job
 from nitro.runs import RunFolder
+from nitro.viewer import clips, film
 from nitro.viewer import recording as layouts
+from test_clips import Closed, FakeWindow, frames_in
 from test_dashboard import MESHES, NEEDS_MESHES, ROOT, TINY, make_bot, wait_for
 from test_watch import chromium, fake, save
 
@@ -240,10 +243,11 @@ def test_recorded_games_are_listed_kept_before_a_new_one_and_capped(
     api = Api(ROOT, tmp_path / "runs")
     started: list[list[str]] = []
     monkeypatch.setattr(api._jobs, "start", lambda bot, kind, args, where: started.append(args))
-    assert api.recordings("shown") == {"recordings": [], "page": "", "scored": None}
+    assert api.recordings("shown") == {"recordings": [], "scored": None, "plays": None, "most": 10}
     assert api.saves("shown")["saves"] == [
         {"steps": steps, "time": pytest.approx(time.time(), abs=60)} for steps in (3000, 2000, 1000)
     ]
+    monkeypatch.setattr(watching, "KEEP_RECORDINGS", 5)
     assert "not there any more" in api.recording("shown")["error"]
 
     last = folder / "watch.nlrec"
@@ -255,6 +259,8 @@ def test_recorded_games_are_listed_kept_before_a_new_one_and_capped(
         assert listed[0] == {
             "id": "last",
             "title": f"shown at {game * 1000:,} agent steps",
+            "short": "",
+            "kept": False,
             "steps": game * 1000,
             "size": 2,
             "seconds": 0,
@@ -281,9 +287,6 @@ def test_recorded_games_are_listed_kept_before_a_new_one_and_capped(
     (folder / "recordings" / "notes.txt").write_text("not a recording", encoding="utf-8")
     (folder / "recordings" / "broken.nlrec").write_bytes(b"not a recording")
     assert [note["steps"] for note in api.recordings("shown")["recordings"]] == [8000], "what can be read"
-    assert api.recordings("shown")["page"] == ""
-    (folder / "watch.html").write_text("<html></html>", encoding="utf-8")
-    assert api.recordings("shown")["page"] == str(folder / "watch.html")
     assert "error" in api.recordings("no-such-bot")
 
     runs = str(tmp_path / "runs")
@@ -293,12 +296,24 @@ def test_recorded_games_are_listed_kept_before_a_new_one_and_capped(
     )
     assert api.watch_record("shown", {"seconds": 120, "size": 2, "at": 2000}) == {"started": True}
     assert started[-1][5:7] == ["--seconds", "120"] and started[-1][11:] == [
-        "--team-size",
-        "2",
         "--at",
         "2000",
+        "--team-size",
+        "2",
     ]
+    assert api.watch_record("shown", {"kickoffs": True, "against": "shown", "against_at": 1000}) == {
+        "started": True
+    }
+    assert started[-1][11:] == ["--kickoffs", "--against", "shown@1000"]
+    assert "no save at 1,500 agent steps" in api.watch_record("shown", {"against_at": 1500})["error"]
+    assert "error" in api.watch_record("shown", {"against": "no-such-bot"})
+    bot_folder = tmp_path / "Nexto"
+    bot_folder.mkdir()
+    (bot_folder / "bot.toml").write_text('[settings]\nname = "Nexto"\n', encoding="utf-8")
+    assert api.watch_record("shown", {"vs_bot": str(bot_folder)}) == {"started": True}
+    assert started[-1][-2:] == ["--vs-bot", str((bot_folder / "bot.toml").resolve())]
     count = len(started)
+    assert "there is no RLBot bot at" in api.watch_record("shown", {"vs_bot": str(tmp_path)})["error"]
     assert "reads 2v2 games only, so it cannot play 1v1" in api.watch_record("shown", {"size": 1})["error"]
     assert "no save at 2,500 agent steps" in api.watch_record("shown", {"at": 2500})["error"]
     assert "5 to 600 seconds" in api.watch_record("shown", {"seconds": 3})["error"]
@@ -429,16 +444,6 @@ def test_a_live_game_is_played_by_a_process_of_its_own_that_ends_with_it(
         api._end_live()  # waits for the game's process, so the temporary folder can be removed
 
 
-def test_a_brain_size_changed_after_the_first_save_is_said_plainly() -> None:
-    said = (
-        "1 problem in C:\\bots\\one\\settings.toml:\n  - line 4, model.policy: was [256, 256, 256] when the "
-        "run was saved, and its saved networks only fit that\n      hint: put it back, or start a new run"
-    )
-    why = watching._other_networks(said)
-    assert "(it was [256, 256, 256])" in why and "settings.toml" not in why and "model.policy" not in why
-    assert watching._other_networks("Traceback: something else") == ""
-
-
 def test_a_live_game_that_cannot_start_says_why(tmp_path: Path) -> None:
     folder = make_bot(tmp_path / "runs", "broken", saves=1)  # its save is an empty file
     api = Api(ROOT, tmp_path / "runs")
@@ -468,11 +473,12 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
     api.watch_record = lambda name, options=None: asked.append((name, options)) or {"started": True}  # type: ignore[method-assign, func-returns-value]
     api.job = lambda name, kind: dict(job)  # type: ignore[method-assign]
     api.stop_job = lambda name, kind: asked.append(("stop", name, kind)) or {"stopped": True}  # type: ignore[method-assign, func-returns-value]
-    api.open_watch_page = lambda name: asked.append(("page", name)) or {"opened": name}  # type: ignore[method-assign, func-returns-value]
-    api.show_watch_file = lambda name: asked.append(("file", name)) or {"shown": name}  # type: ignore[method-assign, func-returns-value]
+    own = {"kickoffs": True, "against": "", "against_at": None}
+    outside = str(tmp_path / "Nexto" / "bot.toml")
+    api.choose_outside_bot = lambda: {"bot": outside}  # type: ignore[method-assign]
     problems: list[str] = []
     page = app.page(api)
-    assert page.count('"use strict";') == 1
+    assert app.page_source().count('"use strict";') == 1
     with sync_api.sync_playwright() as play:
         browser = chromium(sync_api, play)
         try:
@@ -486,9 +492,8 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
                 "the sizes its observation has room for"
             )
             assert tab.get_attribute("[data-seg=watch-size] [aria-pressed=true]", "data-v") == "2"
-            assert "Its padded observation lets it play these sizes." in tab.text_content(".modal")
             said = tab.text_content(".modal")
-            assert "on the processor, not the graphics card" in said and "may slow training slightly" in said
+            assert "play on the processor, so training may be slightly slower" in said
             assert (
                 "each new save takes over" in said and tab.locator("[data-act=watch-recorded]").count() == 0
             )
@@ -506,10 +511,13 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
                 ) == [True, True, True], end
             tab.click("[data-seg=watch-size] [data-v='3']")
             tab.click("[data-seg=watch-length] [data-v='120']")
+            tab.click(".modal summary")
             tab.select_option("#watch-at", "1000")
             tab.click("[data-act=watch-record]")
             tab.wait_for_selector("#watch-took")
-            assert asked == [("padded", {"size": 3, "seconds": 120, "at": 1000})], "an older save was chosen"
+            assert asked == [("padded", {"size": 3, "seconds": 120, "at": 1000, "vs_bot": "", **own})], (
+                "an older save was chosen"
+            )
             assert "A 3v3 game of 2 min is being played and recorded." in tab.text_content(".modal")
             tab.click(".modal [data-close]")  # hidden: the recording goes on, and its box comes back
             tab.click("[data-act=watch]")
@@ -525,11 +533,38 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
             tab.wait_for_selector("[data-act=watch-record]")
             tab.click("[data-act=watch-record]")
             tab.wait_for_selector("[data-act=watch-cancel]")
-            assert asked[-1] == ("padded", {"size": 2, "seconds": 60, "at": None}), "the newest save"
+            assert asked[-1] == ("padded", {"size": 2, "seconds": 60, "at": None, "vs_bot": "", **own}), (
+                "the newest"
+            )
             assert tab.locator("#bothead .banner.bad").count() == 0, "a new try clears the old failure"
             tab.click("[data-act=watch-cancel]")
             tab.wait_for_selector(".modal", state="detached")
             assert asked[-1] == ("stop", "padded", "watch")
+
+            # Against an outside RLBot bot (`nitro watch --vs-bot`): its folder is asked for, then remembered.
+            tab.click("[data-act=watch]")
+            tab.wait_for_selector("[data-act=watch-record]")
+            assert tab.locator("#watch-outside .watch-outside").count() == 0, "the bot itself, unless chosen"
+            assert tab.locator("#watch-orange option").all_text_contents()[0] == "padded itself"
+            values = [option.get_attribute("value") for option in tab.locator("#watch-orange option").all()]
+            assert values == ["self", "save:2000", "save:1000", None, "outside"]
+            assert "plain: it sees the game in another way" in tab.text_content("#watch-orange")
+            tab.select_option("#watch-orange", "outside")
+            assert tab.is_disabled("[data-act=watch-live]"), "an RLBot bot plays in recorded games only"
+            tab.wait_for_selector("#watch-outside >> text=No bot chosen yet")
+            tab.click("[data-act=watch-record]")
+            tab.wait_for_selector(".toast >> text=Choose the RLBot bot's folder first")
+            assert asked[-1] == ("stop", "padded", "watch"), "nothing recorded without a bot"
+            tab.click("[data-act=watch-outside-pick]")
+            tab.wait_for_selector("#watch-outside .mono:not(:has-text('No bot chosen'))")
+            assert tab.text_content("#watch-outside .mono") == outside
+            assert "It can be recorded, not watched live" in tab.text_content("#watch-outside")
+            tab.click("[data-act=watch-record]")
+            tab.wait_for_selector("[data-act=watch-cancel]")
+            assert asked[-1] == ("padded", {"size": 2, "seconds": 60, "at": None, "vs_bot": outside, **own})
+            assert "against Nexto" in tab.text_content(".modal")
+            tab.click("[data-act=watch-cancel]")
+            tab.wait_for_selector(".modal", state="detached")
             job.update(state="done")
             tab.wait_for_timeout(1200)
             assert tab.evaluate("window.NV === null && $('#watching') === null"), (
@@ -538,26 +573,26 @@ def test_the_dialog_offers_what_the_bot_can_play_and_follows_a_recording(tmp_pat
 
             folder = runs / "padded"
             layouts.save(folder / "watch.nlrec", fake().data("padded at 3,000 agent steps", "made up"))
-            (folder / "watch.html").write_text("<html></html>", encoding="utf-8")
             tab.click("[data-act=watch]")
             tab.wait_for_selector("[data-act=watch-recorded]")
             said = tab.text_content(".modal")
-            assert (
-                "The last recording" in said and "Save at 3.0K steps · 1v1 · 0 s · recorded just now" in said
-            )
-            assert "can be passed on to someone else" in said and "it draws a generated arena" in said
-            tab.click("[data-act=watch-page]")
-            tab.click("[data-act=watch-file]")
-            tab.wait_for_function("document.querySelector('[data-act=watch-file]:not([disabled])')")
-            assert asked[-2:] == [("page", "padded"), ("file", "padded")]
+            assert "Recorded games" in said and "1v1 · 3.0K steps · 0 s · just now" in said
+            # Keep, then delete: the second press does it.
+            tab.click("[data-act=watch-keep]")
+            tab.wait_for_selector("[data-act=watch-keep][aria-pressed=true]")
+            tab.click("[data-act=watch-delete]")
+            tab.wait_for_selector("text=Delete it?")
+            assert (folder / "watch.nlrec").is_file()
+            tab.click("[data-act=watch-delete]")
+            tab.wait_for_selector("#watch-games", state="hidden")
+            assert not (folder / "watch.nlrec").exists() and len(api.saves("padded")["saves"]) == 3
             tab.click(".modal [data-close]")
 
             tab.click(".nav [data-go=home]")
             tab.click("#main [data-bot=plain]")
             tab.click("[data-act=watch]")
             tab.wait_for_selector("[data-act=watch-live]")
-            assert tab.locator("[data-seg=watch-size] button").all_text_contents() == ["2v2"]
-            assert "It plays the size it was made for." in tab.text_content(".modal")
+            assert tab.locator("[data-seg=watch-size]").count() == 0, "one size: nothing to choose"
             assert tab.locator("#watch-at option").count() == 1
 
             # The search box lists watching live and the last recording (Watch it play is its own entry).
@@ -667,6 +702,11 @@ def test_the_viewer_opens_over_the_window_loads_once_and_goes_from_memory_when_c
                 "a camera setting kept with the dashboard's own",
             )
             assert api.viewer_prefs()["prefs"]["helpSeen"] is True and api.home()["prefs"]["theme"] == "dark"
+            # Handed over as text, this page gets no video encoder: a window of its own films (its own test).
+            assert not tab.evaluate("NV.clip.encodable(1920, 1080, 8e6)")
+            tab.keyboard.press("c")
+            assert tab.is_enabled(".nv-clip .nv-big") and tab.text_content(".nv-clip-say") == ""
+            tab.keyboard.press("c")
             mark = len(bridge.calls)
             tab.wait_for_timeout(5600)
             assert not [call for call in bridge.calls[mark:] if call in resting], "the page rests underneath"
@@ -698,8 +738,8 @@ def test_the_viewer_opens_over_the_window_loads_once_and_goes_from_memory_when_c
             # A second game, with other cars: nothing is loaded or run again.
             tab.click("[data-act=watch]")
             tab.wait_for_selector(".watch-rec")
-            assert "Save at 500 steps · 2v2" in tab.text_content(".watch-rec")
-            tab.click(".watch-rec [data-act=watch-recorded]")
+            assert "2v2 · 500 steps" in tab.text_content(".watch-rec >> nth=1")
+            tab.click(".watch-rec >> nth=1 >> [data-act=watch-recorded]")
             tab.wait_for_function(STARTED, timeout=120_000)
             assert tab.evaluate("[NV.rec.title, NV.rec.cars, NV.cams.mode]") == [
                 "shown at 500 agent steps",
@@ -809,6 +849,7 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
             tab.wait_for_selector("[data-act=watch-record]")
             assert tab.locator("[data-seg=watch-size] button").all_text_contents() == ["1v1", "2v2"]
             tab.click("[data-seg=watch-size] [data-v='1']")
+            tab.click(".modal summary")
             tab.select_option("#watch-at", "500")
             tab.evaluate("WATCH.pick.seconds = 5")  # a short game, for the test
             tab.click("[data-act=watch-record]")
@@ -854,7 +895,7 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
 
             tab.click("[data-act=watch]")
             tab.wait_for_selector("[data-act=watch-recorded]")
-            assert "Save at 500 steps · 1v1 · 5 s · recorded just now" in tab.text_content(".modal")
+            assert "1v1, against itself · 500 steps · 5 s · just now" in tab.text_content(".modal")
             tab.click("[data-act=watch-live]")
             tab.wait_for_selector(".watch-wait")
             assert "Starting the live game" in tab.text_content(".watch-wait")
@@ -927,3 +968,227 @@ def test_a_game_recorded_from_the_dialog_opens_by_itself_and_a_live_game_plays_u
             browser.close()
             api._end_live()
     assert problems == []
+
+
+def test_a_brain_size_changed_after_the_first_save_is_said_plainly() -> None:
+    said = (
+        "1 problem in C:\\bots\\one\\settings.toml:\n  - line 4, model.policy: was [256, 256, 256] when the "
+        "run was saved, and its saved networks only fit that\n      hint: put it back, or start a new run"
+    )
+    why = watching._other_networks(said)
+    assert "(it was [256, 256, 256])" in why and "settings.toml" not in why and "model.policy" not in why
+    assert watching._other_networks("Traceback: something else") == ""
+
+
+def test_the_pages_script_travels_packed_and_arrives_whole(tmp_path: Path) -> None:
+    """The window takes a page of limited size, so the script is packed; the page unpacks exactly it."""
+    api = Api(ROOT, tmp_path / "runs")
+    page = app.page(api)
+    assert len(page) < len(app.script()) * 0.8
+    with playwright_or_skip().sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page()
+            tab.set_content(page)
+            ran = tab.evaluate("document.scripts[document.scripts.length - 1].textContent")
+            assert "function unpackScript" not in ran and ran.count("\n") > 1000
+            wanted = app.page_source().split("<script>\n", 1)[1].rsplit("</script>", 1)[0]
+            assert ran == wanted.replace(app._DATA_LINE, "", 1)
+        finally:
+            browser.close()
+
+
+def test_a_clip_from_the_window_is_filmed_in_a_small_window_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dashboard's page is handed over as text, so it has no video encoder: the clip is filmed by a page
+    opened from a file, and goes on being made when the game is closed."""
+    sync_api = playwright_or_skip()
+    webview = pytest.importorskip("webview")
+    runs = tmp_path / "my runs \u00e9"
+    folder = make_bot(runs, "shown", saves=1).root
+    layouts.save(folder / "watch.nlrec", fake(frames=600).data("shown", "made up"))
+    api = Api(ROOT, runs)
+    files = [tmp_path / name for name in ("best goal.mp4", "second.mp4", "third.mp4")]
+    api._window = FakeWindow((str(files[0]),))
+    made: list[Any] = []
+
+    def create_window(title: str, **options: Any) -> Any:
+        made.append(types.SimpleNamespace(gone=[], events=types.SimpleNamespace(closed=Closed()), **options))
+        made[-1].destroy = lambda window=made[-1]: window.gone.append(True)
+        return made[-1]
+
+    monkeypatch.setattr(webview, "create_window", create_window)
+    problems: list[str] = []
+    with sync_api.sync_playwright() as play:
+        browser = chromium(sync_api, play)
+
+        def filming(window: Any) -> Any:
+            """The small window's page, with its bridge as pywebview gives it."""
+            tab = browser.new_page(viewport={"width": 480, "height": 250})
+            tab.on("pageerror", lambda error: problems.append(f"film page: {error}"))
+            tab.expose_function("__film", lambda method, args: getattr(window.js_api, method)(*args))
+            tab.add_init_script(
+                "window.pywebview = {api: new Proxy({}, {get: (t, m) => (...a) => window.__film(m, a)})};"
+            )
+            tab.goto(window.url)
+            return tab
+
+        def save_clip(tab: Any, count: int) -> None:
+            tab.evaluate("Object.assign(NV.clip.range, { from: 2, to: 2.5, hold: 0 })")
+            tab.click(".nv-clip .nv-big")
+            pumped(tab, lambda: len(made) == count, 20, "the small window")
+
+        try:
+            tab = opened(browser, Bridge(api), problems)
+            open_bot(tab, "shown")
+            tab.click("[data-act=watch]")
+            tab.click("[data-act=watch-recorded] >> nth=0")
+            tab.wait_for_function(STARTED, timeout=120_000)
+            assert not tab.evaluate("isSecureContext"), "as the window gets it"
+            tab.evaluate("NV.clip.SHAPES.wide = { w: 320, h: 180 }; NV.ui.dismissHint()")
+            tab.keyboard.press("c")
+            tab.wait_for_function("!document.querySelector('.nv-clip .nv-big').disabled")
+            save_clip(tab, 1)
+            assert made[0].url.startswith("file:") and Path(api._runs / ".dashboard").is_dir()
+            assert "small window of its own" in tab.text_content(".nv-clip-say")
+            film = filming(made[0])
+            assert film.evaluate("isSecureContext")
+            if not film.evaluate("NV.clip.encodable(320, 180, 4e6)"):
+                pytest.skip("this browser has no H.264 encoder")
+            pumped(tab, files[0].is_file, 90, "the clip")
+            assert len(frames_in(files[0].read_bytes())[1]) == 30
+            tab.wait_for_function("document.querySelector('.nv-clip-say').textContent.startsWith('Saved: ')")
+            pumped(tab, lambda: made[0].gone, 5, "the small window to go")
+            film.close()
+
+            # The game is closed while the second one is made: it is saved all the same, and said.
+            api._window.answer = (str(files[1]),)
+            save_clip(tab, 2)
+            tab.evaluate("closeViewer()")
+            film = filming(made[1])
+            pumped(tab, files[1].is_file, 90, "the clip of a closed game")
+            tab.wait_for_function(
+                "document.querySelector('#toasts').textContent.includes('Your clip is saved')"
+            )
+            film.close()
+
+            # Closing the small window gives the clip up, and nothing is left.
+            tab.click("[data-act=watch]")
+            tab.click("[data-act=watch-recorded] >> nth=0")
+            tab.wait_for_function(STARTED, timeout=120_000)
+            api._window.answer = (str(files[2]),)
+            tab.keyboard.press("c")
+            tab.wait_for_function("!document.querySelector('.nv-clip .nv-big').disabled")
+            save_clip(tab, 3)
+            for hook in made[2].events.closed.hooks:
+                hook()
+            tab.wait_for_function(
+                "document.querySelector('.nv-clip-say').textContent.startsWith('Cancelled')"
+            )
+            assert not files[2].exists() and not list(tmp_path.glob("*.part"))
+            assert not list((runs / ".dashboard").glob("clip-*"))
+        finally:
+            browser.close()
+    assert problems == []
+
+
+def test_a_window_that_films_nothing_is_given_up_in_words(tmp_path: Path) -> None:
+    ended: list[bool] = []
+    made = film.Film(tmp_path, "a", fake().data(), None, lambda _: {}, lambda keep: ended.append(keep) or {})
+    assert made.view()["state"] == "filming"
+    made._last -= film.BEGIN + 1
+    assert made.view()["state"] == "failed" and "did not start" in made.view()["said"]
+    assert ended == [False] and not list(tmp_path.iterdir())
+
+
+def test_a_kept_recording_stays_and_a_shared_one_plays_anywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("webview")
+    folder = make_bot(tmp_path / "runs", "shown", saves=1).root
+    api = Api(ROOT, tmp_path / "runs")
+    monkeypatch.setattr(api._jobs, "start", lambda *_: None)
+    monkeypatch.setattr(watching, "KEEP_RECORDINGS", 3)
+    shown: list[Path] = []
+    monkeypatch.setattr(clips, "reveal", shown.append)
+
+    def played(game: int) -> None:
+        data = fake(frames=20 * game).data(f"shown at {game * 1000:,} agent steps")
+        data["rewards"] = {"labels": ["my secret reward"], "frames": [], "pay": ""}
+        layouts.save(folder / "watch.nlrec", data)
+        os.utime(folder / "watch.nlrec", (1_700_000_000 + game * 60, 1_700_000_000 + game * 60))
+
+    played(1)
+    assert api.keep_recording("shown", "last") == {"kept": True}
+    for game in range(2, 8):
+        api.watch_record("shown")
+        played(game)
+    listed = api.recordings("shown")["recordings"]
+    assert [(note["steps"], note["kept"]) for note in listed] == [
+        (7000, False), (6000, False), (5000, False), (1000, True)
+    ]  # fmt: skip
+    assert api.keep_recording("shown", listed[-1]["id"], False) == {"kept": False}
+    api.watch_record("shown")
+    assert 1000 not in [note["steps"] for note in api.recordings("shown")["recordings"]], "let go again"
+
+    api._window = FakeWindow((str(tmp_path / "my game"),))
+    out = tmp_path / "my game.html"
+    assert api.share_recording("shown", "last") == {"saved": str(out)} and shown == [out]
+    text = out.read_text(encoding="utf-8")
+    assert layouts.from_page(text)["title"] == "shown at 7,000 agent steps"
+    assert "my secret reward" not in text
+    assert api.delete_recording("shown", "last") == {"deleted": True}
+    assert 7000 not in [note["steps"] for note in api.recordings("shown")["recordings"]], "its copy went too"
+    assert "error" in api.delete_recording("shown", "../../shown/settings")
+    assert "error" in api.share_recording("shown", "../watch")
+
+
+def test_who_can_drive_orange_and_why_the_others_cannot(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    make_bot(runs, "mine", TINY.replace("[env]\n", "[env]\ntick_skip = 4\n"), saves=2)
+    make_bot(runs, "twice", TINY.replace("[env]\n", "[env]\ntick_skip = 8\n"), saves=1)
+    make_bot(runs, "odd", TINY.replace("[env]\n", "[env]\ntick_skip = 6\n"), saves=1)
+    make_bot(
+        runs, "blind", TINY.replace("[env]\n", '[env]\ntick_skip = 4\naction_masks = "gigalearn"\n'), saves=1
+    )
+    make_bot(runs, "lone", TINY.replace("[env]\n", "[env]\ntick_skip = 4\nopponents = false\n"), saves=1)
+    make_bot(runs, "new", TINY)
+    api = Api(ROOT, runs)
+    choices = api.watch_choices("mine")
+    assert choices["bots"] == ["twice"] and not choices["alone"] and len(choices["saves"]) == 2
+    assert {bot["name"]: bot["why"] for bot in choices["others"]} == {
+        "odd": "it decides at another pace",
+        "blind": "it has other rules for its buttons",
+        "lone": "it trains alone",
+    }
+    assert api.watch_choices("lone")["alone"] and api.watch_choices("lone")["bots"] == []
+
+
+def test_best_plays_are_looked_for_by_themselves_only_when_switched_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = make_bot(tmp_path / "runs", "night", saves=2).root
+    api = Api(ROOT, tmp_path / "runs")
+    started: list[list[str]] = []
+    monkeypatch.setattr(api._jobs, "start", lambda bot, kind, args, where: started.append(args))
+    training: list[Any] = [{"pid": 1}]
+    monkeypatch.setattr(watching.bots, "running", lambda folder: training[0])
+    assert api.plays_tick() == {} and started == [], "off until its owner switches it on"
+    assert api.plays_by_itself("night", True)["on"] and api.watch_choices("night")["plays_by_itself"]
+    assert api.plays_tick()["bot"] == "night" and started[0][:2] == ["best-plays", "night"]
+
+    def looked(steps: int, ago: float) -> None:
+        note = {"steps": steps, "minutes": 20, "time": time.time() - ago, "found": True, "plays": []}
+        (folder / "best_plays.json").write_text(json.dumps(note), encoding="utf-8")
+
+    looked(1000, 60)
+    assert api.plays_tick() == {}, "not again so soon"
+    looked(2000, watching.PLAYS_EVERY + 60)
+    assert api.plays_tick() == {}, "no newer save"
+    looked(1000, watching.PLAYS_EVERY + 60)
+    training[0] = None
+    assert api.plays_tick() == {}, "only while it trains"
+    training[0] = {"pid": 1}
+    assert api.plays_tick()["started"]
+    assert not api.plays_by_itself("night", False)["on"] and api.plays_tick() == {} and len(started) == 2

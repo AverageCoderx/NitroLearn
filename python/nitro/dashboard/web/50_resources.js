@@ -56,8 +56,9 @@ function renderResources() {
   const obs = S.res.observation || { options: [], help: "" };
   const kept = Object.values(((S.conv || {}).store || {}).counts || {}).reduce((a, v) => a + v, 0);
   const sections = [
-    { id: "replays", title: "Converted replays", html: resShown("converted replays convert") ? convertHTML() : "", count: kept },
+    { id: "teach", title: "Teach a bot with replays", html: resShown("teach a bot with replays learn copy my replays folder") ? teachPageHTML() : "" },
     { id: "download", title: "Download replays", html: resShown("download replays dataset high-level") ? datasetHTML() : "", count: Object.values((S.ds || {}).here || {}).reduce((a, v) => a + v, 0) },
+    { id: "replays", title: "Converted replays", html: resShown("converted replays convert") ? convertHTML() : "", count: kept },
     { id: "settings", title: "Settings files", about: "Starting points for new bots: the presets, your files in my-settings, and settings files you added.", rows: sources.concat(brokenSettings) },
     { id: "sets", title: "Reward sets", about: "Rewards kept apart from a bot, to load into one from its Rewards tab (which can also save one).", rows: added("rewards").map(fileRow) },
     { id: "rust", title: "Your Rust files", about: "Your own rewards, compiled into NitroLearn by Build (observation builders and action parsers come later). The guide starts from an example.", rows: added("rust").map(fileRow), lead: `<div class="row" style="margin-bottom:10px;"><button type="button" class="btn small" data-act="open-rewards-guide">Open the guide</button></div>` + buildHTML(added("rust")) },
@@ -65,9 +66,9 @@ function renderResources() {
     { id: "observations", title: "Built in: observations", about: obs.help, rows: obs.options.map(o => ({ title: o, chips: ["env.observation"], noteKey: "observation:" + o })) },
   ];
   const nav = sections.map(sec => {
-    const n = sec.rows ? resRowsShown(sec.rows).length : sec.count;
+    const n = sec.rows ? resRowsShown(sec.rows).length : sec.count == null ? "" : sec.count;
     const gone = sec.rows ? !n && !!S.res.query : !sec.html;
-    return `<button type="button" class="set-group" data-resjump="${sec.id}" ${gone ? "disabled" : ""}><span class="t">${esc(sec.title)}</span><span class="n">${Number(n || 0).toLocaleString("en-US")}</span></button>`;
+    return `<button type="button" class="set-group" data-resjump="${sec.id}" ${gone ? "disabled" : ""}><span class="t">${esc(sec.title)}</span><span class="n">${n === "" ? "" : Number(n || 0).toLocaleString("en-US")}</span></button>`;
   }).join("");
   const body = sections.map(resSectionHTML).join("");
   $("#main").innerHTML = top + `
@@ -119,14 +120,14 @@ function convertHTML() {
   const progress = nothing ? `<div class="banner warn trouble" role="status" data-no-replays><div class="grow">There are no replays in ${list.length === 1 ? "this folder" : "these folders"}, so nothing was converted. Save some in the game (Match History, Save Replay), choose another folder, or download some.</div><div class="acts"><button type="button" class="btn small" data-act="cv-add">Add a folder…</button>${actionsHTML([{ do: "download_replays", label: "Download replays" }])}</div></div>` : p && (running || c.state !== "none") ? `<div style="display:flex;flex-direction:column;gap:6px;">
       <div class="row"><b>${n(p.done)} of ${n(p.todo)} converted</b><span class="muted">${p.per_minute} a minute${running && left ? " · about " + left + " left" : ""}</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * share)}"><span style="width:${(100 * share).toFixed(1)}%"></span></div>
-      <div class="muted" style="font-size:13px;">${n(p.found)} ${Number(p.found) === 1 ? "replay" : "replays"} in the folders, ${n(p.found - p.todo)} converted before or not usable. Kept now: ${n(p.kept)}${Object.keys(p.by_size || {}).length ? " (" + Object.entries(p.by_size).sort().map(([k, v]) => k + " " + n(v)).join(", ") + ")" : ""}${p.failed ? "; " + n(p.failed) + " could not be converted" : ""}.</div>
+      <div class="muted" style="font-size:13px;">${n(p.found)} ${Number(p.found) === 1 ? "replay" : "replays"} in the folders, ${n(p.found - p.todo - (p.left_out || 0))} converted before${p.left_out ? `, ${n(p.left_out)} left out (broken, there twice, or no 1v1, 2v2 or 3v3)` : ""}. Kept now: ${n(p.kept)}${Object.keys(p.by_size || {}).length ? " (" + Object.entries(p.by_size).sort().map(([k, v]) => k + " " + n(v)).join(", ") + ")" : ""}${p.failed ? `; ${n(p.failed)} could not be converted (${Object.entries(p.reasons || {}).map(([why, k]) => `${esc(why)}: ${n(k)}`).join("; ")})` : ""}.</div>
       ${p.disk_full ? '<div class="banner bad" style="font-size:13px;">The disk has under 20 GB free, so converted replays are no longer kept. Free some space and press Convert again.</div>' : ""}
     </div>` : "";
   const stat = (k, v) => `<div class="stat"><div class="k">${k}</div><div class="v display">${v}</div></div>`;
   return `<section id="convert"><div class="heading"><h2 class="display">Converted replays</h2><span class="muted grow">Replays are converted once and kept, for every bot that learns from them.</span></div>
    <div class="card pad rw-panel res-card">
     <div class="row" style="gap:12px 34px;align-items:flex-end;">${stat("Replays ready", n(kept))}${stat("Their size", gb((c.store || {}).bytes) + " GB")}${stat("Free on the disk", gb((c.store || {}).free) + " GB")}</div>
-    <div class="ink2" style="font-size:13px;max-width:110ch;">Turns replay files into something your bots can learn from. It is slow, but each replay is done only once, and the PC stays usable meanwhile.</div>
+    <div class="ink2" style="font-size:13px;max-width:110ch;">A bot can only learn from converted replays. Teach a bot with replays (above) converts what it needs by itself; here you can do a whole folder ahead of time. The PC stays usable meanwhile.</div>
     <details class="muted" style="font-size:13px;max-width:110ch;"><summary class="more">See more</summary>Converting plays each replay again in the simulator to find every button press, then works out the exact tick each press and update took effect (the timing fit). Every replay converted, here or by any bot's replay copy, is kept by game size, and every copy uses the kept ones first. Converting teaches no bot anything by itself. It uses all ${n(c.threads)} threads of this PC at low priority. A 5-minute replay takes about 8 to 10 MB.</details>
     ${counts.length ? `<div class="chips">${counts.map(([k, v]) => `<span class="chip">${esc(k)}: ${n(v)}</span>`).join("")}</div>` : ""}
     <div class="cp-list" style="max-width:860px;"><span class="cap muted">Folders to convert</span>${rows}${own}<div class="row"><button type="button" class="btn small" data-act="cv-add" ${running ? "disabled" : ""}>Add a folder…</button>${counted && list.length > 1 ? `<span class="muted">${n(counted.total)} replays in all</span>` : ""}</div></div>
@@ -156,7 +157,7 @@ async function loadDataset() {
 function renderDataset() { const box = $("#dataset"); if (box) { box.outerHTML = datasetHTML(); const pre = $("#dataset .tech pre"); if (pre) pre.scrollTop = pre.scrollHeight; } datasetSizes(); }
 async function pollDataset() { if (S.view === "resources" && S.ds && S.ds.state === "running") await loadDataset(); }
 const dsGB = b => (Number(b || 0) / 2 ** 30).toFixed(1) + " GB", dsN = x => Number(x || 0).toLocaleString("en-US");
-function dsCount() { const raw = String(S.ds.count || "").trim().replace(/[,_ ]/g, ""); return /^\d+$/.test(raw) ? Number(raw) : null; }
+function dsCount() { const raw = String(S.ds.count || "").trim().replace(/[,_ ]/g, ""); return !raw ? 0 : /^\d+$/.test(raw) ? Number(raw) : null; }
 // What the chosen number of games comes to, for each choice, from the lists fetched before.
 async function datasetSizes() {
   const d = S.ds, count = d && dsCount();
@@ -182,7 +183,7 @@ function dsRoomHTML() {
   const e = (S.ds.sizesFor || {})[S.ds.what === "converted" && !(S.ds.converted || {}).why ? "converted" : "replays"];
   if (!e) return "";
   if (e.fits || !e.parts) return `<span class="muted">This disk has ${dsGB(e.free)} free.</span>`;
-  return `<div class="banner warn" style="font-size:13px;">This disk has ${dsGB(e.free)} free, and that many games need ${dsGB(e.needs)}. Choose fewer games, or free some space on the disk first. If you download anyway, it stops before the disk is full and keeps what it has.</div>`;
+  return `<div class="banner warn" style="font-size:13px;">This disk has ${dsGB(e.free)} free, and that many games need ${dsGB(e.needs)}, with room kept free for Windows and your bots. Choose fewer games, or free some space on the disk first. If you download anyway, it stops before the disk is full and keeps what it has.</div>`;
 }
 // The folders a bot copies the chosen games from.
 function dsFolders() {
@@ -201,7 +202,7 @@ function datasetHTML() {
   const offered = d.unavailable ? `<div class="banner" style="font-size:13px;">${esc(d.unavailable)}</div>` : listed ? `<div class="chips">${Object.entries(listed).sort().map(([k, v]) => `<span class="chip">${esc(k)}: ${n(v.replays)} replays, ${dsGB(v.bytes)}</span>`).join("")}</div>` : `<div class="row"><button type="button" class="btn small" data-act="ds-list" ${d.looking ? "disabled" : ""}>See what can be downloaded</button></div>`;
   const left = s => s == null ? "" : s >= 3600 ? Math.floor(s / 3600) + " h " + Math.round(s % 3600 / 60) + " min" : Math.max(1, Math.round(s / 60)) + " min";
   const share = p && p.bytes_total ? Math.min(1, p.bytes_done / p.bytes_total) : 0;
-  const fetching = p && p.chunks ? `<div class="row"><b>Downloading ${esc(p.size)}${p.converted ? ", already converted" : ""}: part ${n(p.chunk)} of ${n(p.chunks)}</b><span class="muted">${dsGB(p.bytes_done)} of ${dsGB(p.bytes_total)} · ${p.mb_per_second} MB/s${running && p.seconds_left != null && p.state === "downloading" ? " · about " + left(p.seconds_left) + " left" : ""}</span></div>
+  const fetching = p && p.chunks ? `<div class="row"><b>${running ? "Downloading" : "Last download,"} ${esc(p.size)}${p.converted ? ", already converted" : ""}: part ${n(p.chunk)} of ${n(p.chunks)}</b><span class="muted">${dsGB(p.bytes_done)} of ${dsGB(p.bytes_total)} · ${p.mb_per_second} MB/s${running && p.seconds_left != null && p.state === "downloading" ? " · about " + left(p.seconds_left) + " left" : ""}</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * share)}"><span style="width:${(100 * share).toFixed(1)}%"></span></div>
       <div class="muted" style="font-size:13px;">${n(p.replays_new)} new replays so far.</div>` : "";
   const converting = running && p && p.state === "downloaded" && p.convert && c && c.todo ? `<div class="muted" style="font-size:13px;">Converting: ${n(c.done)} of ${n(c.todo)}${c.seconds_left != null ? " · about " + left(c.seconds_left) + " left" : ""}.</div>` : "";
@@ -216,7 +217,7 @@ function datasetHTML() {
     ${offered}
     <div class="ink2" style="font-size:13px;max-width:110ch;">Downloads ${esc(d.about || "ranked games")}: the best games first, and only as many as you ask for. A stopped download carries on where it stopped, and games you already have are never downloaded again.</div>
     <div class="row"><label class="muted" for="ds-size" style="font-size:13px;">Game size</label><select id="ds-size" class="field" style="width:110px;" ${off}>${sizes.map(sz => `<option ${sz === d.size ? "selected" : ""}>${esc(sz)}</option>`).join("")}</select>
-      <label class="muted" for="ds-count" style="font-size:13px;">How many new games (0 for all)</label><input id="ds-count" class="field" style="width:110px;" inputmode="numeric" value="${esc(d.count)}" ${off}></div>
+      <label class="muted" for="ds-count" style="font-size:13px;">How many new games (empty for all)</label><input id="ds-count" class="field" style="width:110px;" inputmode="numeric" value="${esc(d.count)}" ${off}></div>
     <div role="radiogroup" aria-label="What to download" style="accent-color:var(--yellow);display:flex;flex-direction:column;gap:10px;">
      ${choice("replays", "The replays themselves (smaller download, converted on this PC)", `<div id="ds-size-replays">${dsSizeWords("replays")}</div>${ready ? "" : `<label class="check" style="margin-top:6px;"><input type="checkbox" id="ds-convert" ${d.convert ? "checked" : ""} ${off}><span>Convert them after downloading</span></label>`}`)}
      ${choice("converted", "Already converted (bigger download, ready at once)", why ? esc(why) : `<div id="ds-size-converted">${dsSizeWords("converted")}</div>`, !!(why || d.unavailable))}
@@ -226,45 +227,22 @@ function datasetHTML() {
     <div class="row"><span class="grow"></span>${running ? '<button type="button" class="btn" data-act="ds-stop">Stop</button>' : d.unavailable ? "" : '<button type="button" class="btn primary" data-act="ds-start">Download</button>'}</div>
     ${failed ? troubleHTML({ why: problem || d.why || "It stopped before it was done. What was downloaded stays. Press Download again to carry on.", details: textToo(d), actions: d.actions }, { key: "dataset", more: d.unavailable ? "" : '<button type="button" class="btn small" data-act="ds-start">Try again</button>' }) : words ? `<div class="muted" style="font-size:13px;">${esc(words)}</div>` : ""}
     ${fetching}${converting}
-    ${!running && folders.length ? `<div class="row"><button type="button" class="btn small" data-act="ds-use">Use the ${esc(d.size)} replays for a bot…</button></div>
+    ${!running && folders.length ? `<div class="row"><button type="button" class="btn small" data-act="ds-use">Teach a bot with them</button></div>
     <div class="muted" id="ds-folders" style="font-size:13px;">They are in ${folders.length > 1 ? "these folders" : "this folder"}:${folders.map(f => `<div class="row" style="gap:8px;margin-top:6px;"><span class="mono" style="overflow-wrap:anywhere;">${esc(f)}</span><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(f)}">Copy</button></div>`).join("")}</div>` : ""}
     ${failed ? "" : detailsHTML(d.text, "dataset-text")}
     <div class="muted" style="font-size:12px;">${esc(d.credit || "")}</div>
    </div></section>`;
 }
-// Adds the downloaded replays' folder to a bot that has no save yet: only such a bot learns from replays first.
-ACTIONS["ds-use"] = () => {
-  const bots = homeBots().filter(b => !b.saves && !botRuns(b) && b.status !== "problem");
-  modal(`<h2 class="display">Use these replays for a bot</h2>
-    ${bots.length ? `<div>The bot copies how these players play before it trains. Only a bot without a save can start this way.</div>
-      <label class="f">Bot<select id="ds-bot" class="field">${bots.map(b => `<option>${esc(b.name)}</option>`).join("")}</select></label>`
-    : "<div>Only a bot without a save can learn from replays first. Make a new one: in New bot, pick <b>Learn from my replays first</b>, then press this button again.</div>"}
-    <div class="muted" style="font-size:13px;">A bot that trains already can copy replays while it trains: its Replays in training tab. It takes the converted ones by itself.</div>
-    <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button>${bots.length ? '<button type="button" class="btn primary" data-act="ds-use-go">Add the folder</button>' : '<button type="button" class="btn primary" data-act="newbot-close">New bot</button>'}</div>`);
-};
+// The downloaded games as the replays of "Teach a bot with replays".
+ACTIONS["ds-use"] = () => teachWith(dsFolders());
 ACTIONS["newbot-close"] = () => { closeModal(); return ACTIONS.newbot(); };
-ACTIONS["ds-use-go"] = async () => {
-  const bot = $("#ds-bot").value, folders = dsFolders();
-  const data = await call("bot", bot);
-  if (data.error) return toast(data, true);
-  const items = allSections(data.settings || []).flatMap(s => s.items);
-  const now = path => (data.pending || {})[path] ?? (items.find(i => i.path === path) || {}).value;
-  const kept = [...new Set([].concat(now("pretrain.replays") || [], folders).filter(Boolean))];
-  const changes = [["pretrain.replays", kept], ["pretrain.enabled", true]];
-  if (!Number(now("pretrain.batch_replays"))) changes.push(["pretrain.batch_replays", 100]);  // rounds: any number of games, converted ones too
-  for (const [path, value] of changes) {
-    const out = await call("stage", bot, path, value);
-    if (out.error) return toast(out, true);
-  }
-  return DO.open_setting({ bot, path: "pretrain.replays" }).then(() => toast((folders.length > 1 ? "The folders are" : "The folder is") + " added. Press Apply to keep it."));
-};
 ACTIONS["ds-list"] = async () => {
   const d = S.ds, draw = () => S.view === "resources" && keepFocus(renderDataset);
   if (d.looking) return;
   d.looking = true; draw();
   const out = await call("dataset_published");
   d.looking = false;
-  if (out.error) { draw(); return toast(out, true); }
+  if (out.error) { draw(); return toast(out, true, againButton(out, ACTIONS["ds-list"])); }
   if (out.unavailable) { Object.assign(d, { unavailable: out.unavailable, what: "replays" }); return draw(); }
   Object.assign(d, { unavailable: null, published: out.published, about: out.about, credit: out.credit, converted: out.converted, sizesKey: null });
   return draw();
@@ -273,7 +251,7 @@ ACTIONS["ds-start"] = async () => {
   const d = S.ds, count = dsCount(), converted = d.what === "converted" && !(d.converted || {}).why;
   if (count == null) return toast("Type how many games as a whole number, or 0 for all of them.", true);
   const out = await call("dataset_start", d.size, count, d.convert, converted);
-  if (out.error) { toast(out, true); return loadDataset(); }  // another window's download shows here
+  if (out.error) { toast(out, true, againButton(out, ACTIONS["ds-start"])); return loadDataset(); }  // another window's download shows here
   if (out.unavailable) { d.unavailable = out.unavailable; return renderDataset(); }
   toast("Downloading replays…");
   Object.assign(d, { state: "running", text: "", next: 0, progress: null });

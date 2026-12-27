@@ -328,7 +328,7 @@ def groups() -> list[dict[str, str]]:
 
 # The first line a newcomer reads about a setting, in plain words, where the setting's own description is
 # written for those who know the terms: the new-bot form and the Settings tab show this, and the full
-# description under "Nerd explanation".
+# description under More.
 PLAIN: dict[str, str] = {
     "env.tick_skip": "How often the bot decides: every this many physics ticks (the game runs 120 a second). "
     "4 = 30 decisions a second; 8 = 15.",
@@ -363,7 +363,8 @@ PLAIN: dict[str, str] = {
     "width.",
     "ppo.policy_lr": "How big a step the policy takes each time it learns. Bigger learns faster but less "
     "steadily; lower it if the console warns that its updates are too big.",
-    "ppo.value_lr": "How big a step the value network takes each time it learns.",
+    "ppo.value_lr": "How big a step the value network takes each time it learns. That is the bot's judge: it "
+    "guesses how good a moment is, and only training uses it.",
     "ppo.entropy": "How much the bot is rewarded for trying different things instead of always the same "
     "one. More keeps it exploring for longer.",
     "ppo.discount_half_life": "How far ahead the bot looks: a reward this many seconds away counts half. "
@@ -375,8 +376,6 @@ PLAIN: dict[str, str] = {
     "part. 4 is the tested choice.",
     "exploiters.enabled": "Now and then a copy of the bot trains only to beat it; then the bot plays some "
     "games against that copy and learns to stop it. Not proven to help: for you to try.",
-    "league.enabled": "Pick self-play's opponents from every past version, copy trained to beat it and bot "
-    "you add, the hardest ones most often. Needs self-play on. Not proven to help: for you to try.",
     "strength.anchors": "How many early saves are kept for good to measure the bot against: after each save "
     "it plays a short match against each and gets a rating, charted on the Overview. 0 = off.",
     "start_from.parts": "Everything it learned: when the new bot keeps the same rewards. The policy only: "

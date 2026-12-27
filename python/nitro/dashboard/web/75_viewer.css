@@ -1,6 +1,15 @@
 /* Watching a bot play: the dialog's parts, and the box in which the match viewer fills the window. The
    viewer's own style comes with its files, the first time a game is watched. */
 .watch-part { display: flex; flex-direction: column; gap: 9px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.watch-part.watch-first { padding-top: 0; border-top: 0; }
+.watch-go { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 4px 0; }
+.watch-go .muted { flex: 1 1 200px; font-size: 13px; }
+.watch-part > summary { cursor: pointer; font-weight: 700; font-size: 14px; }
+.watch-part[open] > summary { margin-bottom: 9px; }
+.watch-itself { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.watch-plays { margin: 0; padding: 0 0 0 22px; font-size: 14px; line-height: 1.9; }
+.watch-plays .tag { margin-left: 10px; }
+.watch-rec .row { display: flex; align-items: center; gap: 6px; }
 .watch-part p, .watch-note { margin: 0; font-size: 13px; }
 .watch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
 .watch-fields { display: flex; align-items: flex-end; gap: 12px 22px; flex-wrap: wrap; }
@@ -26,3 +35,5 @@ html[data-watching] { overflow: hidden; }
 .watch-wait .display { font-size: 26px; }
 .watch-wait .watch-run { width: min(320px, 80vw); color: var(--dim); }
 .watch-wait .watch-note { color: var(--dim); max-width: 46ch; }
+.watch-outside { display: flex; flex-direction: column; gap: 6px; padding-left: 14px; border-left: 3px solid var(--rule2); }
+.watch-outside .mono { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

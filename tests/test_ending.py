@@ -291,6 +291,7 @@ def test_the_page_says_why_it_stopped(tmp_path: Path) -> None:
                 ):
                     open_bot(tab, name)
                     text = tab.text_content(f"#bothead [data-ended={how}]")
+                    assert "after that save (about 100 steps) was not saved" in text
                     assert words in text and "carry on from its save at 3.0K steps" in text, text
                     alarmed = tab.query_selector("#bothead .banner.bad, #bothead .tag.bad, .board.waits")
                     assert (alarmed is not None) == (name == "crashed")
@@ -349,9 +350,7 @@ def test_the_page_tells_a_new_failed_start_from_an_older_problem(tmp_path: Path)
             tab.wait_for_selector("[data-problem] >> text=settings.toml is missing")
             assert tab.text_content("[data-status]") == "Training"
             assert "done" in tab.get_attribute("[data-botstep='1']", "class")
-            tab.click(".tabs [data-tab=coach]")
-            tab.wait_for_selector(".coach-stages")
-            assert "cannot start" not in tab.text_content("#coach-page")
+            tab.wait_for_selector("#ov-plan h2")
 
             # A bot whose files give nothing opens on every tab.
             (folder.root / bots.RUNNING).unlink()
@@ -391,9 +390,7 @@ def test_the_page_of_a_bot_that_cannot_start_or_is_gone(tmp_path: Path) -> None:
         try:
             tab = opened(browser, api, errors)
             open_bot(tab, "crashed")
-            tab.click(".tabs [data-tab=coach]")
-            tab.wait_for_selector("[data-coach-stopped] >> text=A problem stopped its training")
-            assert "looks wrong" not in tab.text_content("#coach-page")
+            tab.wait_for_selector("[data-ended=problem] >> text=ran out of memory")
             open_bot(tab, "cut")
             tab.wait_for_selector(".board >> text=It stopped at 4.1K steps, before its first save")
             assert tab.text_content("[data-status]") == "Stopped"

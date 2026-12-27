@@ -1,0 +1,10 @@
+.bring .row { flex-wrap: wrap; }
+.bring-said ul { margin: 6px 0; padding-left: 20px; }
+.bring-said li { margin: 3px 0; overflow-wrap: anywhere; }
+.bring-said p { margin: 8px 0 0; }
+.bring-said details, .bring-own { margin-top: 6px; }
+.bring-said summary, .bring-own summary { cursor: pointer; }
+.bring-own > div { display: flex; flex-direction: column; gap: 12px; padding-top: 10px; }
+.bring-spin { display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; border: 2px solid var(--text); border-right-color: transparent; animation: bring-spin 0.9s linear infinite; }
+@keyframes bring-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .bring-spin { animation-duration: 4s; } }

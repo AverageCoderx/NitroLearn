@@ -458,9 +458,16 @@ def test_the_finish_page_and_messages_never_promise_what_was_not_made() -> None:
     a stop, Yes shows it. The checklist says how long it takes."""
     code = _iss()[_iss().index("[Code]") :]
     finished = code[code.index("procedure CurPageChanged") : code.index("procedure CurStepChanged")]
-    assert "(StepState('shortcuts') <> 'done')" in finished and "OpenFolderHint" in finished
+    assert "'NitroLearn is installed. ' + HowToOpen" in finished
     assert "not InstallSucceeded" in finished
-    hint = code[code.index("function OpenFolderHint") : code.index("function StepState")]
+    said = {
+        place: text for place, text in re.findall(r"OpensFrom = '(\w+)' then\n    Result := '([^']+)'", code)
+    }
+    assert set(said) == {"start_menu", "desktop"} and "Start menu" not in said["desktop"]
+    assert "Shortcuts folder. ' + OpenFolderHint" in code[code.index("function HowToOpen") :]
+    assert "Copy(Line, 1, 13) = '@@nitro open ' then\n  begin\n    OpensFrom := Copy(Line, 14," in code
+    assert not any("Start menu" in line for line in _section("Messages")), "said only when it is there"
+    hint = code[code.index("function OpenFolderHint") : code.index("function HowToOpen")]
     assert "Windows key and R" in hint and "ExpandConstant('{app}')" in hint
     run = code[code.index("function RunInstallSteps") : code.index("function InstallSucceeded")]
     assert "OpenFolderHint" not in run and "Shortcuts folder" not in run
@@ -470,6 +477,24 @@ def test_the_finish_page_and_messages_never_promise_what_was_not_made() -> None:
     assert "if not Result then\n        OfferLog;" in run
     assert "NoteFromSetup(NoteText)" in run
     assert "about 20 minutes" in code[code.index("procedure ShowSteps") :]
+
+
+def test_a_second_folder_gets_its_own_line_in_the_apps_list() -> None:
+    """Two NitroLearns in two folders: each its own uninstall entry. The present AppId stays with the folder
+    that has it, so installs until 1.0.10 find themselves; read here by the script's rules (EntryId)."""
+    setup, code = _setup(), _iss()[_iss().index("[Code]") :]
+    assert setup["AppId"] == "{code:EntryId}" and setup["UsePreviousLanguage"] == "no"
+    assert setup["UninstallDisplayName"] == "{code:EntryName}"
+    entry = code[code.index("function EntryId") : code.index("function EntryName")]
+    assert "Result := '{#AppIdentity}';\n  if WizardMade then" in entry, "before the page: the last install's"
+    assert "if HasOwnEntry(WizardDirValue) or EntryTaken(WizardDirValue) then" in entry
+    taken = code[code.index("function EntryTaken") : code.index("function HasOwnEntry")]
+    assert "'InstallLocation', Where)" in taken and "'Install NitroLearn.cmd')" in taken
+    assert "<> 0) and FileExists(" in taken, "this folder's own entry, or one of a folder gone, is taken over"
+    assert "procedure InitializeWizard;\nbegin\n  WizardMade := True;" in code
+    assert "if CurStep = ssInstall then\n    DropOldUninstaller;" in code
+    drop = code[code.index("procedure DropOldUninstaller") : code.index("function HoldsOnlyKeptFiles")]
+    assert "if EntryTaken(Dir) and not HasOwnEntry(Dir) then" in drop
 
 
 def test_a_stopped_install_offers_retry_and_never_says_completing() -> None:
@@ -499,7 +524,7 @@ def test_the_retry_box_never_says_to_run_the_installer_again() -> None:
     assert len(swaps) == 4
     script = (PROJECT / "install.ps1").read_text(encoding="utf-8")
     reasons = [line for line in script.splitlines() if re.search(r"Hint = '|return \"|Fail ['\"]", line)]
-    reasons = [line for line in reasons if "un the installer again" in line]
+    reasons = [line for line in reasons if "un the installer again" in line and "You stopped" not in line]
     assert len(reasons) == 7, "three hints, the full disk, the space check and two damaged downloads"
     hints = [steps.DOWNLOAD_HINT, steps.LOCKED_HINT, steps.HELP_HINT, steps.DAMAGED]
     for reason in [*reasons, *hints, steps.disk_full(PROJECT)]:
@@ -509,6 +534,39 @@ def test_the_retry_box_never_says_to_run_the_installer_again() -> None:
         assert "installer again" not in said and re.search("[Pp]ress Retry", said)
         if "drive with more room" in said:
             assert "press Retry, or press Cancel and install NitroLearn on a drive with more room" in said
+
+
+def test_cancel_works_while_the_parts_are_set_up() -> None:
+    """The button asks, then makes the file install.ps1 and tools/install_steps.py look for; a stop the person
+    asked for has no Retry box and its own last page."""
+    code = _iss()
+    run = code[code.index("function RunInstallSteps") : code.index("function InstallSucceeded")]
+    assert "CancelButton.OnClick := @StopSteps" in run and "CancelButton.OnClick := CancelBefore" in run
+    assert "CancelButton.Enabled := False" not in run and "else if not Stopping then" in run
+    assert run.index("DeleteFile(StopFile)") < run.index("ExecAndLogOutput"), "one left behind stops nothing"
+    output = code[code.index("procedure InstallOutput") : code.index("function ReleaseFilesFolder")]
+    assert "EnableWindow(WizardForm.Handle, True)" in output, "Inno Setup turns its window off meanwhile"
+    made = re.search(r"ExpandConstant\('\{app\}\\(\.tmp\\stop-setup)'\)", code)
+    assert made is not None and made[1].replace("\\", "/") == steps.STOP_FILE.as_posix()
+    script = (PROJECT / "install.ps1").read_text(encoding="utf-8")
+    assert f"'{made[1]}'" in script and script.count("Test-Stop") >= 3
+    assert "cannot be" not in code[code.index("procedure ShowSteps") : code.index("procedure SetStep")]
+    assert "'You stopped setup'" in code
+
+
+def test_a_folder_nobody_may_write_to_is_said_before_anything_is_installed() -> None:
+    code = _iss()
+    page = code[code.index("function NextButtonClick") : code.index("function RunningFrom")]
+    assert "else if not CanWriteTo(Dir) then" in page and "NitroLearn cannot write into this folder" in page
+    tried = code[code.index("function CanWriteTo") : code.index("function NextButtonClick")]
+    assert "DeleteFile(" in tried and "RemoveDir(Made)" in tried, "the try leaves nothing"
+
+
+def test_parts_this_pc_does_not_get_do_not_count_as_room_they_need() -> None:
+    """Without an NVIDIA card 7.5 GB were still asked for: "Not enough disk space" on a small laptop."""
+    code = _iss()
+    settle = code[code.index("procedure SettleFoundParts") : code.index("procedure ShowCard")]
+    assert settle.index("SettleItem(RLBotItem") < settle.index("CountRoom(WizardForm.ComponentsList)")
 
 
 def test_the_folder_page_asks_about_onedrive_and_a_long_path() -> None:

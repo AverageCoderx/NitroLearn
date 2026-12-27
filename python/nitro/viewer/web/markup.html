@@ -10,11 +10,11 @@
     <div class="nv-scoreboard">
       <div class="nv-score" role="group" aria-label="Score">
         <span class="nv-score-team nv-score-blue">
-          <span class="nv-score-name">Blue</span><b data-nv="scoreBlue">0</b>
+          <span class="nv-score-name" data-nv="nameBlue">Blue</span><b data-nv="scoreBlue">0</b>
         </span>
         <span class="nv-clock" data-nv="clock" data-tip="Time since the recording began">0:00</span>
         <span class="nv-score-team nv-score-orange">
-          <b data-nv="scoreOrange">0</b><span class="nv-score-name">Orange</span>
+          <b data-nv="scoreOrange">0</b><span class="nv-score-name" data-nv="nameOrange">Orange</span>
         </span>
       </div>
       <div class="nv-title" data-nv="titleRow">
@@ -24,6 +24,8 @@
         <button type="button" class="nv-golive" data-nv="goLive" data-key="L" hidden
           data-tip="Jump to what is happening right now">Go live</button>
       </div>
+      <button type="button" class="nv-tool nv-play-now" data-nv="playNow" aria-expanded="false" hidden
+        data-tip="All plays of this recording. N and P go to the next and the one before."></button>
     </div>
     <div class="nv-tools nv-fades">
       <button type="button" class="nv-tool" data-nv="menuButton" aria-label="View options" aria-expanded="false"
@@ -227,6 +229,7 @@
     <div class="nv-think-none" data-nv="thinkNone" hidden>This recording holds no thoughts for this moment.</div>
   </div>
 
+  <div class="nv-menu nv-plays" data-nv="plays" role="dialog" aria-label="Best plays" hidden></div>
   <div class="nv-menu" data-nv="menu" role="dialog" aria-label="View options" hidden>
     <div class="nv-menu-title">View options</div>
     <button type="button" class="nv-switch" role="switch" data-option="tags"
@@ -330,7 +333,7 @@
             <dt><kbd>Space</kbd></dt><dd>Play or pause; on a button, press it</dd>
             <dt><kbd>Tab</kbd></dt><dd>To the next button (with <kbd>Shift</kbd>: back)</dd>
             <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back or forward 5 seconds (in Free: turn)</dd>
-            <dt><kbd>P</kbd> <kbd>N</kbd></dt><dd>The goal before, or the next goal</dd>
+            <dt><kbd>P</kbd> <kbd>N</kbd></dt><dd>The goal (or play) before, or the next one</dd>
             <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>One frame back or forward</dd>
             <dt><kbd>-</kbd> <kbd>+</kbd></dt><dd>Slower or faster</dd>
             <dt><kbd>L</kbd></dt><dd>Go to the live moment (live games only)</dd>
@@ -362,6 +365,7 @@
             <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dt><dd>Fly forward, left, back, right</dd>
             <dt><kbd>Q</kbd> <kbd>E</kbd></dt><dd>Fly down or up</dd>
             <dt>Arrow keys</dt><dd>Turn the camera (as fast as Swivel Speed)</dd>
+            <dt><kbd>C</kbd></dt><dd>Save clip: a video file of a few seconds, to post</dd>
             <dt><kbd>H</kbd></dt><dd>Hide or show the controls</dd>
             <dt><kbd>F</kbd></dt><dd>Full screen</dd>
             <dt><kbd>?</kbd> or <kbd>F1</kbd></dt><dd>This help; <kbd>Esc</kbd> closes it</dd>
@@ -371,7 +375,7 @@
       <div class="nv-help-foot">
         <b>The timeline:</b> tall coloured marks are goals, small ticks are ball touches, dashed lines are kick-offs
         after a restart. The faint curves show how good each bot thought the moment was (the followed car's is
-        bright). <b>Letters on a car's card:</b> <span data-nv="helpLetters"></span>.
+        bright).
       </div>
     </div>
   </div>

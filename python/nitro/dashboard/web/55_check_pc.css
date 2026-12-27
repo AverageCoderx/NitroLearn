@@ -7,3 +7,9 @@
 .check-row .weblink { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; text-align: left; }
 .check-row .fix { margin-top: 7px; font-size: 13.5px; max-width: 80ch; }
 .check-row .fix .cap { margin-right: 8px; color: var(--dim); }
+/* What is fine takes one line. */
+.check-row[data-state="ok"] { padding: 7px 4px; align-items: baseline; }
+.check-row[data-state="ok"] > div { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 0 16px; align-items: baseline; }
+.check-row[data-state="ok"] .name { font-size: 14px; }
+.check-row[data-state="ok"] .msg { margin: 0; }
+@media (max-width: 760px) { .check-row[data-state="ok"] > div { display: block; } }

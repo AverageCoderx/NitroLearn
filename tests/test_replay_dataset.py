@@ -327,7 +327,7 @@ def test_the_resources_page_downloads_replays_and_shows_the_progress(
             tab.fill("#ds-count", "2,000")
             tab.uncheck("#ds-convert")
             tab.click("[data-act=ds-start]")
-            tab.wait_for_selector("#dataset >> text=Downloading 1v1: part 1 of 1")  # the last download's
+            tab.wait_for_selector("#dataset >> text=Last download, 1v1: part 1 of 1")  # the last download's
             assert started == [("2v2", 2000, False)]
         finally:
             browser.close()

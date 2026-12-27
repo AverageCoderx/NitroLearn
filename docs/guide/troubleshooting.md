@@ -48,10 +48,10 @@ and in the report. Faults of the window itself are also written, with the time a
 
 ## Training
 
-- **It trains very slowly** (a few thousand steps a second): it is probably training on the processor.
-  **Check this PC** says whether PyTorch can use the graphics card, and how to fix it if not (usually the
-  NVIDIA driver, or PyTorch installed for the processor: run NitroLearn-Setup again with the graphics card part
-  ticked). Without an NVIDIA card, training on the processor is many times slower; that is expected.
+- **It trains very slowly:** press **Check this PC**, then **Test my PC**. In about a minute it says how many
+  steps a day this PC trains, which brain size suits it and the one change that would help most: a laptop on its
+  battery, another program that uses the processor, a graphics card that is not used. Without an NVIDIA card a
+  bot trains on the processor, many times slower; that is expected.
 - **The bot says "Settings problem" and will not start:** its settings file has a mistake. Its page shows
   what and why, with buttons that put it right: the usual or the nearest allowed value, taking a line out, or
   going back to the settings of its last save. A copy of the file is kept. For a file that no bot uses yet:
@@ -62,8 +62,8 @@ and in the report. Faults of the window itself are also written, with the time a
 - **Training stopped by itself with "Training problem":** the learning went wrong (numbers that are not
   numbers, or updates that keep failing). The usual causes are a learning rate that is too high or a reward
   that is far too large. Undo your last change and start it again; it carries on from its last save.
-- **It has trained for hours and still does nothing useful:** look at the bot's **Coach** tab
-  ([The training coach](coach.md)) and run a skill check. The first hours are mostly chasing the ball; a bot
+- **It has trained for hours and still does nothing useful:** press **Check its skills** on the bot's
+  Overview and read the coach's hints there ([The training coach](coach.md)). The first hours are mostly chasing the ball; a bot
   needs many hours (a day or more) before it is fun to play against.
 - **It drives in circles, or keeps the ball in a corner:** it is probably farming a reward. See
   [Rewards](rewards.md#farming-paid-without-playing).
@@ -77,7 +77,7 @@ and in the report. Faults of the window itself are also written, with the time a
 
 ## Watching and RLBot
 
-- **Watch it play shows nothing new:** a new save arrives every 15 minutes while it trains; **Watch live**
+- **Watch it play shows nothing new:** after its first save (about a minute in), a new one arrives every 15 minutes while it trains; **Watch live**
   switches to each new save by itself.
 - **My bot does not appear in RLBot:** NitroLearn's bots are RLBot v5 bots. The older RLBot v4 (RLBotGUI) does
   not run them. In RLBot v5, add the bot's folder (**Open folder** after **Make RLBot bot** shows it) as a bot
@@ -85,10 +85,10 @@ and in the report. Faults of the window itself are also written, with the time a
 - **RLBot's folder picker cannot find the folder:** NitroLearn-Setup's folder is inside AppData, which
   Windows hides in file pickers. Press **Copy folder path** after **Make RLBot bot** and paste the address
   into the picker's address bar.
-- **The match does not start:** RLBot needs Rocket League (Epic Games or Steam) installed; it starts the game
-  itself.
-- **The bot plays worse in RLBot than in training:** export again after more training (the folder holds the
-  save it was made from). An attention bot playing a team size it never trained at plays, but how well is not
+- **The match does not start:** press **Play against it** on the bot's page: it says at which step it stopped and why. See
+  [When a match does not start](rlbot.md#when-a-match-does-not-start).
+- **The bot plays worse in RLBot than in training:** in RLBot's own window, make its RLBot bot again after more
+  training (the folder holds the save it was made from). **Play against it** does that by itself. An attention bot playing a team size it never trained at plays, but how well is not
   known.
 
 ## Updating

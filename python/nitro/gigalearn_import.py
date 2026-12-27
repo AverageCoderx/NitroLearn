@@ -37,6 +37,7 @@ from nitro.gigalearn_source import read as read_source
 from nitro.learner import Learner
 from nitro.model import ActorCritic
 from nitro.ppo import discount_from_half_life, masked_log_probs
+from nitro.reward_reader.bring import Bringer, toml_lines
 from nitro.runs import RunFolder, all_settings, fixed_settings, name_problem
 from nitro.typed import COMMAND, in_window
 
@@ -387,6 +388,15 @@ class Plan:
     to_port: list[str] = field(default_factory=list)  # the user's own C++ to port by hand
     refused: list[str] = field(default_factory=list)  # stops the import
 
+    def sections(self) -> tuple[tuple[str, list[str]], ...]:
+        """The report's lists under their titles."""
+        return (
+            ("Carried over exactly", self.exact),
+            ("Carried over, not exactly the same", self.changed),
+            ("Not carried over", self.left_out),
+            ("Your own C++ that could not come over (the bot trains without it)", self.to_port),
+        )
+
 
 # Observation sizes: own part + per other car, GigaLearn's built-in builders.
 OBSERVATIONS = {
@@ -653,8 +663,7 @@ def _reward_block(call: Call, source: Source) -> tuple[dict[str, Any] | None, st
     if where:
         return (
             None,
-            f"{call.text} (line {call.line}) is your own reward ({where}): port it as a NitroLearn Rust "
-            "reward.",
+            f"{call.text} (line {call.line}) is your own reward ({where}).",
         )
     return None, f"{call.text} (line {call.line}) is not a GigaLearn built-in reward NitroLearn knows."
 
@@ -697,8 +706,10 @@ EVERY_STEP = {
 }
 
 
-def plan_rewards(source: Source, plan: Plan) -> None:
+def plan_rewards(source: Source, plan: Plan, meshes: Path | None = None) -> None:
     tick_skip = int(plan.settings["tickSkip"])
+    bringer: Bringer | None = None
+    checked: dict[str, bool] = {}  # GigaLearn's rewards in the folder's own copy: whether it was edited
     for entry in source.rewards:
         call, zero_sum = entry.reward, None
         if call.name == "ZeroSumReward":
@@ -718,6 +729,33 @@ def plan_rewards(source: Source, plan: Plan) -> None:
             call = call.args[0]
         block, why = _reward_block(call, source)
         weight = _number(entry.weight)
+        if weight is not None and call.name in source.classes:
+            bringer = bringer or Bringer(source.folder, plan.team_size, tick_skip, meshes, cpp=True)
+            known = _fingerprint(source.class_code.get(call.name, "")) in KNOWN_OWN
+            if block is not None and not known and call.text not in checked:
+                same_size = {**block, "weight": 8 / tick_skip if block["name"] in EVERY_STEP else 1.0}
+                checked[call.text], why = bringer.edited(call.name, call.args, same_size)
+                if checked[call.text]:
+                    plan.changed.append(
+                        f"{call.name} in your folder ({source.classes[call.name]}) does not pay what "
+                        "GigaLearn's does, so yours is used."
+                    )
+                elif why:
+                    plan.changed.append(
+                        f"{call.name} is taken as GigaLearn's; yours was not compared: {why}."
+                    )
+            if block is not None and checked.get(call.text):
+                block = None
+        if block is None and weight is not None and call.name in source.classes:  # the project's own
+            assert bringer is not None
+            brought = bringer.bring(call.name, "", call.args, None, weight)
+            plan.exact += brought.exact
+            plan.changed += brought.near
+            plan.to_port += brought.left
+            if brought.block is not None:
+                shared = {"zero_sum": zero_sum} if zero_sum else {}
+                plan.rewards.append({**brought.block, **shared})
+            continue
         if block is None:
             plan.to_port.append(f"{why} Weight {entry.weight}.")
             continue
@@ -826,7 +864,11 @@ def _terminals(source: Source | None, plan: Plan) -> float:
 
 
 def build_plan(
-    save: Save, source: Source | None, activation: str | None = None, keep_action_delay: bool = False
+    save: Save,
+    source: Source | None,
+    activation: str | None = None,
+    keep_action_delay: bool = False,
+    meshes: Path | None = None,
 ) -> Plan:
     settings = {**DEFAULTS, **(source.settings if source else {})}
     plan = Plan(team_size=1, observation="", activation="relu", settings=settings, rewards=[], setters=[])
@@ -840,7 +882,7 @@ def build_plan(
             "there, and a bot cannot train on without them." + ("" if in_window() else " (--source)")
         )
     else:
-        plan_rewards(source, plan)
+        plan_rewards(source, plan, meshes)
         for line in source.unread:
             if not any(f".{key} =" in line for key in NOT_LEARNING):  # logging names and the like
                 plan.left_out.append(f"Not read from {source.file.name}, {line}")
@@ -988,7 +1030,7 @@ def settings_toml(save: Save, plan: Plan, no_touch: float, keep_action_delay: bo
     _carry_over_notes(plan)
 
     for block in plan.rewards:
-        lines += ["", "[[rewards]]"] + [f"{k} = {_toml_value(v)}" for k, v in block.items()]
+        lines += ["", *toml_lines(block, _toml_value)]
     for block in plan.setters:
         lines += ["", "[[state_setters]]"] + [f"{k} = {_toml_value(v)}" for k, v in block.items()]
     return "\n".join(lines) + "\n"
@@ -1333,13 +1375,7 @@ class Report:
 
     def lines(self) -> list[str]:
         plan = self.plan
-        sections = (
-            ("Carried over exactly", plan.exact),
-            ("Carried over, not exactly the same", plan.changed),
-            ("Not carried over", plan.left_out),
-            ("Your own C++ to port by hand (the bot was not changed for these)", plan.to_port),
-        )
-        out = report_lines(sections, plan.refused, self.parity.line() if self.parity else None)
+        out = report_lines(plan.sections(), plan.refused, self.parity.line() if self.parity else None)
         if self.run is not None:
             out.append(
                 f"Done: '{self.run.name}' starts at {self.agent_steps:,} agent steps. "
@@ -1353,7 +1389,11 @@ class Report:
 
 
 def _read_and_plan(
-    checkpoint: Path, source_path: Path | None, activation: str | None, keep_action_delay: bool = False
+    checkpoint: Path,
+    source_path: Path | None,
+    activation: str | None,
+    keep_action_delay: bool = False,
+    meshes: Path | None = None,
 ) -> tuple[Save, Plan]:
     save = read_save(checkpoint)
     if source_path is not None and not source_path.exists():
@@ -1365,7 +1405,7 @@ def _read_and_plan(
         source = read_source(source_path) if source_path is not None else None
     except ValueError as err:
         raise GigaLearnImportError(f"the project's C++ cannot be read: {err}") from None
-    plan = build_plan(save, source, activation, keep_action_delay)
+    plan = build_plan(save, source, activation, keep_action_delay, meshes)
     plan.obs_norm = obs_normalisation(save, plan)
     return save, plan
 
@@ -1455,7 +1495,7 @@ def import_bot(
     """Imports the GigaLearn save at `checkpoint` as run `name` in `runs`; refuses (GigaLearnImportError)
     before writing anything when a part cannot be brought over or the parity check fails."""
     checked_name(name, runs)
-    save, plan = _read_and_plan(checkpoint, source_path, activation, keep_action_delay)
+    save, plan = _read_and_plan(checkpoint, source_path, activation, keep_action_delay, meshes)
     if plan.refused:
         return Report(plan, None, None, 0)
     runs.mkdir(parents=True, exist_ok=True)

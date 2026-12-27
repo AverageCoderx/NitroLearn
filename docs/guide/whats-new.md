@@ -1,6 +1,123 @@
 # What was new in earlier versions
 
-The newest version's changes are at the top of NitroLearn's README.
+The newest version's main changes are at the top of NitroLearn's README.
+
+## Smaller things in 1.0.13
+The big ones are in [NitroLearn's README](../../README.md).
+- **Settings:** every setting has a short plain line, amounts can be typed as 2k, 1.5M or 500 million, a setting that
+  needs another one offers to set both, and settings that belong to something that is off are folded away. Search
+  shows the ten best matches first.
+- **A bot's page** has seven tabs instead of ten: Starts, Lessons and Replays share **Practice**. Saves stand beside
+  the charts: keep one with your own words, watch it, or test the newest one against it.
+- **Tests pause a training bot:** a test, a skill check, a report card or a match, and it carries on by itself.
+- **Start** with changes waiting applies them and starts. Pressing it twice starts one trainer, not two.
+- **Rewards** say what they pay for and how much that is in a minute. 0,5 is read as 0.5. A new start begins with a
+  tenth of the games.
+- **Add reward, From code:** paste a reward written for RLGym or GigaLearn, or choose its file.
+- **Check this PC** also looks at your bots and their folder. What needs you comes first, each with its button.
+- **Recorded games:** ten stay, **Keep** holds one, and **Send** makes a page of it that plays in any browser.
+- **When training stops by itself,** the bot's page says why instead of showing its last numbers. A new bot whose
+  older bot has replaced the save it starts from takes the next one, and says so.
+- **On a PC without an NVIDIA card,** two bots training at once no longer hold each other up.
+- **Charts of play** no longer jump after every start and save, and the Console shows what happened first.
+- **Packs** ask who they are for. They name none of your folders, take the bot's earlier settings along, and leave your notes
+  out when they are for someone else.
+- **Another brain** can be chosen until a bot's first save, also while it trains: it then begins again with it.
+- **Stop** works while a bot is still starting. **Setup** can be cancelled and carried on later.
+- **Every page** fits a small window.
+
+## What's new in 1.0.12
+- **Quicker everywhere:** the window opens sooner, pages show at once, a bot with a very long history opens
+  much faster after its first time, and Start, Stop and the tools say they are done as soon as they are. A
+  minimized window and a paused match leave the PC to your training.
+- **Take an Apply back:** after Apply on a bot that is not training, **Undo** in the message puts its settings
+  back exactly as they were.
+- **The Coach notices a bot that got worse:** when a bot touches the ball half as often as it once did, the
+  Coach says so and names the last change before that.
+- **The Ladder is easier to fill:** Tick all and Untick all, bots that cannot play yet folded away, and a word
+  when a round can take many hours. While matches play, the Bots page says so, with a button to stop them.
+- **A full disk is said:** when training ends because the disk is full, the bot's page says why, and how much of
+  the training was not saved.
+- **Copying a bot's folder is safe while it trains:** the copy no longer shows as training, so it can be
+  started, renamed or put away.
+- **Editing the settings file by hand:** a decimal comma, curly quotes or a missing quote get a plain answer.
+  Rewards or starts changed in the file while changes wait in the window are no longer mixed up with them.
+- **Test against older saves** offers only bots that can play the match, and says why the others cannot.
+  Comparing two bots goes by the rewards they trained with, not by a change you have not trained with yet.
+- **Repair NitroLearn** is in App settings too. Times are written as Windows shows them, 12 or 24 hours.
+- **Smaller things:** text selected in the Console stays selected, a tool still running is known after the window
+  was closed and opened again, and more messages about a missing internet connection have a Try again button.
+- **Setup** ends by naming what really opens NitroLearn. A second NitroLearn in another folder gets its own line
+  in Windows' Apps list.
+
+## What's new in 1.0.11
+- **Bots brought over from RLGym-PPO** no longer play nonsense as another bot's opponent or as a specialist. Their own
+  training was right. A specialist made from one before has to be made again, and says so. Other bots: no change.
+
+## What's new in 1.0.10
+- **Your bots against each other, the ladder (new):** press **Ladder** in the dashboard's top band, then
+  **Play everyone**. Each bot's newest save plays every other bot of its game size and a scripted player, in
+  the simulator on your PC, and a table ranks them all on one scale, with how sure each rating is. Every
+  match counts and is kept, so you can stop at any time and play more later. See
+  [Measuring your bot](measuring.md#your-bots-against-each-other-the-ladder).
+- **A ready-trained bot (new):** NitroLearn comes with a 1v1 starter bot that is already trained. Press **Add the
+  ready-trained bot…** on the Bots page (**Add a bot that is already trained** if you have none yet) to play
+  against it in RLBot right away. See
+  [A bot that is already trained](first-bot.md#a-bot-that-is-already-trained).
+- **Every bot has its own emblem (new):** a sharp two-colour sign instead of a number and a car, so you can
+  tell your bots apart at a glance. The bot that trains shows it painted on an arena floor in its colour. It is
+  picked once and stays; click it on the bot's page to choose another emblem or other colours. Colours you
+  chose before are kept, and nothing about your bots' training or saves changes. See
+  [A bot's emblem](dashboard.md#a-bots-emblem).
+- **Plainer words in the dashboard:** the first page is now called **Bots** and lists **Your bots**. A bot says
+  **Training** or **Idle**, its page counts four steps, and its graphs are under **Charts**.
+- **A new look:** the logo and the colours of nitrolearn.net, in the dark and the light look.
+- **When training stops, the bot's page says why:** a full disk, a full graphics card, a damaged save or a
+  setting that is not allowed, in plain words, with what to do about it.
+- **Charts that show more:** a dashed line marks each settings change, two new ranges (the last day, since your
+  last change), and a click opens a chart large, where you can zoom in or compare two bots.
+- **Keep this PC awake while a bot trains (new, off until you say yes):** on a PC that goes to sleep by itself,
+  NitroLearn asks once a bot starts training. See
+  [Training overnight or on a laptop](overnight.md).
+- **Safer changes:** Apply shows each old and new value, unusual values get a warning, and a removed reward can
+  be put back with Undo.
+- **Easier to find things:** the search box also reads the handbook, a long list of bots can be searched and
+  sorted, and each tab but the Overview has more room.
+- **No typing, ever:** everything is a button in NitroLearn's window, setup included. A message says what
+  happened, whether anything was lost and what to press, with the technical words behind **Show details** and in
+  the report for Discord. New buttons get missing files, repair NitroLearn, bring an RLGym-PPO bot over, make a
+  specialist and log in to W&B. The commands are all on one page of the handbook for people who like them.
+- **Safer new bots:** a new bot is only made when its settings and arena files are fine. New bots' names use
+  letters, digits, `-`, `_` and `.`; bots with other names keep working. The skill check, the report card and
+  the import reports are in plain words.
+- **Bots with different rules for which actions are allowed no longer play each other** (a bot brought over
+  from another program and one made here): one of the two played by the other's rules. NitroLearn now says so.
+- **New bots start with a bigger brain:** the 1v1, 2v2 and 3v3 starters now have 3 layers of 512 for the policy
+  and the value network instead of 3 of 256, more than 3 times the parameters. Training is slower for it: about
+  197,000 steps a second on our test machine instead of 376,000, in a 2v2 set-up. Bots you already have keep
+  their own size, and Small in the new-bot wizard is still the old one: the better choice on a PC without a
+  graphics card. To go on from a bot you already have, use its **New bot from this one** button, which keeps
+  its size: its networks do not fit a new bot made from today's starters.
+- **New bots train faster on RTX cards:** a new bot from a starter now uses half precision (FP16) when this PC has
+  an NVIDIA RTX card: about 1.2 to 1.5 times as fast on the two cards measured, with no difference seen in what
+  it learned. Bots you already have, brought over or copied keep what they have.
+
+## What's new in 1.0.9
+- **Training against other bots (new, off by default):** a share of your bot's games can be against another
+  bot. **An RLBot bot**: pick any RLBot v5 bot's folder (Nexto, Element, an exported NitroLearn bot) and a
+  number of games; NitroLearn runs the bot's own program as RLBot would, inside its simulated games, with no
+  Rocket League. **Your own bots**: tick your other bots and a share of games; they play on the graphics
+  card at full speed. Both work with self-play, your bot learns only from its own cars, and the new **Other
+  bots** charts show the games, the goal share and how often the RLBot bot answered late. How much it helps
+  is not measured. In the dashboard: Settings, **Other bots**. See
+  [Training against other bots](other-bots.md).
+- **More rewards to choose from:** team-play rewards (last man back, double commits, kickoff roles,
+  completed passes, team spacing, a penalty for bumping a teammate), the community GigaLearn bots' rewards
+  (air dribbles, flip resets and reset shots, dribbles, flicks, kickoff rewards and more), speed gained
+  without boost, a simple flick, multi-reset musty goals, and carrying the ball past an opponent with its own
+  start. Each has its See more text in the Rewards tab; see [Rewards](../rewards.md).
+- **Car design for your RLBot bot:** Make RLBot bot has a Car design part: pick the car's body, wheels,
+  boost, trail, goal explosion, paints and colours by name, for blue and orange.
 
 ## What's new in 1.0.8
 - **Lessons (new, off by default):** teach your bot a move from a specialist, a small bot trained for that one

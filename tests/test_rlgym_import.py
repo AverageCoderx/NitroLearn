@@ -112,7 +112,7 @@ def test_the_project_reader_reads_the_learner_and_the_environment() -> None:
 
 
 def test_the_plan_maps_settings_rewards_and_the_action_delay(tmp_path: Path) -> None:
-    save, plan = plan_for(tmp_path)
+    _save, plan = plan_for(tmp_path)
     assert not plan.refused
     config = checked_settings(plan.toml, tmp_path, MESHES)[1]
     assert config.env.observation == "gigalearn_default" and config.env.action_masks == "none"
@@ -131,9 +131,29 @@ def test_the_plan_maps_settings_rewards_and_the_action_delay(tmp_path: Path) -> 
         "rlgym_touch_start": 5.0,
         "demo": 3.0,
         "rlgym_boost_gain": 1.0,
+        "built": 1.0,  # the project's own SpeedFlipReward, as a formula
     }
     assert any("shot part" in line for line in plan.to_port)
-    assert any("SpeedFlipReward" in line and "my_rewards.py:5" in line for line in plan.to_port)
+    own = next(r for r in plan.rewards if r["name"] == "built")
+    assert own["title"] == "speed_flip_reward"
+    assert own["terms"] == [{"when": ["me.vel.y > 2000"], "value": "1"}]
+    assert any("SpeedFlipReward (my_rewards.py, line 5)" in line for line in [*plan.exact, *plan.changed])
+
+
+def test_an_own_reward_without_a_formula_is_left_out_with_its_line(tmp_path: Path) -> None:
+    folder = project(tmp_path)
+    (folder / "my_rewards.py").write_text(
+        "class SpeedFlipReward:\n    def get_reward(self, player, state, previous_action):\n"
+        "        return previous_action[5]\n"
+    )
+    save = ri.read_save(fixture.write(tmp_path / "save", 89))
+    plan = ri.build_plan(save, rlgym_source.read(folder))
+    assert not plan.refused and "built" not in {r["name"] for r in plan.rewards}
+    assert any("SpeedFlipReward (my_rewards.py, line 3): the last controls" in line for line in plan.to_port)
+
+
+def test_the_delay_can_be_kept(tmp_path: Path) -> None:
+    save, _ = plan_for(tmp_path)
     kept = ri.build_plan(save, rlgym_source.read(PROJECT), keep_action_delay=True)
     assert checked_settings(kept.toml, tmp_path, MESHES)[1].env.action_delay == 7
 
@@ -157,7 +177,7 @@ def test_every_step_rewards_are_rescaled_for_the_tick_skip(tmp_path: Path) -> No
         ({"action_parser=LookupAction()": "action_parser=ContinuousAction()"}, "continuous"),
         ({"spawn_opponents=True": "spawn_opponents=False"}, "spawn_opponents"),
         ({"team_size=1": "team_size=2"}, "do not belong together"),
-        ({"rlgym_sim.make(": "RLGym("}, "RLGym 2 bot"),
+        ({"rlgym_sim.make(": "RLGym("}, "is RLGym 2's"),
     ],
 )
 def test_what_cannot_be_imported_is_refused_in_plain_words(
@@ -177,8 +197,10 @@ def test_rlgym_2_observations_are_refused_with_what_is_missing(tmp_path: Path) -
     source = rlgym_source.read(project(tmp_path, "V2()", 1, **code))
     plan = ri.build_plan(save, source)
     assert any("RLGym 2's" in line and "jumping or flipping" in line for line in plan.refused)
+    assert plan.network == plan.refused and plan.fresh, "a new bot can still have its rewards"
     learn = ri.read_save(fixture.write(tmp_path / "learn", 89, learn=True))
-    assert any("RLGym 2 bot" in line for line in ri.build_plan(learn, rlgym_source.read(PROJECT)).refused)
+    plan = ri.build_plan(learn, rlgym_source.read(PROJECT))
+    assert any("do not belong together" in line for line in plan.refused)
 
 
 def test_standardisation_needs_the_saved_statistics(tmp_path: Path) -> None:

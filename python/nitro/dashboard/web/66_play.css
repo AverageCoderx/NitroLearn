@@ -1,0 +1,15 @@
+/* Play a match: the steps to the kick-off and the score. */
+.ms-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ms-steps li { display: grid; grid-template-columns: 18px max-content 1fr; gap: 12px; align-items: baseline; }
+.ms-steps li.todo b { font-weight: 400; opacity: .6; }
+.ms-dot { width: 12px; height: 12px; border: 2px solid currentColor; align-self: center; opacity: .5; }
+.ms-steps .done .ms-dot { background: var(--good); border-color: var(--good); opacity: 1; }
+.ms-steps .failed .ms-dot { background: var(--bad); border-color: var(--bad); opacity: 1; }
+.ms-steps .now .ms-dot { opacity: 1; animation: ms-wait 1.2s ease-in-out infinite; }
+@keyframes ms-wait { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .ms-steps .now .ms-dot { animation: none; } }
+.ms-board { display: flex; align-items: center; justify-content: center; gap: 14px; font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ms-side { min-width: 72px; padding: 6px 14px; text-align: center; border: 2px solid currentColor; }
+.ms-side.blue { color: var(--blue); } .ms-side.orange { color: var(--orange); }
+.ms-clock { font-size: 22px; font-weight: 500; }
+.ms-played { margin-top: 18px; } .ms-played li { margin: 4px 0; }

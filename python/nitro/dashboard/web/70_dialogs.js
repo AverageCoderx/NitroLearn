@@ -28,7 +28,7 @@ function drawHeld() {
   if (!box || !S.data) return;
   const why = heldWord(S.data), del = $("#del-go");
   put(box, why ? `<div class="banner warn">${esc(why)}</div>` : "");
-  if (del) del.disabled = !!why || $("#del-name").value.trim() !== S.data.name;
+  if (del) del.disabled = !!why;
   else $("#rn-go").disabled = !!why;
 }
 const errorLine = text => `<span class="err" role="alert">${esc(tidy(text))}</span>`;
@@ -53,25 +53,22 @@ ACTIONS["rename-go"] = async () => {
   return openBot(out.renamed, "tools");
 };
 function deleteModal() {
-  const b = S.data, runs = String((S.home && S.home.runs) || "runs"), sep = runs.includes("\\") ? "\\" : "/";
-  const made = S.tools && S.tools.rlbot;
+  const b = S.data, made = S.tools && S.tools.rlbot;
   modal(`<h2 class="display">Delete ${esc(b.name)}?</h2>
     <div id="held"></div>
-    <div>This deletes <b>${esc(b.name)}</b> from this PC for good: its folder <span class="mono path">${esc(runs + sep + b.name)}</span>, with its settings, ${b.saves} ${b.saves === 1 ? "save" : "saves"}, notes, charts and recorded games. No other bot is touched. This cannot be undone.</div>
-    ${made ? `<label class="check"><input id="del-rlbot" type="checkbox"><span>Also delete its RLBot bot, <span class="mono">${esc(made.folder)}</span></span></label>` : ""}
-    <label class="f">Type the bot's name to confirm<input id="del-name" class="field" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(b.name)}"></label>
+    <div>${esc(b.name)} goes to <b>Deleted bots</b>, at the foot of the Bots page, with its settings, ${b.saves} ${b.saves === 1 ? "save" : "saves"}, notes and recorded games${b.set_aside ? ", and the training you went back from (its set-aside folder)" : ""}. You can put it back from there. No other bot is touched.</div>
+    <div class="muted">Its disk space comes back only when you press Delete for good there.</div>
+    ${made ? `<label class="check"><input id="del-rlbot" type="checkbox"><span>Also delete its RLBot bot for good, <span class="mono">${esc(made.folder)}</span>. It can be made again from the bot.</span></label>` : ""}
     <div id="del-error"></div>
-    <div class="foot"><button type="button" class="btn" data-close="1">Keep it</button><button type="button" class="btn danger" id="del-go" data-act="delete-go" disabled>Delete ${esc(b.name)}</button></div>`);
+    <div class="foot"><button type="button" class="btn" data-close="1">Keep it</button><button type="button" class="btn danger" id="del-go" data-act="delete-go">Delete ${esc(b.name)}</button></div>`);
   drawHeld();
-  $("#del-name").focus();
 }
-on("input", el => { if (el.id === "del-name") drawHeld(); });
 ACTIONS["delete-go"] = async () => {
   const name = S.bot;
-  if ($("#del-name").value.trim() !== name) return;
   const out = await call("delete_bot", name, !!($("#del-rlbot") && $("#del-rlbot").checked));
   if (out.error) return put($("#del-error"), errorLine(out.error));
-  closeModal(); toast("Deleted " + name + "." + (out.note ? " " + out.note : ""));
+  if (S.failed && S.failed.bot === name) S.failed = null;
+  closeModal(); deletedToast([out], out.note);
   S.view = "home"; S.bot = null; S.data = null;
   await loadHome(); return render();
 };
@@ -83,11 +80,22 @@ ACTIONS.pack = () => openTool("pack");
 // Adds a packed bot: `how` "ready" takes the ready-trained one that comes with NitroLearn, "replace" the pack
 // chosen before in place of the bot of its name, "rename" adds it under the name typed in the dialog.
 async function unpackBot(how) {
-  const out = how === "ready" ? await call("add_ready_bot")
-    : how === "replace" ? await call("unpack_bot", S.unpacking, true)
-    : how === "rename" ? await call("unpack_bot", S.unpacking, false, unspaced($("#up-name").value))
-    : await call("unpack_bot");
-  if (out.cancelled) return;
+  let path = S.unpacking;
+  if (!how) {
+    const chosen = await call("choose_pack");
+    if (chosen.cancelled) return;
+    if (chosen.error) return toast(chosen, true);
+    path = chosen.path;
+  }
+  const adding = how === "ready" ? call("add_ready_bot") : how === "rename" ? call("unpack_bot", path, false, unspaced($("#up-name").value)) : call("unpack_bot", path, how === "replace");
+  let shown = null;
+  if (how !== "rename") await Promise.race([adding, new Promise(r => setTimeout(r, 200))]).then(done => {  // a small one is there at once
+    if (done) return;
+    modal(`<h2 class="display">Adding the ${how === "ready" ? "ready-trained" : "packed"} bot</h2><div role="status">Its settings, saves and charts are being copied into your bots folder. A big bot takes a moment.</div>`);
+    shown = $(".modal");
+  });
+  const out = await adding;
+  if (shown && $(".modal") === shown) closeModal();
   if (out.error) return how === "rename" ? put($("#up-error"), `<span class="err" role="alert">${esc(out.error[0].toUpperCase() + out.error.slice(1))}.</span>`) : toast(out, true);
   if (out.exists) {
     S.unpacking = out.path;
@@ -95,22 +103,13 @@ async function unpackBot(how) {
       <div style="font-size:13.5px;">Add the packed bot under another name, or replace the bot here with it.</div>
       <label class="f">New name<input id="up-name" class="field" type="text" autocomplete="off" spellcheck="false" value="${esc(out.free || "")}"></label>
       <div id="up-error"></div>
-      <div class="muted" style="font-size:13px;">Replacing does not delete the bot here: it is kept, as it is, in the runs folder's .replaced folder.</div>
+      <div class="muted" style="font-size:13px;">Replace it moves the bot here to <b>Deleted bots</b>, at the foot of the Bots page. You can put it back from there.</div>
       <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn" data-act="unpack-replace">Replace it</button><button type="button" class="btn primary" data-act="unpack-rename">Add under the new name</button></div>`);
   }
   closeModal(); await loadHome();
-  toast("Added " + out.unpacked + "." + (how === "ready" ? " Make RLBot bot lets you play against it; Carry on training trains it further." : "") + ((out.rust || []).length ? " It uses Rust rewards of its own (" + out.rust.join(", ") + "): press Build on the Resources page before you start it." : "") + ((out.notes || []).length ? " " + out.notes.join(" ") : ""));
+  toast("Added " + out.unpacked + "." + (how === "ready" ? " Watch it play shows what it can do." : "") + ((out.rust || []).length ? " It uses Rust rewards of its own (" + out.rust.join(", ") + "): press Build on the Resources page before you start it." : "") + ((out.notes || []).length ? " " + out.notes.join(" ") : ""));
   return openBot(out.unpacked);
 }
 ACTIONS.unpack = () => unpackBot("");
-ACTIONS["ready-bot"] = () => {
-  const r = readyBot();
-  if (!r) return;
-  modal(`<h2 class="display">${esc(r.title)}</h2>
-    ${r.about.map(p => `<div style="font-size:14px;">${esc(p)}</div>`).join("")}
-    <div class="muted" style="font-size:13px;">It is added to your bots as ${esc(r.name)}, one like any you make: everything stays on this PC.</div>
-    <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" id="ready-add" data-act="ready-add">Add it</button></div>`);
-};
-ACTIONS["ready-add"] = () => unpackBot("ready");
 ACTIONS["unpack-replace"] = () => unpackBot("replace");
 ACTIONS["unpack-rename"] = () => unpackBot("rename");

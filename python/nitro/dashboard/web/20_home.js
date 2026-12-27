@@ -1,6 +1,6 @@
 // The Bots page: the bot that is training on top, the getting-set-up checklist, and every other bot as one row
 // (a bay) with its emblem, its state, its newest figures and the one action that fits.
-// Before the first bot it is the welcome instead: what NitroLearn does and its three first steps.
+// Before the first bot it is the welcome instead (21_first.js).
 
 // ---------- drawings ----------
 // A bot's reward so far as one small line, its newest value marked.
@@ -76,10 +76,17 @@ function heroActions(b) {
   return `<button type="button" class="btn primary" id="gh-stop" data-act="garage-stop" data-name="${name}" ${b.stopping ? 'disabled title="It saves after the step it is on, then stops"' : ""}>${ICON.stop}${b.stopping ? "Stopping…" : "Stop and save"}</button>
     <button type="button" class="btn strong" id="gh-watch" data-act="garage-watch" data-name="${name}" ${b.saves ? "" : `disabled title="${esc(needsSaveWord(b))}"`}>${ICON.eye}Watch it play</button>`;
 }
+function ladderWord(p) { return p.of ? `Your bots are playing ladder matches: match ${Math.min(Number(p.done || 0) + 1, p.of)} of ${p.of}.` : "Your bots are about to play ladder matches: loading them…"; }
+ACTIONS["home-ladder-stop"] = async () => {
+  const out = await call("ladder_stop");
+  if (out.error) toast(out, true);
+  return refreshGarage();
+};
 // What else runs beside the bot on top, and what waits to.
 function alsoHTML(bots, hero) {
   const others = bots.filter(b => b !== hero && (botRuns(b) || b.status === "starting" || b.checking));
   const parts = others.map(b => `<span><button type="button" class="btn link" data-bot="${esc(b.name)}">${esc(b.name)}</button> ${esc(botRuns(b) ? doingWord(b).toLowerCase() : b.status === "starting" ? "waits to start" : "tries rewards")}</span>`);
+  if (hero && S.home && S.home.ladder) parts.push(`<span>The ladder plays (<button type="button" class="btn link" data-go="ladder">Ladder</button>)</span>`);
   if (S.garage && S.garage.converting) parts.push(`<span>Replays are being converted (<button type="button" class="btn link" data-go="resources">Resources</button>)</span>`);
   return parts.length ? `<span class="cap muted">${hero ? "Also at work" : "At work"}</span>${parts.join("")}` : "";
 }
@@ -93,7 +100,8 @@ function heroTag(b) {
 function drawHero(bots, hero) {
   const box = $("#g-hero");
   if (!hero) {
-    const also = alsoHTML(bots, null);
+    const also = alsoHTML(bots, null), playing = S.home && S.home.ladder;
+    if (playing) return put(box, `<div class="pitlane" data-ladder><span class="tag strong">Ladder</span><span>${ladderWord(playing)} Training waits until they are done.</span><button type="button" class="btn small" data-go="ladder">Open the Ladder</button><button type="button" class="btn small danger" data-act="home-ladder-stop" title="The matches already played are kept">Stop</button>${also ? `<span class="g-also">${also}</span>` : ""}</div>`);
     return put(box, bots.length ? `<div class="pitlane"><span class="tag">Idle</span><span>Nothing is training right now.${also ? "" : " Start a bot from its row below."}</span>${also ? `<span class="g-also">${also}</span>` : ""}</div>` : "");
   }
   // The frame is drawn once a bot; its parts each only when they change, so no click on a button is lost.
@@ -122,7 +130,7 @@ function setupSteps(bots) {
   return [
     { key: "pc", state: state(checks ? checks.filter(c => c !== arena) : []), done: "This PC is ready", todo: "This PC is not ready", checking: "Checking this PC…" },
     { key: "arena", state: state([arena]), done: "Arena files found", todo: "Arena files not found", checking: "Looking for the arena files…" },
-    { key: "bot", state: bots.length ? "done" : "todo", done: "First bot made", todo: "Make your first bot" },
+    { key: "bot", state: ownBots().length ? "done" : "todo", done: "First bot made", todo: "Make your own bot" },
     { key: "rlbot", state: rlbotFound() ? "done" : "todo", done: "RLBot v5 found", todo: "Tell NitroLearn where RLBot is" },
   ];
 }
@@ -132,21 +140,21 @@ function laneHTML(bots) {
   if (prefs.setup_done || !bots.length) return "";  // before the first bot, the welcome has the steps
   const list = setupSteps(bots), done = list.filter(s => s.state === "done").length;
   if (done === list.length) return `<div class="setup" role="status"><span class="cap">All set</span><span class="setup-step done"><span class="setup-tick">${SETUP_TICK}</span>This PC, the arena files, your first bot and RLBot are ready.</span><span class="grow"></span><button type="button" class="btn small ghost" id="setup-dismiss" data-act="setup-dismiss" title="Hides this line for good">Dismiss</button></div>`;
-  const later = !bots.some(b => b.saves);  // RLBot has nothing to play before a bot's first save
+  const later = !ownBots().some(b => b.saves);  // RLBot has nothing to play before a bot's first save
   const item = s => s.state === "done" ? `<span class="setup-step done"><span class="setup-tick">${SETUP_TICK}</span>${esc(s.done)}</span>`
     : s.state === "checking" ? `<span class="setup-step muted"><span class="setup-tick todo"></span>${esc(s.checking)}</span>`
     : s.state === "problem" ? `<span class="setup-step"><span class="setup-tick hazard" aria-hidden="true"></span><button type="button" class="btn link" id="setup-${s.key}" data-go="doctor" title="Check this PC says what is wrong and how to fix it">${esc(s.todo)}</button></span>`
     : `<span class="setup-step"><span class="setup-tick todo"></span><b>${esc(s.todo)}</b>${s.key === "rlbot" && later ? '<span class="tag">Later</span>' : ""}</span>`;
   const next = list.find(s => s.state === "problem") || list.find(s => s.state === "todo");
   const button = !next ? "" : next.state === "problem" ? `<button type="button" class="btn small primary" id="setup-next" data-go="doctor">See how to fix it</button>`
-    : next.key === "bot" ? ""  // the empty list's own big button makes it
+    : next.key === "bot" ? '<button type="button" class="btn small primary" id="setup-next" data-act="newbot">Make your own bot</button>'
     : `<button type="button" class="btn small${later ? "" : " primary"}" id="setup-next" data-act="rlbot-choose">Choose RLBot…</button>`;
   return `<div class="setup" aria-label="Getting set up"><span class="cap">Getting set up · ${done} of ${list.length}</span>${list.map(item).join("")}<span class="grow"></span>${button}</div>`;
 }
 // The checks of Check this PC, once a session and in the background, while the checklist still shows. They
 // start a moment after the Bots page is drawn, and wait for the next visit when it was left meanwhile.
 function askSetup() {
-  if (S.setupAsked || S.doctor || ((S.home && S.home.prefs) || {}).setup_done || !homeBots().length) return;
+  if (S.setupAsked || S.doctor || ((S.home && S.home.prefs) || {}).setup_done) return;
   S.setupAsked = true;
   setTimeout(() => {
     if (S.doctor) return;
@@ -155,64 +163,6 @@ function askSetup() {
     drawGarage();
   }, 1200);
 }
-
-// ---------- the welcome (no bot yet) ----------
-// Check this PC's answer as the welcome's first step shows it: its state, a line, and each problem.
-function welcomePC() {
-  const d = S.doctor;
-  if (!d) return { state: "todo", line: "Sees whether this PC can train: the graphics card, the arena files, room on the disk.", button: "Check this PC" };
-  if (d.running) return { state: "checking", line: "Checking… a few seconds, sometimes a minute the first time.", button: "Checking…" };
-  if (d.error) return { state: "problem", line: "The checks did not finish.", problems: [{ name: "Check this PC", message: d.error.split("\n")[0], actions: d.actions }], button: "Check again" };
-  const problems = (d.checks || []).filter(c => c.state === "problem");
-  if (problems.length) return { state: "problem", line: `${problems.length === 1 ? "1 thing needs" : problems.length + " things need"} fixing before training:`, problems, button: "Check again" };
-  const n = d.warnings || 0, card = (d.checks || []).find(c => c.name === "Graphics card" && c.state === "warning");
-  if (card && /^No NVIDIA|for the processor$/.test(card.message)) return { state: "done", slow: true, line: "Training works, but slowly: " + (card.message.startsWith("No ") ? "no NVIDIA card was found." : "PyTorch cannot use a graphics card here."), button: "Check again", warned: true };
-  return { state: "done", line: "This PC is ready." + (n ? ` ${n === 1 ? "1 warning" : n + " warnings"}: training works, but read ${n === 1 ? "it" : "them"} on Check this PC.` : ""), button: "Check again", warned: n > 0 };
-}
-function welcomeStep(n, key, state, title, line, button, extra, later, slow) {
-  const mark = state === "done" ? SETUP_TICK : state === "problem" ? "" : esc(n);
-  return `<li class="wstep" data-step="${key}" data-state="${state}">
-      <span class="wmark${state === "problem" ? " hazard" : ""}" aria-hidden="true">${mark}</span>
-      <div class="wbody"><div class="wtitle">${esc(title)}${later ? '<span class="tag">Later</span>' : ""}</div><div class="wline${slow ? " slow" : ""}" id="wel-${key}-line">${esc(line)}</div>${extra || ""}</div>
-      ${button}
-    </li>`;
-}
-// The ready-trained bot that comes with NitroLearn, or null: this one has none, or it is among the bots already.
-function readyBot() { const r = S.home && S.home.ready_bot; return r && !r.added ? r : null; }
-function readyButton(kind, words) {
-  return readyBot() ? `<button type="button" class="btn ${kind}" id="g-ready" data-act="ready-bot" title="A 1v1 bot that is already trained: play against it, or train it further">${esc(words)}</button>` : "";
-}
-function welcomeHTML() {
-  const logo = $("#band .lockup svg"), fair = $("#foot span");
-  const pc = welcomePC();
-  const problems = (pc.problems || []).map(c => `<li><button type="button" class="btn link" data-go="doctor" title="Check this PC says how to fix it">${esc(CHECK_NAMES[c.name] || c.name)}</button> <span class="muted">${esc(c.message)}</span> ${actionsHTML(c.actions)}</li>`).join("");
-  const pcExtra = (problems ? `<ul class="wproblems">${problems}</ul>` : "") + (pc.warned ? '<button type="button" class="btn link" data-go="doctor">See the warnings</button>' : "");
-  const rlbot = rlbotFound() ? "done" : "todo";
-  return `<section class="welcome" aria-label="Welcome to NitroLearn">
-      <div class="welcome-top"><div class="welcome-head">
-        <div class="welcome-lockup">${logo ? logo.outerHTML : ""}<span class="wordmark"><b>Nitro</b>Learn</span></div>
-        <p class="welcome-what">NitroLearn trains Rocket League bots on this PC: a bot plays thousands of games against itself and gets better at what you reward.</p>
-        <p class="welcome-fair">${esc(fair ? fair.textContent : "")}</p>
-      </div>${fewEmblems()}</div>
-      <ol class="welcome-steps">
-        ${welcomeStep(1, "pc", pc.state, "Check this PC", pc.line, `<button type="button" class="btn small" id="wel-pc" data-act="welcome-check" ${pc.state === "checking" ? "disabled" : ""}>${esc(pc.button)}</button>`, pcExtra, false, pc.slow)}
-        ${welcomeStep(2, "bot", "todo", "Make your first bot", "A minute to make. Almost everything about it can be changed later.", '<button type="button" class="btn small primary" id="g-first" data-act="newbot">Make your first bot</button>', readyBot() ? `<div class="wline">Want to start with one that can already play? ${readyButton("link", "Add a bot that is already trained")} and watch it or play against it.</div>` : "")}
-        ${rlbot === "done"
-          ? welcomeStep(3, "rlbot", rlbot, "RLBot v5 is found", "RLBot plays your bot in a real Rocket League match, offline. Open RLBot (top right) starts it.", '<button type="button" class="btn small" id="wel-rlbot" data-act="rlbot-open">Open RLBot</button>', "", true)
-          : welcomeStep(3, "rlbot", rlbot, "Tell NitroLearn where RLBot is", "RLBot plays your bot in a real Rocket League match, offline. Only needed once a bot has trained.", '<button type="button" class="btn small" id="wel-rlbot" data-act="rlbot-choose">Choose RLBot…</button>', `<div class="rli" data-where="welcome">${rlbotInstallHTML("welcome")}</div>`, true)}
-      </ol>
-      <div class="welcome-foot">
-        <button type="button" class="btn link" id="g-unpack" data-act="unpack" title="A bot packed on another computer (its Tools tab: Pack for another computer), such as a rented cloud machine">Add a packed bot instead</button>
-        <span class="grow"></span>
-        <button type="button" class="btn small ghost" id="welcome-dismiss" data-act="setup-dismiss" title="Hides this welcome for good">Hide this welcome</button>
-      </div>
-    </section>`;
-}
-ACTIONS["welcome-check"] = () => {
-  const done = ACTIONS["doctor-run"]();
-  drawGarage();
-  return Promise.resolve(done).then(() => { if (S.view === "home") drawGarage(); });
-};
 
 // ---------- the bays ----------
 // The one button of a bot's row: what it says, what it does ("start", "stop", "settings" or "open"), its look,
@@ -240,13 +190,13 @@ function bayHTML(b) {
       <span class="state"><span class="tag ${look}">${esc(word)}</span>${speed}${waitingTag(b)}</span>
       <span class="g-fig"><b class="num">${steps(b.agent_steps)}</b><span class="cap muted">steps</span></span>
       <span class="g-fig"><b class="num">${b.saves}</b><span class="cap muted">${b.saves === 1 ? "save" : "saves"}</span></span>
-      <span class="trend">${spark ? `<span title="Reward so far">${spark}</span>` : ""}<span class="cap muted">${b.saves ? "Last save " + esc(ago(g.last_save || b.updated)) : "No save yet"}</span></span>
+      <span class="trend">${spark ? `<span title="Reward so far">${spark}</span>` : ""}<span class="cap muted">${measureWord(b) || (b.saves ? "Last save " + esc(ago(g.last_save || b.updated)) : "No save yet")}</span></span>
     </button>
     <button type="button" class="btn small ${kind}" id="bay-act-${name}" data-act="bay-go" data-name="${name}" data-do="${what}" ${title ? `title="${esc(title)}"` : ""} ${off ? "disabled" : ""}>${esc(label)}</button>`;
 }
 // With more bots than this, a line above the list finds and sorts them.
 const FIND_FROM = 8;
-const GARAGE_SORTS = { changed: "Last changed", name: "Name", steps: "Most steps" };
+const GARAGE_SORTS = { changed: "Last changed", name: "Name", steps: "Most steps", room: "Most room on the disk", strength: "Strongest on the Ladder" };
 function garageSort() { const s = S.garageSort || ((S.home && S.home.prefs) || {}).garage_sort; return GARAGE_SORTS[s] ? s : "changed"; }
 // Whether a bot is one the find box asks for: every word in its name, or its game size.
 function fitsFind(b) {
@@ -257,6 +207,7 @@ function shownRows(rows) {
   const sort = garageSort(), found = rows.filter(fitsFind);
   if (sort === "name") found.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   if (sort === "steps") found.sort((a, b) => b.agent_steps - a.agent_steps);
+  if (sort === "room" || sort === "strength") sortByMeasure(found, sort);
   return found;
 }
 // What the page says when Python could not read the bots: never the welcome, as if they were gone.
@@ -271,27 +222,32 @@ function drawList(bots, hero) {
   let rows = bots.filter(b => b !== hero);
   if (finds) rows = shownRows(rows);
   rows = [...rows.filter(botRuns), ...rows.filter(b => !botRuns(b))];
-  const tools = `<button type="button" class="btn small" id="g-unpack" data-act="unpack" title="A bot packed on another computer (its Tools tab: Pack for another computer), such as a rented cloud machine">Add a packed bot…</button>`;
+  const tools = `<button type="button" class="btn small" id="g-unpack" data-act="unpack" title="A bot packed on another computer (its Tools tab: Pack into one file), such as a rented cloud machine">Add a packed bot…</button>`;
   if (!bots.length && !((S.home && S.home.prefs) || {}).setup_done) return put(box, welcomeHTML());
   if (!bots.length) {
     return put(box, `<section class="firstrun"><div class="firstrun-words">
         <h1 class="display">No bots yet</h1>
         <p>NitroLearn trains Rocket League bots on this PC: a bot plays thousands of games against itself and gets better at what you reward. When it is good enough, it plays a real match, offline, through RLBot.</p>
         <p class="muted">A first bot takes a minute to make. Almost everything about it can be changed later.</p>
-        <div class="row"><button type="button" class="btn primary big" id="g-first" data-act="newbot">Make your first bot</button>${readyButton("small", "Try a ready-trained bot")}${tools}</div>
+        <div class="row"><button type="button" class="btn primary big" id="g-first" data-act="newbot">Make your first bot</button>${readyButton("small", "Watch a bot play")}${tools}</div>
       </div>${fewEmblems()}</section>`);
   }
   // The frame and its find box stay; the rows hold one box a bot, each drawn anew only when it changed.
   const find = finds ? `<div class="g-find"><label class="search"><span class="sr">Find a bot</span>${ICON.search}<input id="g-find" class="field" type="search" autocomplete="off" spellcheck="false" placeholder="Find a bot: its name, 1v1 or 2v2"></label>
-      <label class="g-sort"><span class="cap muted">Sort</span><select id="g-sort" class="field">${Object.entries(GARAGE_SORTS).map(([k, word]) => `<option value="${k}">${word}</option>`).join("")}</select></label></div>` : "";
-  const framed = put(box, `<div class="heading"><h1 class="display">Your bots</h1><div class="row">${readyButton("small", "Add the ready-trained bot…")}${tools}<button type="button" class="btn small primary" id="g-new" data-act="newbot">+ New bot</button></div></div>
+      <label class="g-sort"><span class="cap muted">Sort</span><select id="g-sort" class="field">${Object.entries(GARAGE_SORTS).map(([k, word]) => `<option value="${k}">${word}</option>`).join("")}</select></label></div><div id="g-pickbar"></div>` : "";
+  const framed = put(box, `<div class="heading"><h1 class="display">Your bots</h1><div class="row">${readyButton("small", "Watch a trained bot")}${tools}<button type="button" class="btn small${ownBots().length ? " primary" : ""}" id="g-new" data-act="newbot">+ New bot</button></div></div>
     ${find}<div id="g-rows"></div>
+    <div id="g-deleted"></div>
     <div class="muted garage-note">Make a bot, train it, change its settings, watch it play and turn it into an RLBot bot, all from here. Changes you make wait until you press Apply.</div>`);
   if (framed && finds) { $("#g-find").value = S.garageFind || ""; $("#g-sort").value = garageSort(); }
+  put($("#g-deleted"), deletedLine());
+  if (!finds) S.picked = null;
+  const parts = finds ? inFolders(rows) : [{ folder: "", rows }];
   const none = bots.length === 1 ? `${hero && hero.name} is your only bot.` : hero && fitsFind(hero) ? `${hero.name} is at the top of this page.` : `No bot matches “${S.garageFind}”.`;
-  put($("#g-rows"), rows.length ? `<div class="bays">${rows.map(b => `<div class="botcard" data-bot="${esc(b.name)}"></div>`).join("")}</div>` : `<div class="muted" style="padding:14px 4px;">${esc(none)}</div>`);
+  put($("#g-rows"), rows.length ? `<div class="bays">${bayRows(parts)}</div>` : `<div class="muted" style="padding:14px 4px;">${esc(none)}</div>`);
   const boxes = box.querySelectorAll(".botcard");
-  rows.forEach((b, i) => put(boxes[i], bayHTML(b)));
+  parts.flatMap(p => p.rows).forEach((b, i) => put(boxes[i], pickHTML(b) + bayHTML(b)));
+  if (finds) drawPickBar(bots);  // it says how many of the chosen are not among these rows
   const bays = box.querySelector(".bays:not(.all)");
   if (bays) setTimeout(() => requestIdleCallback(() => bays.classList.add("all"), { timeout: 1000 }), 50);
 }
@@ -303,7 +259,7 @@ function drawGarage() {
     const bots = homeBots(), hero = heroBot(bots);
     put($("#g-news"), newsHTML(bots));
     drawHero(bots, hero);
-    put($("#g-lane"), S.homeError && bots.length ? homeErrorHTML() : laneHTML(bots));
+    put($("#g-lane"), S.homeError && bots.length ? homeErrorHTML() : cutShortHTML(bots) + laneHTML(bots));
     drawList(bots, hero);
   });
 }

@@ -11,9 +11,14 @@
 #endif
 ; The optional parts, as tools\install_steps.py names them (PARTS): the Components page's names.
 #define Parts "gpu,rlbot,start_menu,desktop,rust,dev,recordings"
+; Setup's name for NitroLearn, the same in every version (EntryId below).
+#define AppIdentity "{8C1E5A42-3B7D-4F2A-9E61-6D0B7C2F4A19}"
 
 [Setup]
-AppId={{8C1E5A42-3B7D-4F2A-9E61-6D0B7C2F4A19}
+; AppIdentity plus, for a second NitroLearn in another folder, its folder's mark (EntryId below), so each has
+; its own line in Windows' Apps list. An AppId made by code needs UsePreviousLanguage=no.
+AppId={code:EntryId}
+UsePreviousLanguage=no
 AppName=NitroLearn
 AppVersion={#AppVersion}
 AppVerName=NitroLearn {#AppVersion}
@@ -46,7 +51,7 @@ OutputDir=build\output
 OutputBaseFilename=NitroLearn-Setup
 Compression=lzma2/max
 SolidCompression=yes
-UninstallDisplayName=NitroLearn
+UninstallDisplayName={code:EntryName}
 UninstallDisplayIcon={app}\python\nitro\brand\icon.ico
 ; The uninstall entry in Windows' Apps list (one per-user key under HKCU, removed by uninstalling). Set it to
 ; "no" for an install that writes nothing to the registry: uninstall is then unins000.exe in the folder.
@@ -73,8 +78,9 @@ ConfirmUninstall=Uninstall %1?%n%nNext, you choose whether to keep your bots and
 ; Kept bots are named in their own message after this one (usDone), only when they were kept.
 UninstalledAll=%1 is uninstalled.
 SelectComponentsDesc=Which parts of NitroLearn should be installed?
-FinishedLabelNoIcons=NitroLearn is installed. Open it from the Start menu any time.%n%nThe first time it opens, a short welcome walks you through making your first bot.%n%nTo uninstall, use Windows' Settings > Apps. It asks whether to keep your bots first.
-FinishedLabel=NitroLearn is installed. Open it from the Start menu any time.%n%nThe first time it opens, a short welcome walks you through making your first bot.%n%nTo uninstall, use Windows' Settings > Apps. It asks whether to keep your bots first.
+; The last page says how to open it itself (HowToOpen).
+FinishedLabelNoIcons=NitroLearn is installed.%n%nThe first time it opens, a short welcome walks you through making your first bot.%n%nTo uninstall, use Windows' Settings > Apps. It asks whether to keep your bots first.
+FinishedLabel=NitroLearn is installed.%n%nThe first time it opens, a short welcome walks you through making your first bot.%n%nTo uninstall, use Windows' Settings > Apps. It asks whether to keep your bots first.
 
 [Types]
 Name: "recommended"; Description: "Recommended installation"
@@ -158,6 +164,7 @@ const
   { Longer than this, Windows can fail on the paths deep inside the folder (install.ps1 says the same). }
   LongestFolder = 80;
   NoPowerShell = 'Setup could not start a part of Windows it needs (PowerShell). An antivirus or the rules of a work or school PC may block it: allow NitroLearn-Setup there, then press Retry.';
+  UninstallKeys = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
   MarkPending = #$00B7;
   MarkRunning = #$2026;
   MarkDone = #$2713;
@@ -166,9 +173,9 @@ const
 var
   StepKeys, StepTexts, StepStates: TArrayOfString;
   Checklist: TNewMemo;
-  LogFile, StopText, DoctorText, NoteText: String;
-  Succeeded, CardShown, RLBotInstalled, NoCard, NoDriver, KeepUserFiles: Boolean;
-  TypesChangedBefore: TNotifyEvent;
+  LogFile, StopText, DoctorText, NoteText, OpensFrom: String;
+  WizardMade, Succeeded, Stopping, CardShown, RLBotInstalled, NoCard, NoDriver, KeepUserFiles: Boolean;
+  TypesChangedBefore, CancelBefore: TNotifyEvent;
 
 { ---------- the install folder ---------- }
 
@@ -192,6 +199,60 @@ begin
     Rest := Copy(Rest, Comma + 1, Length(Rest));
     if (Length(Lower) > Length(Ending)) and (Copy(Lower, Length(Lower) - Length(Ending) + 1, Length(Ending)) = Ending) then
       Result := True;
+  end;
+end;
+
+{ The line in Windows' Apps list that belongs to a NitroLearn in Dir only: AppIdentity and the folder's mark. }
+function OwnEntry(const Dir: String): String;
+begin
+  Result := '{#AppIdentity}-' + Copy(GetSHA256OfUnicodeString(AnsiLowercase(RemoveBackslashUnlessRoot(Dir))), 1, 12);
+end;
+
+{ Whether the entry AppIdentity (the only one until 1.0.10) is another folder's, with NitroLearn still in it. }
+function EntryTaken(const Dir: String): Boolean;
+var
+  Where: String;
+begin
+  Result := False;
+  if RegQueryStringValue(HKEY_CURRENT_USER, UninstallKeys + '{#AppIdentity}_is1', 'InstallLocation', Where) then
+    Result := (Where <> '') and (CompareText(RemoveBackslashUnlessRoot(Where), RemoveBackslashUnlessRoot(Dir)) <> 0) and FileExists(AddBackslash(Where) + 'unins000.exe') and FileExists(AddBackslash(Where) + 'Install NitroLearn.cmd');
+end;
+
+function HasOwnEntry(const Dir: String): Boolean;
+begin
+  Result := RegKeyExists(HKEY_CURRENT_USER, UninstallKeys + OwnEntry(Dir) + '_is1');
+end;
+
+{ AppId. Before the wizard is there Setup asks for the last install's folder and parts: AppIdentity's. From
+  then on it is the chosen folder's: AppIdentity, as every install until 1.0.10, unless a NitroLearn in
+  another folder has it. An entry of its own stays the folder's, also once that other one is gone. }
+function EntryId(Param: String): String;
+begin
+  Result := '{#AppIdentity}';
+  if WizardMade then
+    if HasOwnEntry(WizardDirValue) or EntryTaken(WizardDirValue) then
+      Result := OwnEntry(WizardDirValue);
+end;
+
+function EntryName(Param: String): String;
+begin
+  Result := 'NitroLearn';
+  if EntryId('') <> '{#AppIdentity}' then
+    Result := Result + ' (' + RemoveBackslashUnlessRoot(WizardDirValue) + ')';
+end;
+
+{ A folder whose entry a second install took over (until 1.0.10) gets one of its own now. Its old uninstaller
+  would remove the other folder's entry with it, so Setup writes a new one in its place. }
+procedure DropOldUninstaller;
+var
+  Dir: String;
+begin
+  Dir := AddBackslash(WizardDirValue);
+  if EntryTaken(Dir) and not HasOwnEntry(Dir) then
+  begin
+    DeleteFile(Dir + 'unins000.dat');
+    DeleteFile(Dir + 'unins000.msg');
+    DeleteFile(Dir + 'unins000.exe');
   end;
 end;
 
@@ -243,6 +304,21 @@ end;
   an uninstall kept of it. A folder that can break the install (OneDrive, a very long path) is asked about,
   but not in a silent install, and not when NitroLearn is there already: another folder would leave the
   bots behind. }
+{ Whether NitroLearn can be written into Dir (Windows keeps Program Files for administrators): tried with a
+  file, and nothing of it is left. }
+function CanWriteTo(const Dir: String): Boolean;
+var
+  Made: String;
+begin
+  Made := '';
+  if not DirExists(Dir) then
+    Made := Dir;
+  Result := ForceDirectories(Dir) and SaveStringToFile(AddBackslash(Dir) + 'nitrolearn-setup.tmp', 'x', False);
+  DeleteFile(AddBackslash(Dir) + 'nitrolearn-setup.tmp');
+  if Made <> '' then
+    RemoveDir(Made);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Dir: String;
@@ -254,6 +330,11 @@ begin
     if DirExists(Dir) and not HoldsOnlyKeptFiles(Dir) and not FileExists(AddBackslash(Dir) + 'Install NitroLearn.cmd') then
     begin
       MsgBox('This folder already holds other files. Choose a new or empty folder for NitroLearn: uninstalling NitroLearn later removes its folder.', mbError, MB_OK);
+      Result := False;
+    end
+    else if not CanWriteTo(Dir) then
+    begin
+      MsgBox('NitroLearn cannot write into this folder: Windows keeps it for other programs, or the drive is write-protected.' + #13#10#13#10 + 'Choose a folder of your own, such as ' + ExpandConstant('{localappdata}\Programs\NitroLearn') + '.', mbError, MB_OK);
       Result := False;
     end
     else if not WizardSilent and not FileExists(AddBackslash(Dir) + 'Install NitroLearn.cmd') then
@@ -403,6 +484,9 @@ begin
 end;
 
 procedure SettleFoundParts;
+var
+  CountRoom: TNotifyEvent;
+  Kind: Integer;
 begin
   if NoCard and NoDriver then
     SettleItem(GpuItem, 'PyTorch for the graphics card: this PC has an NVIDIA card, but its driver is missing or does not answer, so the processor version is installed. Install the driver from nvidia.com/drivers, restart, then run this setup again')
@@ -410,6 +494,13 @@ begin
     SettleItem(GpuItem, 'PyTorch for the graphics card: no NVIDIA card was found, so the processor version is installed');
   if RLBotInstalled then
     SettleItem(RLBotItem, 'RLBot v5: already installed on this PC, NitroLearn finds it by itself');
+  { The page counts the room again: the ticks taken away here would count for it, and for "not enough disk
+    space", until someone clicked in the list. }
+  CountRoom := WizardForm.ComponentsList.OnClickCheck;
+  Kind := WizardForm.TypesCombo.ItemIndex;
+  if CountRoom <> nil then
+    CountRoom(WizardForm.ComponentsList);
+  WizardForm.TypesCombo.ItemIndex := Kind;  { counting makes it "Custom" }
 end;
 
 procedure ShowCard;
@@ -506,7 +597,7 @@ var
   I, Done: Integer;
   Shown, Mark: String;
 begin
-  Shown := 'This takes about 20 minutes on a normal connection, longer on a slow one. It cannot be' + #13#10 + 'cancelled part way: let it finish (what was downloaded is kept if it stops).' + #13#10 + 'PyTorch is most of the wait: the bar stands still while it downloads.' + #13#10#13#10;
+  Shown := 'This takes about 20 minutes on a normal connection, longer on a slow one.' + #13#10 + 'PyTorch is most of the wait: the bar stands still while it downloads.' + #13#10 + 'Cancel stops it for now: what was downloaded is kept.' + #13#10#13#10;
   Done := 0;
   for I := 0 to GetArrayLength(StepKeys) - 1 do
   begin
@@ -545,14 +636,24 @@ begin
   ShowSteps;
 end;
 
+{ Inno Setup turns its window off while it waits for a program: on again, so that Cancel can be pressed. }
+function EnableWindow(Window: HWND; Enable: BOOL): BOOL;
+  external 'EnableWindow@user32.dll stdcall';
+
 procedure InstallOutput(const S: String; const Error, FirstLine: Boolean);
 var
   Line: String;
 begin
+  EnableWindow(WizardForm.Handle, True);
   Line := Trim(S);
   SaveStringToFile(LogFile, S + #13#10, True);
   if Error then
     Exit;
+  if Copy(Line, 1, 13) = '@@nitro open ' then
+  begin
+    OpensFrom := Copy(Line, 14, Length(Line));
+    Exit;
+  end;
   if Copy(Line, 1, 8) = '@@nitro ' then
   begin
     SetStep(Copy(Line, 9, Length(Line)));
@@ -598,15 +699,16 @@ begin
   Result := 'To open the folder, press the Windows key and R together, paste this and press Enter:' + #13#10 + ExpandConstant('{app}');
 end;
 
-{ A step's state in the checklist: '', start, done or fail. }
-function StepState(const Key: String): String;
-var
-  I: Integer;
+{ The last page's words on how to open NitroLearn, by the shortcuts install_steps.py found there (opens_from):
+  none was chosen, or it could not be made, or the Start menu's opens another folder's NitroLearn. }
+function HowToOpen: String;
 begin
-  Result := '';
-  for I := 0 to GetArrayLength(StepKeys) - 1 do
-    if StepKeys[I] = Key then
-      Result := StepStates[I];
+  if OpensFrom = 'start_menu' then
+    Result := 'Open it from the Start menu any time.'
+  else if OpensFrom = 'desktop' then
+    Result := 'Open it with the NitroLearn shortcut on your desktop any time.'
+  else
+    Result := 'Open it with "Open the dashboard" in its Shortcuts folder. ' + OpenFolderHint;
 end;
 
 { A stop's reason as the Retry box says it: the scripts' own words are for a run by hand, where the installer
@@ -636,6 +738,24 @@ begin
     Exec(ExpandConstant('{win}\explorer.exe'), '/select,"' + LogFile + '"', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
+function StopFile: String;
+begin
+  Result := ExpandConstant('{app}\.tmp\stop-setup');
+end;
+
+{ Cancel while the parts are set up. Inno Setup cannot end that program, so it is asked to: install.ps1 and
+  tools\install_steps.py look for this file twice a second. }
+procedure StopSteps(Sender: TObject);
+begin
+  if MsgBox('Stop setting up NitroLearn?' + #13#10#13#10 + 'What was downloaded is kept: run NitroLearn-Setup again later and it carries on from there. Any bots you have are safe.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+    Exit;
+  ForceDirectories(ExtractFileDir(StopFile));
+  Stopping := SaveStringToFile(StopFile, 'stop', False);
+  WizardForm.CancelButton.Enabled := not Stopping;
+  if Stopping then
+    WizardForm.StatusLabel.Caption := 'Stopping...';
+end;
+
 { True when it stopped and the person pressed Retry: to be run again, which carries on from what is there. }
 function RunInstallSteps: Boolean;
 var
@@ -646,14 +766,20 @@ begin
   StopText := '';
   NoteText := '';
   DoctorText := '';
+  OpensFrom := '';
   LogFile := ExpandConstant('{app}\install-log.txt');
   DeleteFile(LogFile);
+  Stopping := False;
+  DeleteFile(StopFile);
   ListSteps;
   WizardForm.ProgressGauge.Min := 0;
   WizardForm.ProgressGauge.Max := GetArrayLength(StepKeys);
   Checklist.Visible := True;
   ShowSteps;
-  WizardForm.CancelButton.Enabled := False;
+  CancelBefore := WizardForm.CancelButton.OnClick;
+  WizardForm.CancelButton.OnClick := @StopSteps;
+  WizardForm.CancelButton.Enabled := True;
+  WizardForm.PageDescriptionLabel.Caption := 'PyTorch is a big download, so it can take a while.';
   WizardForm.StatusLabel.Caption := 'Downloading and setting up NitroLearn''s parts...';
   WizardForm.FilenameLabel.Caption := '';
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\install.ps1') + '" -Parts "' + SelectedParts + '" -NoLaunch -Progress';
@@ -673,6 +799,8 @@ begin
     SaveStringToFile(LogFile, GetExceptionMessage + #13#10, True);
     StopText := NoPowerShell;
   end;
+  WizardForm.CancelButton.OnClick := CancelBefore;
+  DeleteFile(StopFile);
   Succeeded := Code = 0;
   if Succeeded then
   begin
@@ -696,7 +824,7 @@ begin
   begin
     if DoctorText <> '' then
       SuppressibleMsgBox('NitroLearn is installed, but its final check found something to fix.' + #13#10#13#10 + 'Open NitroLearn (Finish opens it) and press "Check this PC" at the top: it says what, with the button that fixes it.', mbInformation, MB_OK, IDOK)
-    else
+    else if not Stopping then
     begin
       if StopText = '' then
         StopText := 'Something unexpected stopped setup. Press Retry.';
@@ -716,6 +844,7 @@ end;
 
 procedure InitializeWizard;
 begin
+  WizardMade := True;
   Checklist := TNewMemo.Create(WizardForm);
   Checklist.Parent := WizardForm.InstallingPage;
   Checklist.Left := WizardForm.ProgressGauge.Left;
@@ -734,21 +863,33 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpSelectComponents) and not CardShown then
     ShowCard;
-  { A stopped install says so; with no Start menu shortcut (not chosen, or it could not be made), the
-    folder's own one and how to get there. }
+  { A stopped install says so; a finished one how to open it. }
+  if (CurPageID = wpFinished) and Stopping and not InstallSucceeded then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'You stopped setup';
+    WizardForm.FinishedLabel.Caption := 'NitroLearn is not ready to use yet. What was downloaded is kept, and any bots you have are safe.' + #13#10#13#10 + 'To carry on, run NitroLearn-Setup again and choose the same folder.'
+  end
+  else
   if (CurPageID = wpFinished) and not InstallSucceeded then
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Setup did not finish';
     WizardForm.FinishedLabel.Caption := 'Setup stopped before NitroLearn was fully installed (the message before this page said why). What was downloaded is kept, and any bots you have are safe. To carry on, run NitroLearn-Setup again and choose the same folder.'
   end
-  else if (CurPageID = wpFinished) and (StepState('shortcuts') <> 'done') then
-    WizardForm.FinishedLabel.Caption := 'NitroLearn is installed. Open it with "Open the dashboard" in its Shortcuts folder. ' + OpenFolderHint + #13#10#13#10 + 'The first time it opens, a short welcome walks you through making your first bot.' + #13#10#13#10 + 'To uninstall, use Windows'' Settings > Apps. It asks whether to keep your bots first.';
+  else if CurPageID = wpFinished then
+  begin
+    WizardForm.FinishedLabel.Caption := 'NitroLearn is installed. ' + HowToOpen + #13#10#13#10 + 'The first time it opens, a short welcome walks you through making your first bot.';
+    { With the folder's address above there is no room for more. }
+    if (OpensFrom = 'start_menu') or (OpensFrom = 'desktop') then
+      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'To uninstall, use Windows'' Settings > Apps. It asks whether to keep your bots first.';
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Again: Boolean;
 begin
+  if CurStep = ssInstall then
+    DropOldUninstaller;
   if CurStep = ssPostInstall then
     repeat
       Again := RunInstallSteps;

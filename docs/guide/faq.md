@@ -19,8 +19,8 @@ No. Training runs in a simulator, with the arena files NitroLearn downloads. You
 RLBot v5) only to play your bot in a real match.
 
 **How long until my bot is good?**
-With an NVIDIA card: the first save after about 15 minutes, chasing and touching the ball within the first
-hour, and many hours (a day or more) before it is fun to play against. The [training coach](coach.md) shows
+You can watch it after about a minute, and a new 1v1 bot usually goes for the ball within minutes. It needs many
+hours of training (with an NVIDIA card, a day or more) before it is fun to play against. The [training coach](coach.md) shows
 how far it has come. Without an NVIDIA card, expect many times longer.
 
 **Can I use my PC while it trains?**
@@ -39,9 +39,14 @@ unless you turn them on. Updates never touch your bots, saves, settings or repla
 The **1v1 starter**, with the suggested size. Its settings are the best tested.
 
 **Is there a bot I can play against right away?**
-Yes: the ready-trained bot that comes with NitroLearn. Add it on the **Bots** page, then press **Make RLBot bot**
-on its page. It plays 1v1, and you can train it further like a bot of your own. See
-[Your first bot](first-bot.md#no-time-to-wait).
+Yes: the ready-trained bot that comes with NitroLearn. Add it on the **Bots** page, then press **Play against
+it** on its page. It plays 1v1. For now it gets worse when it trains on, so train a bot of your own. See
+[Your first bot](first-bot.md#a-bot-that-is-already-trained).
+
+**My bot got worse. Can I undo that?**
+Yes. Use **Saves**, beside the charts on its Overview, to go back to a save from before. What it
+learned after that is set aside, not deleted: see
+[Going back to an earlier save](dashboard.md#going-back-to-an-earlier-save).
 
 **Should I change the rewards?**
 Not for a first bot: the starters come with a proven mix. Once it plays, see [Rewards](rewards.md).

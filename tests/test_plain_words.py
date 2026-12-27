@@ -87,7 +87,7 @@ def test_the_windows_python_side_names_no_command() -> None:
 
 # Calls whose caught errors are only NitroLearn's own sentences (a value, an emblem, a bot's name, or
 # `bots.locked`).
-OWN_WORDS = {"bot", "stage", "_bot_changes", "check_livery", "discord_report"}
+OWN_WORDS = {"bot", "stage", "stage_together", "_bot_changes", "check_livery", "discord_report"}
 
 
 def test_no_call_of_the_window_answers_with_an_exceptions_own_text() -> None:

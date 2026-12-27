@@ -32,7 +32,10 @@ const NV = {
   on(name, fn) {
     (this.listeners[name] ||= []).push(fn);
   },
+  // When something last happened that may change the picture (ms, performance.now's clock): see NV.start's rest.
+  awake: 0,
   emit(name, detail) {
+    this.awake = performance.now();
     for (const fn of this.listeners[name] || []) fn(detail || {});
   },
   // A Rocket League point or direction (uu) as a scene vector (m).

@@ -106,12 +106,15 @@ def find_save(name: str, at: int, runs: Path, setting: str) -> Source:
             return Source(state, f"{run} at {int(state['agent_steps']):,} agent steps", run)
         folder = RunFolder(path)
         if folder.info.is_file():
-            state = folder.load_checkpoint(at) if at else folder.load_latest()
+            instead = folder.after_gone(at) if at else 0
+            state = folder.load_checkpoint(instead or at) if at else folder.load_latest()
             if state is None:
                 saves = ", ".join(f"{int(p.name):,}" for p in folder.complete_checkpoints()) or "none yet"
                 which = f"no save at {at:,} agent steps" if at else "no save yet"
                 raise TransferError(f"{setting}: '{path.name}' has {which} (saves: {saves})")
-            return Source(state, f"{path.name} at {int(state['agent_steps']):,} agent steps", path.name)
+            gone = f" (newer saves pushed out the one at {at:,}: this is the next)" if instead else ""
+            label = f"{path.name} at {int(state['agent_steps']):,} agent steps{gone}"
+            return Source(state, label, path.name)
     raise TransferError(f"{setting}: there is no run or save called '{name}' in {runs} or {Path.cwd()}")
 
 

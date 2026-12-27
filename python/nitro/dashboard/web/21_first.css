@@ -1,0 +1,29 @@
+/* The welcome (21_first.js): two cards, then this PC and RLBot as a line each. */
+.wel-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; padding: 4px 36px 22px; }
+.wel-card { display: flex; flex-direction: column; background: var(--raised); }
+.wel-pic { height: 168px; }
+.wel-words { display: flex; flex: 1; flex-direction: column; gap: 10px; padding: 18px 22px 22px; }
+.wel-words h2 { font-size: 25px; }
+.wel-words p { flex: 1; margin: 0; max-width: 60ch; font-size: 15px; }
+.wel-words .row { padding: 4px 4px 0; }
+.wel-pc, .wel-later { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; gap: 4px 14px; align-items: start; margin: 0 36px; padding: 12px 0; border-top: 1px solid var(--rule); }
+.wel-pc .wline, .wel-later .wline { color: var(--text); }
+.wel-pc > .btn, .wel-later > .btn { padding-top: 0; padding-bottom: 0; }
+
+/* The one-page new bot. */
+.wizard.quick { grid-template-columns: minmax(0, 1fr); max-width: 1000px; margin: 0 auto; }
+.quick-list, .quick-next { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 0; padding: 0 0 0 20px; font-size: 14px; }
+
+@media (max-width: 760px) {
+  .wel-cards { padding: 4px 16px 18px; }
+  .wel-pc, .wel-later, .welcome-foot { margin: 0 16px; }
+  .wel-pc, .wel-later { grid-template-columns: 18px minmax(0, 1fr); }
+  .wel-pc > .btn, .wel-later > .btn { grid-column: 2; justify-self: start; }
+}
+
+/* What a new bot does by now, on its Overview. */
+.first-steps { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; }
+.first-steps dl { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 0; }
+.first-steps dt { font-size: 13px; color: var(--dim); }
+.first-steps dd { margin: 2px 0 0; }
+.first-steps dd b { margin-left: 8px; font-size: 20px; }

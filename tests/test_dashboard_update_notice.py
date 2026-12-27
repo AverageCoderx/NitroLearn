@@ -40,6 +40,7 @@ class GitHub:
         self.answer: update.Release | Exception = release(version)
         monkeypatch.setattr(updating, "ask_github", self.ask)
         monkeypatch.setattr(update, "installed_version", lambda root: INSTALLED)
+        monkeypatch.setattr("nitro.__version__", INSTALLED)
 
     def ask(self) -> update.Release:
         self.asked += 1

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -136,6 +138,20 @@ def test_core_reports_recognised_meshes() -> None:
     assert report.is_complete()
     assert (report.soccar_files, report.soccar_recognized, report.soccar_expected) == (16, 16, 16)
     assert Path(report.folder) == MESHES.resolve()
+
+
+def test_one_disk_is_said_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its little room stood there twice when the temporary files are on the same disk."""
+    (tmp_path / "temp").mkdir()
+    assert [r.name for r in doctor.disk_results(tmp_path, tmp_path / "temp")] == ["Disk space"]
+    stat = Path.stat
+
+    def other_disk(self: Path, **options: Any) -> Any:
+        found = stat(self, **options)
+        return SimpleNamespace(st_dev=found.st_dev + (self.name == "temp"))
+
+    monkeypatch.setattr(Path, "stat", other_disk)
+    assert [r.name for r in doctor.disk_results(tmp_path, tmp_path / "temp")] == ["Disk space", "Temp folder"]
 
 
 SMI = """

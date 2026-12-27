@@ -21,7 +21,7 @@ from nitro.dashboard.api import Api
 from nitro.metrics import MetricsLog
 from nitro.rlgym_import import RlgymImportError, read_save
 from nitro.runs import RunFolder, UnreadableSave
-from test_dashboard import TINY, make_bot
+from test_dashboard import ROOT, TINY, make_bot
 from test_dashboard_bot import opened, real_saves
 from test_dashboard_trouble import ARENA, Told, until
 
@@ -110,6 +110,18 @@ def test_a_missing_settings_file_offers_only_what_works(tmp_path: Path) -> None:
     assert [a["do"] for a in bots.summary(folder)["problem_actions"]] == ["open_bot_folder"]
 
 
+def test_a_bot_made_in_the_window_knows_its_starter_too(tmp_path: Path) -> None:
+    api = Api(ROOT, tmp_path / "runs")
+    assert api.create_bot("new", "1v1_starter", {})["made"] == "new"
+    folder = RunFolder(tmp_path / "runs" / "new")
+    folder.settings.unlink()
+    assert bots.summary(folder)["problem_actions"][0]["do"] == "starter_settings"
+    assert api.starter_settings("new") == {"restored": True}
+    starter = ROOT / "configs" / "presets" / "1v1_starter.toml"
+    assert folder.settings.read_text(encoding="utf-8") == starter.read_text(encoding="utf-8")
+    assert bots.summary(folder)["problem"] == "" and folder.own_copy_note() is None
+
+
 def test_a_damaged_charts_file_is_set_aside_and_said_as_what_it_is(tmp_path: Path) -> None:
     file = tmp_path / "metrics.csv"
     damaged = b"agent_steps,iteration,x\n100,1,2\n\xff\xfe\x00rubbish,,\n"
@@ -150,7 +162,7 @@ def test_the_reason_a_save_does_not_read_is_kept_behind_show_details(tmp_path: P
     err = caught.value
     ending.note(folder.root, "problem", err.in_window, unreadable=True, details=err.reader)
     said = bots.summary(folder)["ended"]
-    assert "UnpicklingError" in said["details"] and "UnpicklingError" not in said["why"]
+    assert "EOFError" in said["details"] and "EOFError" not in said["why"]
     assert said["actions"][0]["label"] == "Set the damaged saves aside"
     assert "details" not in problems.Problem("It is full.", "It is full.\n").view(), "nothing new: not shown"
 

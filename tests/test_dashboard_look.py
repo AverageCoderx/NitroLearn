@@ -183,8 +183,9 @@ def test_check_this_pc_reads_what_nitro_doctor_prints(
 
     real = Api(ROOT, tmp_path / "runs").check_pc()  # the command itself, as its own process
     assert "error" not in real, real
-    assert [check["name"] for check in real["checks"]] == [check["name"] for check in report["checks"]]
-    assert all(check["state"] in ("ok", "warning", "problem") for check in real["checks"])
+    shown = [check["name"] for check in real["checks"]]
+    assert shown[: len(report["checks"])] == [check["name"] for check in report["checks"]]
+    assert all(check["state"] in ("ok", "note", "warning", "problem") for check in real["checks"])
     assert all(check["fix"] for check in real["checks"] if check["state"] != "ok"), "each one says how to fix"
 
 
@@ -389,15 +390,19 @@ def test_the_check_this_pc_page_lists_each_check_with_its_fix(tmp_path: Path) ->
             tab.wait_for_selector(".check-row >> nth=2")
             assert tab.get_attribute("#band .nav [data-go=doctor]", "aria-current") == "page"
             rows = tab.locator(".check-row")
-            assert [rows.nth(i).get_attribute("data-state") for i in range(3)] == ["ok", "warning", "problem"]
+            assert [rows.nth(i).get_attribute("data-state") for i in range(3)] == [
+                "problem",
+                "warning",
+                "ok",
+            ], "what needs someone comes first"
             assert [rows.nth(i).locator(".tag").text_content() for i in range(3)] == [
-                "OK",
-                "Warning",
                 "Problem",
+                "Warning",
+                "OK",
             ]
-            assert "Arena files" in rows.nth(2).text_content() and "not found" in rows.nth(2).text_content()
-            assert "Copy them." in rows.nth(2).locator(".fix").text_content()
-            assert rows.nth(0).locator(".fix").count() == 0, "nothing to fix where all is well"
+            assert "Arena files" in rows.nth(0).text_content() and "not found" in rows.nth(0).text_content()
+            assert "Copy them." in rows.nth(0).locator(".fix").text_content()
+            assert rows.nth(2).locator(".fix").count() == 0, "nothing to fix where all is well"
             assert "1 problem must be fixed before training." in tab.text_content("#main .banner.bad")
             assert "nitro doctor" not in tab.text_content("#main")
             tab.click("[data-act=doctor-run]")
@@ -497,9 +502,9 @@ def test_the_keyboard_is_never_lost_or_hidden(tmp_path: Path) -> None:
                     tab.keyboard.press(key)
                     assert tab.evaluate(hidden) == "", key
 
-            tab.click("#rw-list [data-rwmove] >> nth=1")
-            tab.wait_for_selector(".rw-menu")
-            items = tab.locator(".rw-menu [role=menuitem]:not([disabled])").all_text_contents()
+            tab.click("#rw-tools")
+            tab.wait_for_selector("#rw-tools-menu")
+            items = tab.locator("#rw-tools-menu [role=menuitem]:not([disabled])").all_text_contents()
             at = "document.activeElement.textContent"
             assert len(items) > 1 and tab.evaluate(at) == items[0]
             for key, name in (
@@ -514,7 +519,7 @@ def test_the_keyboard_is_never_lost_or_hidden(tmp_path: Path) -> None:
 
             # A dialog from a menu's item, which is gone by then, gives it back to the menu's button.
             back = "document.activeElement.getAttribute('aria-haspopup') + document.activeElement.id"
-            button = tab.get_attribute("#rw-list [data-rwmove] >> nth=1", "id")
+            button = "rw-tools"
             tab.keyboard.press("End")
             assert tab.evaluate(at).startswith("New folder")
             tab.keyboard.press("Enter")

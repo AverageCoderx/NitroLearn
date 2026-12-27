@@ -90,12 +90,14 @@ PRESET_CARDS: dict[str, dict[str, Any]] = {
             {
                 "key": "small",
                 "title": "Small",
+                "needs_gb": 8,
                 "about": "The starter as written: under half the design's width. Fits an 8 GB card.",
                 "values": {},
             },
             {
                 "key": "full",
                 "title": "Full",
+                "needs_gb": 12,
                 "about": "The design's full width, in the same shares. For a card with 12 GB or more.",
                 "values": {
                     "model.shared": [1152, 1152, 1152],
@@ -256,7 +258,7 @@ def _digest(text: str) -> str:
 
 
 def _row(folder: RunFolder) -> dict[str, Any]:
-    saves = folder.complete_checkpoints()
+    saves = bots.saves_of(folder)
     last_save = None
     if saves:
         try:

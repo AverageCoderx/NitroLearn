@@ -52,6 +52,30 @@ sys.exit(0 if taken else 1)
 """
 
 
+def plan_view(plan: Any, steps: int, parity: Any = None) -> dict[str, Any]:
+    """An import's plan (`rlgym_import.RlgymPlan`, `gigalearn_import.Plan`) for the New bot page, and at
+    how many game states the new bot chose as the old one does."""
+    left = (plan.left_out, plan.to_port)
+    sections = [
+        {
+            "title": title,
+            "items": [said for item in items if (said := without_commands(item))],
+            "missing": any(items is part for part in left),
+        }
+        for title, items in plan.sections()
+    ]
+    return {
+        "sections": sections,
+        "lines": [line for s in sections if s["items"] for line in (f"{s['title']}:", *s["items"])],
+        "reasons": [without_commands(line) for line in plan.refused],
+        "refused": bool(plan.refused),
+        "fresh": bool(getattr(plan, "fresh", "")),
+        "checked": parity.states if parity is not None and parity.passed else 0,
+        "team_size": plan.team_size,
+        "steps": steps,
+    }
+
+
 class MoreButtons:
     _project: Path
     _runs: Path
@@ -64,7 +88,24 @@ class MoreButtons:
         def _folder(self, name: str) -> RunFolder: ...
         def _check_new_name(self, name: str) -> None: ...
 
-    # ---------- a bot from RLGym-PPO or rlgym-learn ----------
+    # ---------- a bot from another trainer (GigaLearn's own calls: api.py) ----------
+    @_safe
+    def find_bot(self, folder: str) -> dict[str, Any]:
+        """The saves and the code of a bot made with another trainer, in the folder it is trained from."""
+        from nitro.bring_over import find
+
+        if not Path(folder).is_dir():
+            return {"error": "That folder is not there. Choose the folder you train your bot from"}
+        found = find(Path(folder))
+        if not found.saves and not any(found.code.values()):
+            if not found.whole:
+                return {"error": "That folder holds too much to look through. Choose your bot's own folder"}
+            return {
+                "error": "There is no bot made with GigaLearn, RLGym-PPO or rlgym-learn in that folder. "
+                "Choose the folder you train your bot from"
+            }
+        return found.view()
+
     @_safe
     def rlgym_plan(self, checkpoint: str, project: str) -> dict[str, Any]:
         """What importing this bot would bring over, without writing anything (as `gigalearn_plan`)."""
@@ -72,32 +113,29 @@ class MoreButtons:
         from nitro.rlgym_source import SourceError
         from nitro.rlgym_source import read as read_source
 
-        save = ri.read_save(Path(checkpoint))
+        save = ri.read_save(Path(checkpoint)) if checkpoint else None
         if not Path(project).exists():
             return {
                 "error": "There is no project folder there. Choose the folder with your bot's Python files"
             }
         try:
             plan = ri.build_plan(save, read_source(Path(project)))
-        except (SourceError, SyntaxError) as err:
+        except (SourceError, FileNotFoundError, SyntaxError) as err:
             said = "Its Python files could not be read. Choose the folder of your bot's own project"
             return {"error": said, "details": str(err)}
-        return {
-            "lines": [without_commands(line) for line in ri.Report(plan, None, None, 0).lines()],
-            "refused": bool(plan.refused),
-            "team_size": plan.team_size,
-            "steps": save.steps,
-        }
+        return plan_view(plan, save.steps if save is not None else 0)
 
     @_safe
-    def import_rlgym(self, checkpoint: str, project: str, name: str) -> dict[str, Any]:
-        """Makes bot `name` from an RLGym-PPO or rlgym-learn bot, not started yet (as `import_gigalearn`)."""
+    def import_rlgym(self, checkpoint: str, project: str, name: str, fresh: bool = False) -> dict[str, Any]:
+        """Makes bot `name` from an RLGym-PPO or rlgym-learn bot, not started yet (as `import_gigalearn`).
+        `fresh`: one that starts from zero with its rewards and games, when only its networks cannot go on."""
         from nitro.rlgym_import import import_bot
 
         self._check_new_name(name)
-        report = import_bot(Path(checkpoint), Path(project), name, self._runs, say=lambda _: None)
-        lines = [without_commands(line) for line in report.lines()]
-        return {"refused": True, "lines": lines} if report.run is None else {"made": name, "lines": lines}
+        save = Path(checkpoint) if checkpoint else None
+        report = import_bot(save, Path(project), name, self._runs, fresh=fresh, say=lambda _: None)
+        view = {**plan_view(report.plan, report.agent_steps, report.parity), "fresh": report.fresh}
+        return {**view, "made": name} if report.run is not None else {**view, "refused": True}
 
     # ---------- specialists ----------
     @_safe

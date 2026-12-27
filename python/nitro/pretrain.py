@@ -33,7 +33,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from nitro import __version__, _core, console, tracking, transfer
+from nitro import __version__, _core, console, replay_look, tracking, transfer
 from nitro import replays as replays_module
 from nitro.config.schema import NitroConfig, PretrainConfig
 from nitro.envs import core_settings
@@ -337,8 +337,8 @@ def _same_copy(saved: Any, made_with: dict[str, Any]) -> bool:
     if not isinstance(saved, dict) or not made_with.get("team_sizes"):
         return False
 
-    def loose(made: dict[str, Any]) -> dict[str, Any]:
-        made = json.loads(json.dumps(made))
+    def loose(settings: dict[str, Any]) -> dict[str, Any]:
+        made: dict[str, Any] = json.loads(json.dumps(settings))
         for name in ("team_size", "opponents"):
             made.get("env", {}).pop(name, None)
             made.get("settings", {}).pop(f"env.{name}", None)
@@ -682,10 +682,21 @@ class _Pace:
         self.usable = 0  # usable replays made ready this start, held-back ones included
         self.learning = 0.0  # seconds spent learning this start
         self.rounds = 0
+        self.round: tuple[int, float, float] | None = None  # this round's replays, start, share done
+
+    def learns(self, replays: int) -> None:
+        """A round of learning from `replays` replays begins."""
+        self.round = (replays, time.perf_counter(), 0.0)
+
+    def step(self, share: float) -> None:
+        """How much of the round is done."""
+        if self.round is not None:
+            self.round = (*self.round[:2], share)
 
     def learned(self, seconds: float) -> None:
         self.learning += seconds
         self.rounds += 1
+        self.round = None
 
     def left(self) -> float | None:
         """Seconds left, or None before the first replay is ready."""
@@ -693,7 +704,16 @@ class _Pace:
         elapsed = time.perf_counter() - self.began
         if not self.usable or elapsed <= 0:
             return None
-        converting = float(max(self.limit - used - in_batch, 0) + held_left) / (self.usable / elapsed)
+        ready_each = elapsed / self.usable
+        if self.round is not None and self.round[2] > 0:  # its own pace says how long learning takes
+            replays, began, share = self.round
+            whole = (time.perf_counter() - began) / share
+            to_come = max(self.limit - used - replays, 0)
+            per_round = self.learning / self.rounds if self.rounds else whole
+            rounds = math.ceil(to_come / self.batch_replays)
+            after = max(to_come * ready_each + (per_round if rounds else 0.0), rounds * per_round)
+            return float(whole * (1 - share) + after)
+        converting = float(max(self.limit - used - in_batch, 0) + held_left) * ready_each
         if not self.rounds:
             return converting
         per_round = self.learning / self.rounds
@@ -713,7 +733,7 @@ class _Pace:
         else:
             done = time.strftime("%H:%M", time.localtime(time.time() + left))
             eta = f"about {_duration(left)} left (done about {done})"
-            if not self.rounds:
+            if not self.rounds and self.round is None:
                 eta += ", the learning's time added once round 1 is timed"
         self.status(
             f"  [{time.strftime('%H:%M')}] {used:,} of {self.limit:,} replays learned, {in_batch} in the "
@@ -929,6 +949,19 @@ def _make_copy_in_batches(
             for p in found
             if sizes is None or not all(sizes.other_size(replays.game_of(p), n) for n in wanted)
         ]
+        # Told from the files themselves: without this each is converted, seconds of work, to see.
+        # Not the ones converted before: their size is known, and what was kept of them is used.
+        new = [Path(p) for p in planned if sizes is None or Path(p).stem not in sizes.known]
+        no_use = {str(p) for p in replay_look.unusable(new, wanted, replay_look.seen())}
+        if no_use:
+            planned = [p for p in planned if p not in no_use]
+            say(f"Left out: {len(no_use):,} replays that are broken, there twice, or of another game size.")
+        if not planned:
+            raise PretrainError(
+                f"none of the {len(found):,} replays in {where} can be copied by this bot: they are broken "
+                "or of another game size. Its Settings tab, Learn from replays, chooses the folder and "
+                "the sizes"
+            )
         used_before = 0
         if chosen.new_only and sizes is not None:  # made ready by an earlier copy: its size is noted
             made = {str(n) for n in wanted}
@@ -1088,6 +1121,7 @@ def _make_copy_in_batches(
                 "in_batch": len(batch),
                 "held_back": len(progress["held"]),
                 "held_wanted": held_wanted,
+                "untrained": progress.get("untrained"),
                 "found": progress.get("found", 0),
                 "made_ready": progress.get("prepared", 0),
                 "failed": sum(progress["failed"].values()),
@@ -1123,6 +1157,8 @@ def _make_copy_in_batches(
             }
             _keep_version(work, progress["rounds"], model)
         assert held is not None
+        if continued is None and progress["rounds"] == 0 and progress.get("untrained") is None:
+            progress["untrained"] = _measure_packed(model, held, device)[1]  # what its agreement started from
         if continued is not None and progress["rounds"] == 0 and progress.get("before") is None:
             before_loss, before_agreement = _measure_packed(model, held, device)
             progress["before"] = {"held_loss": before_loss, "held_agreement": before_agreement}
@@ -1135,6 +1171,12 @@ def _make_copy_in_batches(
         del recent[: -chosen.keep_batches]
         round_number = progress["rounds"] + 1
         learning = time.perf_counter()
+        pace.learns(replays_in_batch)
+
+        def tick(step: int, steps: int) -> None:
+            pace.step(step / steps)
+            pace.tick(f"learning round {round_number} ({step / steps:.0%})")
+
         loss = _learn_round(
             model,
             optimizer,
@@ -1144,7 +1186,7 @@ def _make_copy_in_batches(
             device,
             config.run.seed * 1_000_003 + round_number,
             scaler,
-            lambda step, steps: pace.tick(f"learning round {round_number} ({step / steps:.0%})"),
+            tick,
             lambda step, steps: lr_at(
                 chosen.lr,
                 chosen.lr_end_share,

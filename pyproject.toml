@@ -77,6 +77,11 @@ module = ["nitro.rlgym_import"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
+# The same copies, reached through nitro.rlgym_import: not checked (the exclude only skips the files).
+module = ["nitro.rlgym_reference", "nitro.rlgym_reference.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
 # pyarrow ships no type information (tools/replays.py only).
 module = ["pyarrow", "pyarrow.*"]
 ignore_missing_imports = true

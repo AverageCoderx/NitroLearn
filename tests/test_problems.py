@@ -324,7 +324,8 @@ def test_repair_closes_the_window_and_runs_the_installer(
     monkeypatch.setattr(fixing, "CLOSE_SECONDS", 0.0)
     assert api.repair("rust") == {"closing": True}
     wait_for(lambda: window.closed == 1, 10, "the window to close")
-    assert "install." in " ".join(ran[0]) and "rust" in " ".join(ran[0]) and "dashboard" in " ".join(ran[0])
+    said = " ".join(ran[0])
+    assert "install." in said and "rust" in said.lower() and "dashboard" in said
 
 
 def test_a_new_bot_that_could_not_be_made_leaves_its_name_free(

@@ -53,5 +53,5 @@ min_share = [0, 10, 0]      # optional: aim for at least 10% of the driving for 
 train_models = true         # optional: the models learn too, pulled back toward where they started
 models_start_after = 20000000
 ```
-Every setting is in the bot's Settings tab under **Multi-model bot**, each with a See more text.
+Every setting is in the bot's Settings tab under **Multi-model bot**, each explained under **More**.
 The networks in `[model]` are the selector's own.

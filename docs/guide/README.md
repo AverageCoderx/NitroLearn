@@ -19,7 +19,7 @@ press **Help** in its top band.
 - [Ball prediction](ball-prediction.md): letting a bot see where the ball will be.
 - [Multi-model bots](multi-model.md): several of your bots in one, a selector picking which drives.
 - [Lessons from a specialist](lessons.md): a small bot trained for one move teaches it to your bot.
-- [Measuring your bot](measuring.md): a report card against scripted players, a strength chart, and
+- [Measuring your bot](measuring.md): is it getting better, the ladder, drills, a strength chart, and
   its skills and weak spots.
 - [More settings](more-settings.md): bigger networks, attention for 2v2 and 3v3, team sizes, comparing
   settings, and the choices to make before a long run.

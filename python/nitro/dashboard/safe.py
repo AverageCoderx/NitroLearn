@@ -51,9 +51,35 @@ def safe(method: Callable[..., Any]) -> Callable[..., Any]:
             bot = args[1] if about_bot and len(args) > 1 and isinstance(args[1], str) else ""
             if bot and isinstance(err, UnicodeDecodeError):
                 err = _settings_encoding(args[0], bot) or err
-            return problem(err, method.__name__, bot).view()
+            if bot and not isinstance(err, ConfigError) and (found := _damage(args[0], bot)):
+                return found.view()
+            said = problem(err, method.__name__, bot).view()
+            return _with_deleted(args[0], said) if args else said
 
     return wrapped
+
+
+def _with_deleted(api: Any, said: dict[str, Any]) -> dict[str, Any]:
+    """A full disk's message also offers the deleted bots, when there are any: their space is not free yet."""
+    from nitro.dashboard import deleted_bots
+
+    runs = getattr(api, "_runs", None)
+    if "disk is full" in str(said.get("error")) and runs is not None and deleted_bots.entries(runs):
+        said["actions"] = [deleted_bots.OPEN, *said.get("actions", [])]
+    return said
+
+
+def _damage(api: Any, bot: str) -> problems.Problem | None:
+    """What is wrong with the files of `bot`, with the button that puts it right, when that is why a call
+    about it failed: the words of its page. A missing settings file has its own (`problems.from_error`)."""
+    from nitro.dashboard import bots
+    from nitro.runs import RunFolder
+
+    with contextlib.suppress(Exception):  # then the call's own error is said
+        folder = RunFolder(Path(getattr(api, "_runs", "")) / bot)
+        if folder.settings.is_file() and folder.root.is_dir() and (text := bots.damaged(folder)):
+            return problems.Problem(text, "", bots.problem_parts(folder, text)["problem_actions"])
+    return None
 
 
 def _settings_encoding(api: Any, bot: str) -> Exception | None:

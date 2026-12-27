@@ -104,3 +104,9 @@ mark.hit { padding: 0 1px; background: var(--yellow); color: var(--on-yellow); }
 /* Each reward in the Add a reward list says what a click does. */
 .catalog-pick .pick-word { align-self: flex-start; margin-top: 4px; color: var(--text); font-stretch: 80%; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; font-size: 11.5px; }
 .catalog-pick:hover .pick-word, .catalog-pick:focus-visible .pick-word { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+
+.rw-tools { position: relative; }
+.rw-menu[hidden] { display: none; }
+.rw-tools .rw-menu { left: auto; right: 0; }
+.rw-opts { align-self: end; padding-bottom: 9px; }
+.share > .more { justify-self: start; text-align: left; }

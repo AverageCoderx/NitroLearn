@@ -11,6 +11,7 @@ pub mod angles;
 pub mod decider;
 pub mod packet;
 pub mod rhythm;
+pub mod said;
 
 use nitro_core::actions::ActionTable;
 use nitro_core::ball_prediction::{self, BallPath};
@@ -360,7 +361,7 @@ impl NitroBot {
         };
         let Some((answer, took, waited)) = seat.wait() else {
             if !self.complained {
-                println!("nitro_bot: the decider stopped; coasting.");
+                said::say("nitro_bot: the decider stopped; coasting.");
                 self.complained = true;
             }
             self.rhythm.supply(Controls::default());
@@ -405,21 +406,21 @@ impl NitroBot {
             }
         };
         if my_team.is_some() && !fits && self.any_size && !self.told_size {
-            println!(
+            said::say(&format!(
                 "nitro_bot: the match has {same} players on this bot's team and {other} on the other, more \
                  than the policy trained for ({}); its attention network reads one place per car, so it \
                  plays, but how well at this size is not measured (--trained-size-only makes it coast instead).",
                 trained()
-            );
+            ));
             self.told_size = true;
         }
         if my_team.is_none() || !(fits || self.any_size) {
             if !self.complained {
                 let trained = trained();
-                println!(
+                said::say(&format!(
                     "nitro_bot: the match has {same} players on this bot's team and {other} on the other, \
                      but the policy was trained for {trained}; coasting."
-                );
+                ));
                 self.complained = true;
             }
             self.restart();
@@ -434,7 +435,7 @@ impl NitroBot {
             .find_map(|view| view.match_problem(same, other))
         {
             if !self.complained {
-                println!("nitro_bot: {problem}; coasting.");
+                said::say(&format!("nitro_bot: {problem}; coasting."));
                 self.complained = true;
             }
             self.restart();
@@ -444,7 +445,7 @@ impl NitroBot {
             packet::snapshot(packet, &self.pads, &mut self.jumps, &mut self.snapshot)
         {
             if !self.complained {
-                println!("nitro_bot: {problem}; coasting.");
+                said::say(&format!("nitro_bot: {problem}; coasting."));
                 self.complained = true;
             }
             return Controls::default();
@@ -468,9 +469,9 @@ impl NitroBot {
                 // is normal, a few in a row are not.
                 self.unpredicted += 1;
                 if self.unpredicted >= UNPREDICTED_NOTE && !self.told_prediction {
-                    println!(
+                    said::say(
                         "nitro_bot: this bot was trained with ball prediction, but RLBot sent none and no \
-                         --meshes folder was given to compute one; coasting until a prediction comes."
+                         --meshes folder was given to compute one; coasting until a prediction comes.",
                     );
                     self.told_prediction = true;
                 }

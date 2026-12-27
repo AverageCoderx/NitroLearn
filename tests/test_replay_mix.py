@@ -424,11 +424,14 @@ def test_a_value_warm_up_holds_the_copy_steps_too(tmp_path: Path, store: Path) -
         assert torch.equal(weights, dict(run.model.named_parameters())[name]), f"{name} moved"
 
 
-def test_the_dashboard_shows_the_block_and_a_trained_bot_can_switch_it_on(tmp_path: Path) -> None:
+def test_the_dashboard_shows_the_block_and_a_trained_bot_can_switch_it_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from nitro.dashboard import describe
     from nitro.dashboard.api import Api
     from test_dashboard import TINY, items, make_bot
 
+    monkeypatch.setattr(replays, "OUT", tmp_path / "replays")  # none of this PC's own converted replays
     config = parse_toml(TINY, NitroConfig, file=tmp_path / "t.toml", base_dir=tmp_path)
     sections = describe.describe(config, TINY, locked=True)
     block = next(s for s in sections if s["path"] == "replay_mix")
@@ -442,7 +445,7 @@ def test_the_dashboard_shows_the_block_and_a_trained_bot_can_switch_it_on(tmp_pa
     api = Api(Path(__file__).parents[1], runs)
     assert api.stage("trained", "replay_mix.enabled", True) == {"pending": {"replay_mix.enabled": True}}
     assert api.stage("trained", "replay_mix.lr", "0.00005")["pending"]["replay_mix.lr"] == 5e-5
-    assert api.apply("trained") == {"applied": 2, "restarting": False}
+    assert api.apply("trained") == {"applied": 2, "restarting": False, "undo": True}
     written = folder.load_settings().replay_mix
     assert written.enabled and written.lr == 5e-5 and written.share == 0.2
 

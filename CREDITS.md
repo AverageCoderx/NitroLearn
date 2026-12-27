@@ -65,6 +65,10 @@ next to the release's ready-made programs, and in every exported bot folder (`NO
   `ball_y_coordinate.rs` are adapted from rlgym-sim, and `aerial_chain_distance` follows rlgym-tools'
   AerialDistanceReward (Rolv Arild Braaten). Each file says what was changed; `docs/rewards.md` lists every
   reward's origin.
+- **Rocket League training packs** — how the game's `.Tem` files are laid out, with the names of their fields and
+  the cipher's key, is known from rlgym-tools 2.6.5 (Rolv Arild Braaten, Apache-2.0) and RocketRP (Copyright 2024
+  Drogebot, MIT); `python/nitro/training_packs.py` is NitroLearn's own code. rlgym-tools' list of 297 known packs is
+  not shipped: it is fetched from PyPI when you ask for it.
 - **RLBotGUI's item list and colours (MIT)** — github.com/RLBot/RLBotGUI, the RLBot community; the licence's
   text is in `LICENSES/RLBotGUI-MIT.txt`. The car design editor's item names (its `items.csv`), paint colour
   names and colour swatches (its `colors.json`) are kept in `python/nitro/loadout_items.json`, which
@@ -100,7 +104,9 @@ next to the release's ready-made programs, and in every exported bot folder (`NO
 - **RLGym bot import** (`nitro import-rlgym`) — from rlgym-sim (AechPro/rocket-league-gym-sim) and rlgym-tools
   (RLGym/rlgym-tools v1.8.3), both Apache-2.0: their observation builders, game-state classes, common values and
   LookupAction, copied with their licences and a NOTICE.md of the small changes into
-  `python/nitro/rlgym_reference/` (used only to check an import); EventReward's parts and the Liu distance
+  `python/nitro/rlgym_reference/` (used only to check an import); RLGym's and rlgym-tools' common rewards, written
+  again in short in `python/nitro/reward_reader/library_1.txt` and `library_2.txt` so that rewards built on them
+  can be read; EventReward's parts and the Liu distance
   rewards' formulas in `crates/nitro_core/src/custom/library/rlgym_common.rs`; the save formats and settings of
   RLGym-PPO (AechPro/rlgym-ppo) and rlgym-learn read in `python/nitro/rlgym_import.py` (`LICENSES/RLGym-notice.md`).
 - **CartPole dynamics** (`python/nitro/cartpole.py`) — written to match Gymnasium's CartPole-v1 (Farama

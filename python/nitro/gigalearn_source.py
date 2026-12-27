@@ -39,6 +39,7 @@ class Source:
     """What `read` found; `unread` lists what was seen but could not be read, with its line."""
 
     file: Path
+    folder: Path = Path()  # the project's
     rewards: list[WeightedEntry] = field(default_factory=list)
     obs: Call | None = None
     action: Call | None = None
@@ -298,7 +299,7 @@ def read(path: Path) -> Source:
 
 def _read_main(main: Path, every: list[Path], files: list[Path], folder: Path) -> Source:
     text = strip_comments(main.read_text(encoding="utf-8", errors="replace"))
-    source = Source(main)
+    source = Source(main, folder)
     config_names = set(re.findall(r"\bLearnerConfig\s+(\w+)", text)) or {"cfg"}
     reader = Reader(text, config_names)
     _assignments(reader, text, config_names, source)

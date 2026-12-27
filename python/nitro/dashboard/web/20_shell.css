@@ -4,7 +4,7 @@ body { display: flex; flex-direction: column; }
 /* What the keyboard moves to, or a link opens, stops clear of the band, and of a bar of buttons along the foot
    of the window. Not said on html: the page would then move for the controls in those bars too. */
 #main :is(a[href], button, input, select, textarea, summary, [tabindex]):not(:is(.wiz-nav, .set-nav) *), #rw-aside, [id^="md-"] { scroll-margin: 76px 0 var(--foot-bar, 0px); }
-body.has-pending #main, #main:has(.wiz-nav) { --foot-bar: 96px; }
+body.has-pending #main, #main:has(.wiz-nav) { --foot-bar: calc(var(--bar, 72px) + 24px); }
 #band { position: sticky; top: 0; z-index: 30; flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 0 30px; min-height: 60px; padding: 0 28px; background: var(--band); color: var(--band-text); border-bottom: 1px solid var(--band-rule); }
 .lockup { display: inline-flex; align-items: center; gap: 10px; padding: 13px 0; border: 0; background: none; color: inherit; }
 .lockup svg { width: 34px; height: 34px; flex: none; display: block; }
@@ -26,7 +26,7 @@ body.has-pending #main, #main:has(.wiz-nav) { --foot-bar: 96px; }
 
 #main { flex: 1 0 auto; width: 100%; max-width: 1600px; min-width: 0; margin: 0 auto; padding: 22px 28px 30px; display: flex; flex-direction: column; gap: 18px; }
 #foot { flex: none; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 24px; width: 100%; max-width: 1600px; margin: 0 auto; padding: 12px 28px 16px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--dim); }
-body.has-pending #foot { padding-bottom: 96px; }
+body.has-pending #foot { padding-bottom: calc(var(--bar, 72px) + 24px); }
 
 .crumbs { color: var(--dim); font-stretch: 75%; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; font-size: 12px; }
 .crumbs button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; }
@@ -53,6 +53,18 @@ body.has-pending #foot { padding-bottom: 96px; }
   #foot { padding-left: 16px; padding-right: 16px; }
 }
 @media (max-width: 980px) {
+@media (max-width: 830px) { /* a small screen at 175% or more: the pages take a row of their own */
+  body #band { flex-wrap: wrap; }
+  #band .nav { order: 1; flex: 1 0 100%; flex-wrap: wrap; }
+  #band .nav button { padding: 6px 2px 5px; }
+}
+@media (max-width: 640px) { /* a phone, or a window made very narrow: rows of buttons wrap, long ones take two lines */
+  #main .actions, #main .about-lockup, #main .row, #main .heading, .wiz-nav { flex-wrap: wrap; }
+  #main .btn { white-space: normal; max-width: 100%; }
+  #main .short .actions { flex: 1 1 100%; }
+  #main .wiz-kinds { grid-template-columns: minmax(0, 1fr); }
+  .wiz-nav .btn { min-width: 0; }
+}
   .nav button { letter-spacing: 0.02em; }
   .band-btn { padding: 7px 8px; }
   #theme-switch { gap: 0; font-size: 0; } /* its sun or moon alone */

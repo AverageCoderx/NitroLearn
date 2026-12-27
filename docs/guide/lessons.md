@@ -8,7 +8,7 @@ from the move, stage by stage, until your bot does it from ordinary play.
 
 Lessons are new. How much a lesson helps is not measured: results vary from bot to bot, and a bot can learn
 a move in its lesson games without using it in real games. Compare your bot's play with and without the
-lesson (Tools, **Test against older saves**) before keeping it.
+lesson (Tools, **Test it against another**) before keeping it.
 
 ## Before you start
 

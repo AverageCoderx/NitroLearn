@@ -175,15 +175,9 @@ def test_a_run_without_a_time_limit_plays_with_one_given_for_the_match(tmp_path:
     assert blue.config.terminals.max_episode_seconds == 0.0, "the run's own settings are not changed"
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["watch", "my-bot", "--vs-bot", "bot.toml"],
-        ["eval", "my-bot", "--vs-bot", "bot.toml"],
-    ],
-)
-def test_outside_bots_are_not_options(argv: list[str]) -> None:
-    """Playing outside RLBot bots is not part of this version: the options are unknown."""
+def test_eval_plays_no_outside_bots() -> None:
+    """Only `nitro watch` plays an RLBot bot; here the option is unknown."""
+    argv = ["eval", "my-bot", "--vs-bot", "bot.toml"]
     with pytest.raises(SystemExit) as refused:
         main(argv)
     assert refused.value.code == 2
@@ -250,7 +244,7 @@ def test_bots_at_different_tick_skips_play_one_game_each_on_its_own_rhythm(
             assert not picked, "sampled: no pick rule runs"
     # Swapped sides work the same way; tick skips that do not divide, or different delays, are refused.
     assert play(orange, blue, games=4, seed=0).points == 4
-    with pytest.raises(EvalError, match="multiple of the other"):
+    with pytest.raises(EvalError, match="paces that do not fit together"):
         play(at_tick_skip(blue, 6), orange, games=4, seed=0)
     with pytest.raises(EvalError, match="the action delay: 1 against 0"):
         play(at_tick_skip(blue, 8, 1), orange, games=4, seed=0)

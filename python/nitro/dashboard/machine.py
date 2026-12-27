@@ -59,6 +59,17 @@ def graphics_card() -> bool | None:
 
 
 @cache
+def card_gb() -> float | None:
+    """The memory of the NVIDIA card bots train on, in GB, as its driver says it; None without one."""
+    if graphics_card() is False:
+        return None
+    from nitro import pc_state
+
+    memory = pc_state.card("").total
+    return round(memory / 1024**3, 1) if memory else None
+
+
+@cache
 def rtx_card() -> bool:
     """Whether training here runs on an NVIDIA RTX card (the 20 series or newer), whose half precision (FP16)
     is fast. With several cards, all of them: training may take any."""
@@ -91,6 +102,22 @@ def new_bot_precision(
     return "fp16" if rtx_card() else None
 
 
+def clock24(registry: Any = None) -> bool | None:
+    """Whether Windows shows times with 24 hours (its region settings); None on other systems, or unknown."""
+    if registry is None:
+        if sys.platform != "win32":
+            return None
+        import winreg as registry
+    try:
+        with registry.OpenKey(registry.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+            shown = str(registry.QueryValueEx(key, "sShortTime")[0])
+    except OSError:
+        return None
+    return "H" in shown if shown else None
+
+
 def facts() -> dict[str, Any]:
-    """The page's facts about this PC: {"graphics_card": True, False or None, "windows": bool}."""
-    return {"graphics_card": graphics_card(), "windows": sys.platform == "win32"}
+    """The page's facts about this PC: {"graphics_card": True, False or None, "card_gb": number or None,
+    "windows": bool, "clock24": True, False or None}."""
+    windows = sys.platform == "win32"
+    return {"graphics_card": graphics_card(), "card_gb": card_gb(), "windows": windows, "clock24": clock24()}

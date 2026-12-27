@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nitro import keeper, ladder, problems
+from nitro import goback, keeper, ladder, paused, problems
 from nitro.dashboard import bots
 from nitro.dashboard.jobs import CONSOLE, Jobs, read_console
 from nitro.dashboard.safe import safe as _safe
@@ -32,6 +32,7 @@ class LadderPage:
 
         def _prefs(self) -> dict[str, Any]: ...
         def _busy(self, name: str) -> str: ...
+        def _note_running(self, name: str, state: dict[str, Any] | None) -> None: ...
         def set_pref(self, key: str, value: Any) -> dict[str, Any]: ...
 
     def _ladder_folder(self) -> Path:
@@ -46,7 +47,8 @@ class LadderPage:
         table, fits, problem = self._ladder_table()
         folders = bots.bot_folders(self._runs)
         saves = ladder.saves_of(self._runs, [f.root.name for f in folders])
-        found = [self._ladder_bot(folder, saves[folder.root.name], table) for folder in folders]
+        out = set(self._prefs().get(LEFT_OUT, []))
+        found = [self._ladder_bot(folder, saves[folder.root.name], table, out) for folder in folders]
         there = [e.team_size for e in table.newest(saves)] + [b["size"] for b in found]
         count = {s: sum(b["size"] == s for b in found) for s in sorted({s for s in there if s})}
         if size not in count:
@@ -73,7 +75,8 @@ class LadderPage:
                  "whom": [_bot_of(joined, n) for n in line["whom"]]}
                 for line in ladder.cannot_play(joined, names) if line["whom"]
             ],
-            "blocked": self._ladder_blocked(),
+            "blocked": self._ladder_blocked(folders, pause=True),
+            "pauses": self._ladder_pauses(folders),
             "problem": problem.text,
             "problem_details": problem.details,
             "problem_actions": problem.actions,
@@ -104,7 +107,9 @@ class LadderPage:
             self.__dict__["_ladder_kept"] = kept
         return kept[1], kept[2], kept[3]
 
-    def _ladder_bot(self, folder: RunFolder, saves: dict[int, int], table: ladder.Ladder) -> dict[str, Any]:
+    def _ladder_bot(
+        self, folder: RunFolder, saves: dict[int, int], table: ladder.Ladder, out: set[str]
+    ) -> dict[str, Any]:
         name = folder.root.name
         config, broken = bots.listed_settings(folder)
         size = config.env.team_size if config is not None else 0
@@ -112,6 +117,8 @@ class LadderPage:
         why, again = "", False
         if config is None:
             why = "its settings have a mistake" if broken else "its settings cannot be read"
+        elif goback.unfinished(folder.root) and not goback.going_on(folder.root):
+            why = "its saves were being moved: press Finish in the Saves list on its page"
         elif not saves:
             why = "it has no save yet"
         elif config.selector.specialists:
@@ -129,7 +136,7 @@ class LadderPage:
             "saved": saves.get(steps, 0),
             "why": why,
             "again": again,
-            "out": name in self._prefs().get(LEFT_OUT, []),
+            "out": name in out,
         }
 
     def _to_play(
@@ -158,7 +165,7 @@ class LadderPage:
             return None
         if lines[-1].startswith(ladder.FINISHED):
             return {"state": "done", "why": ""}
-        if lines[-1] == STOPPED:
+        if STOPPED in lines[-3:] or lines[-1] == paused.STOPPED:
             return {"state": "stopped", "why": ""}
         job = self._jobs.get(*JOB)
         found = problems.from_output("\n".join(lines), job.code if job is not None and job.done else None)
@@ -179,28 +186,50 @@ class LadderPage:
         """Why nothing else may use the graphics card or move a bot's saves now: matches are played."""
         return BUSY if self._playing() is not None else ""
 
-    def _ladder_blocked(self) -> str:
-        """Why no matches can start now: a bot trains or is about to, or a heavy tool runs."""
+    def _ladder_pauses(self, folders: list[RunFolder]) -> list[str]:
+        """The bots that train and can save and stop for the matches: those with a save to carry on from."""
+        found = []
+        for folder in folders:
+            if (state := bots.running(folder)) is not None and folder.complete_checkpoints():
+                self._note_running(folder.root.name, state)  # or it would still count as starting
+                found.append(folder.root.name)
+        return found
+
+    def _ladder_blocked(self, folders: list[RunFolder] | None = None, pause: bool = False) -> str:
+        """Why no matches can start now: a bot trains or is about to, or a heavy tool runs. `folders`: the
+        bots there are, when known; `pause`: a bot that trains may pause for them."""
         slow = "matches beside training would slow both"
-        folders = bots.bot_folders(self._runs)
-        if training := [f.root.name for f in folders if bots.running(f) is not None]:
+        folders = bots.bot_folders(self._runs) if folders is None else folders
+        for folder in folders:
+            if goback.going_on(folder.root):  # it holds the bot as a trainer does
+                return goback.refusal(folder.root)
+        training = [f.root.name for f in folders if bots.running(f) is not None]
+        pausing = self._ladder_pauses(folders) if pause else []
+        if training := [name for name in training if name not in pausing]:
             are, them = ("is", "it") if len(training) == 1 else ("are", "them")
             return f"{', '.join(training)} {are} training: stop {them} first ({slow})"
         for folder in folders:
-            if keeper.alive(folder):
+            if folder.root.name not in pausing and keeper.alive(folder):
                 return f"{folder.root.name} starts again by itself in a moment (auto restart): stop it first"
             if busy := self._busy(folder.root.name):
                 return busy
         return ""
 
     @_safe
-    def ladder_start(self, size: int) -> dict[str, Any]:
-        """Play everyone: every bot of `size` not left out, each pair that met least once more."""
-        if busy := self._ladder_busy() or self._ladder_blocked():
+    def ladder_start(self, size: int, pause: bool = False) -> dict[str, Any]:
+        """Play everyone: every bot of `size` not left out, each pair that met least once more. With `pause`,
+        bots that train save and stop for it, and carry on by themselves afterwards."""
+        folders = bots.bot_folders(self._runs)
+        if busy := self._ladder_busy() or self._ladder_blocked(folders, pause):
             return {"error": busy}
         args = ["ladder", "play", "--everyone", "--runs", str(self._runs), "--team-size", str(int(size))]
         for name in self._prefs().get(LEFT_OUT, []):
             args += ["--without", str(name)]
+        waits = self._ladder_pauses(folders) if pause else []
+        if waits:
+            others = [part for name in waits[1:] for part in ("--also", name)]
+            args = ["paused", "--runs", str(self._runs), *others, waits[0], *args]
+        self.__dict__["_ladder_waits"] = waits
         folder = self._ladder_folder()
         folder.mkdir(parents=True, exist_ok=True)
         (folder / CONSOLE).unlink(missing_ok=True)
@@ -233,6 +262,10 @@ class LadderPage:
             if playing is not None:
                 os.kill(int(playing["pid"]), signal.SIGTERM)
             elif job is not None:
+                if waits := self.__dict__.get("_ladder_waits"):
+                    # The program around the matches ends them and starts the bots again.
+                    (self._runs / waits[0] / paused.STOP).write_text("stop\n", encoding="utf-8")
+                    return {"stopped": True}
                 job.process.terminate()  # still loading
         for _ in range(100):
             if self._playing() is None:

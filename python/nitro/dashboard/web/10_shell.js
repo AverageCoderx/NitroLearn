@@ -26,7 +26,8 @@ function tidy(text) {
 // a problem lasts would add a copy each time). `text` may be a problem of Python's ({ error or why, details,
 // actions }): its first button and "Show details" come with it. `button` ({ label, run }): one thing to press on
 // it. A button takes the message away; open details keep it.
-function toast(text, bad, button) {
+// `here`: it is about the page it was shown on, and goes when that is left.
+function toast(text, bad, button, here) {
   const p = text && typeof text === "object" ? text : {};
   if (p === text) text = troubleSays(p);
   if (!text) return;
@@ -40,6 +41,7 @@ function toast(text, bad, button) {
   if (same) same.remove();
   const el = document.createElement("div");
   el.className = "toast" + (bad ? " bad" : "");
+  if (here) el._page = onPage();
   el.textContent = el._said = String(text);
   if (button) {
     const b = document.createElement("button");
@@ -56,8 +58,15 @@ function toast(text, bad, button) {
     if (!stays) more.addEventListener("toggle", () => { clearTimeout(el._gone); el._gone = setTimeout(() => { if (!more.open || !el.matches(":hover")) el.remove(); }, more.open ? 60000 : wait); });
   }
   $("#toasts").appendChild(el);
+  // An Undo belongs to where it was pressed: it goes with that page, or after half a minute.
+  // The Undo of a delete (`anywhere`) shows on every page, for as long.
+  if (button && button.label === "Undo") { el._where = button.anywhere ? "" : S.view + "/" + (S.bot || ""); el._gone = setTimeout(() => el.remove(), 30000); }
   if (!stays) el._gone = setTimeout(() => el.remove(), wait);
 }
+// `all`: also those of this page, whose changes were applied or discarded, or lie under the viewer now.
+function dropOldUndo(all) { for (const t of [...$("#toasts").children]) if (t._where && (all || t._where !== S.view + "/" + (S.bot || ""))) t.remove(); }
+// The Apply bar's height, for what stays clear of it: with its list open, or a value it refuses, it is taller.
+if (window.ResizeObserver) new ResizeObserver(() => document.body.style.setProperty("--bar", Math.min($("#pending").offsetHeight || 72, innerHeight * 0.6) + "px")).observe($("#pending"));
 function closeToast(el) {
   const shut = document.createElement("button");
   shut.type = "button"; shut.className = "btn small link"; shut.textContent = "Close"; shut.addEventListener("click", () => el.remove());
@@ -86,6 +95,21 @@ function focusOpener() {
   const el = from.el.isConnected ? from.el : from.find && $(from.find);
   if (el) el.focus({ preventScroll: true });
 }
+// The field used last on the page: the keyboard goes back to it when what it stood on (the Apply bar) is gone.
+let lastField = "";
+$("#main").addEventListener("focusin", e => { if (e.target.id) lastField = e.target.id; });
+function focusField() {
+  const a = document.activeElement, el = (!a || a === document.body) && lastField && document.getElementById(lastField);
+  if (el) el.focus({ preventScroll: true });
+}
+// Ctrl+S opens the question of the Apply button, from anywhere on a bot's page.
+document.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s" || S.resting) return;
+  e.preventDefault();
+  if (S.view !== "bot" || !$("#modal").hidden) return;
+  settle($("#main"));  // a value still being typed counts
+  ACTIONS.apply();
+});
 // Opens a dialog holding `html`: an h2 first (its title band), the content, then a .foot with its buttons.
 function modal(html) {
   const m = $("#modal");
@@ -111,15 +135,31 @@ function guideModal(title, entries) {
 }
 
 // ---------- rendering and loading ----------
+const onPage = () => S.view + "/" + (S.bot || "");
 function render() {
+  dropOldUndo();
+  for (const el of [...$("#toasts").children]) if (el._page && el._page !== onPage()) el.remove();
   renderBand();
   if (VIEWS[S.view]) VIEWS[S.view]();
   renderPending();
 }
 async function loadHome() {
   const asked = performance.now(), home = await call("home");
+  if (asked < S.homeAsked) return;  // a later question was answered first: this one is older
   S.homeError = home.error || ""; S.homeTrouble = home.error ? home : null;
   if (!home.error) { S.home = home; S.homeAsked = asked; }  // when the shown answer was asked for
+}
+// Shows the page S.view at once, from the bots as the last refresh (every 5 s) read them; once they are read anew,
+// what differs on it is drawn again.
+async function turnTo() {
+  const view = S.view, before = S.home;
+  if (!before || before.bots_follow) return loadHome().then(render);
+  render();
+  await loadHome();
+  if (S.view !== view) return;
+  if (view === "home") { if ($("#modal").hidden) drawGarage(); return; }
+  const used = home => JSON.stringify([home.prefs, home.runs, home.rlbot_ready, home.can_stay_awake, home.bots.map(b => b.name)]);
+  if (used(S.home) !== used(before)) render();
 }
 function setTheme(theme) {
   S.theme = theme; document.documentElement.dataset.theme = S.theme; call("set_pref", "theme", S.theme); render();
@@ -138,14 +178,14 @@ document.addEventListener("click", e => {
   if (!t) return;
   pressed = t;
   if (!t.closest("#toasts")) $("#toasts").querySelectorAll(".toast:has(details[open])").forEach(el => el.remove());  // read: it must not cover what is used next
-  if (t.classList.contains("modal-back")) { if (e.target === t && pressedOnBackdrop && releasedOnBackdrop) closeModal(); return; }
+  if (t.classList.contains("modal-back")) { if (e.target === t && pressedOnBackdrop && releasedOnBackdrop && e.detail < 2) closeModal(); return; }  // not the second click of a double click that opened it
   if (t.dataset.close) return closeModal();
   if (t.dataset.go) {
     if (t.dataset.go === "rlbot") return openRLBot();
     if (S.view !== "bot" || t.dataset.go !== "home") { S.homeScroll = null; S.garageFind = ""; }  // the list's place is kept for the way back from a bot only
     S.view = t.dataset.go; S.bot = null; S.data = null;
     if (ENTER[S.view]) ENTER[S.view]();
-    return loadHome().then(render);
+    return turnTo();
   }
   if (t.dataset.bot) return openBot(t.dataset.bot);
   for (const handler of HANDLERS.click) if (handler(t) !== SKIP) return;

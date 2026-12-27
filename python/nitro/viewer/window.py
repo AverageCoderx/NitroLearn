@@ -11,16 +11,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nitro.viewer import feed
+from nitro.viewer import clips, feed
 
 
 class NoWindow(Exception):
     """The system could not make a window; the message says why."""
 
 
-class Bridge:
-    """What the page may call. pywebview offers the page every public name of this object, so the store
-    stays private."""
+class Bridge(clips.ClipFiles):
+    """What the page may call: what was played, and saving a clip. pywebview offers the page every public name
+    of this object, so the store stays private."""
 
     def __init__(self, chunks: feed.Chunks) -> None:
         self._chunks = chunks
@@ -42,16 +42,18 @@ def show(page: Path, title: str, chunks: feed.Chunks, closed: Callable[[], None]
     import webview
     from webview.errors import WebViewException
 
+    bridge = Bridge(chunks)
     window = webview.create_window(
         title,
         # A file address: pywebview starts its own local web server for a plain path, never for this.
         url=page.resolve().as_uri(),
-        js_api=Bridge(chunks),
+        js_api=bridge,
         width=1440,
         height=900,
         min_size=(800, 520),
         background_color="#080A0D",
     )
+    bridge._window = window
     if window is not None and closed is not None:
         window.events.closed += closed
     try:

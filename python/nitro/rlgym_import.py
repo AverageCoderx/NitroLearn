@@ -27,6 +27,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from nitro import rlgym_second as second
 from nitro.config.schema import NitroConfig
 from nitro.gigalearn_import import (
     EVERY_STEP,
@@ -43,6 +44,7 @@ from nitro.gigalearn_import import (
 from nitro.learner import Learner
 from nitro.model import ActorCritic
 from nitro.ppo import discount_from_half_life
+from nitro.reward_reader.bring import Bringer, toml_lines
 from nitro.rlgym_reference.advanced_obs import AdvancedObs
 from nitro.rlgym_reference.advanced_padder import AdvancedObsPadder
 from nitro.rlgym_reference.default_obs import DefaultObs
@@ -52,7 +54,7 @@ from nitro.rlgym_reference.physics_object import PhysicsObject
 from nitro.rlgym_reference.player_data import PlayerData
 from nitro.rlgym_source import PyCall, RlgymSource, SourceError, Unread
 from nitro.rlgym_source import read as read_source
-from nitro.runs import name_problem
+from nitro.runs import RunFolder, name_problem
 from nitro.typed import COMMAND, in_window
 
 PROB_TOLERANCE = 1e-5
@@ -239,7 +241,7 @@ def _read_save(path: Path) -> RlgymSave:
         )
     folder = _newest(path, _rlgym_learn)
     if folder is None:
-        files = (
+        wanted = (
             ""
             if in_window()
             else " (PPO_POLICY.pt and PPO_VALUE_NET.pt, or rlgym-learn's ppo_learner/actor_critic.pt)"
@@ -247,7 +249,7 @@ def _read_save(path: Path) -> RlgymSave:
         raise RlgymImportError(
             "Choose the folder of its saves first."
             if path == Path()
-            else f"There is no RLGym-PPO bot in {path.name}{files}. Choose the folder your bot saves into "
+            else f"There is no RLGym-PPO bot in {path.name}{wanted}. Choose the folder your bot saves into "
             "(often data or checkpoints), or one save inside it."
             if path.is_dir()
             else f"The folder {path.name} is not there. Choose the folder your bot saves into."
@@ -298,6 +300,10 @@ class RlgymPlan:
     setters: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, Any] = field(default_factory=dict)  # the Learner's, defaults filled in
     toml: str = ""
+    # Why its trained networks cannot go on here, when all the rest could: then a new bot can still start from
+    # zero with its rewards and games (`fresh` are that bot's settings).
+    network: list[str] = field(default_factory=list)
+    fresh: str = ""
     exact: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
@@ -310,7 +316,7 @@ class RlgymPlan:
             ("Carried over exactly", self.exact),
             ("Carried over, not exactly the same", self.changed),
             ("Not carried over", self.left_out),
-            ("Your own code to port by hand (the bot was not changed for these)", self.to_port),
+            ("Your own code that could not come over (the bot trains without it)", self.to_port),
         )
 
 
@@ -522,8 +528,9 @@ def _reward_blocks(call: Any, source: RlgymSource) -> tuple[list[tuple[dict[str,
     ]
 
 
-def plan_rewards(source: RlgymSource, plan: RlgymPlan) -> None:
+def plan_rewards(source: RlgymSource, plan: RlgymPlan, meshes: Path | None = None) -> None:
     reward = source.reward
+    bringer: Bringer | None = None
     pairs: list[tuple[Any, float | None]] = []
     if isinstance(reward, PyCall) and reward.name == "CombinedReward":
         functions = reward.arg(0, "reward_functions", None)
@@ -548,6 +555,15 @@ def plan_rewards(source: RlgymSource, plan: RlgymPlan) -> None:
             plan.to_port.append(f"{getattr(call, 'text', call)}: its weight could not be read")
             continue
         blocks, left = _reward_blocks(call, source)
+        if left and not blocks and isinstance(call, PyCall):  # the project's own, or one with no match here
+            bringer = bringer or Bringer(source.folder, plan.team_size, plan.tick_skip, meshes)
+            brought = bringer.bring(call.name, call.module, call.args, call.kwargs, weight)
+            plan.exact += brought.exact
+            plan.changed += brought.near
+            plan.to_port += brought.left
+            if brought.block is not None:
+                plan.rewards.append(brought.block)
+            continue
         plan.to_port += left
         for block, factor in blocks:
             w = weight * factor
@@ -672,32 +688,62 @@ def _check_learner(source: RlgymSource, plan: RlgymPlan) -> None:
             )
 
 
-def build_plan(save: RlgymSave, source: RlgymSource, keep_action_delay: bool = False) -> RlgymPlan:
+def _second_plan(
+    save: RlgymSave | None, source: RlgymSource, plan: RlgymPlan, meshes: Path | None
+) -> RlgymPlan:
+    """RLGym 2 (with rlgym-learn or RLGym-PPO)."""
+    second.plan_game(source, plan)
+    _check_learner(source, plan)
+    if plan.refused:
+        return plan
+    second.plan_actions(source, plan)
+    what = getattr(source.obs, "text", "not found")
+    plan.network.append(
+        f"What it sees: {what.split('(')[0]} is RLGym 2's, which tells a bot more about its jumps than "
+        "NitroLearn's games do so far."
+    )
+    second.plan_rewards(source, plan, meshes)
+    no_touch, timeout = second.plan_ends_and_starts(source, plan)
+    return _with_fresh(save, source, plan, no_touch, timeout)
+
+
+def _with_fresh(
+    save: RlgymSave | None, source: RlgymSource, plan: RlgymPlan, no_touch: float, timeout: float
+) -> RlgymPlan:
+    """Settings for a new bot when only the networks stand in the way."""
+    plan.left_out += [f"Not read from {source.file.name}, {line}" for line in source.unread]
+    if plan.network and not plan.refused:
+        plan.fresh = second.fresh_settings(plan, save, no_touch, timeout)
+    plan.refused += plan.network
+    return plan
+
+
+def build_plan(
+    save: RlgymSave | None, source: RlgymSource, keep_action_delay: bool = False, meshes: Path | None = None
+) -> RlgymPlan:
     plan = RlgymPlan()
     plan.settings = {**LEARNER_DEFAULTS, **{k: v for k, v in source.learner.items() if not k.startswith("#")}}
     make = source.make
-    if save.kind == "rlgym-learn" or (make is not None and (make.name == "RLGym" or _from(make, RLGYM_V2))):
-        plan.refused.append(
-            "This bot is an RLGym 2 bot (rlgym-learn runs RLGym 2 environments). NitroLearn imports "
-            "RLGym-PPO "
-            "bots on rlgym-sim (RLGym 1) for now: RLGym 2's observations read car states NitroLearn's game "
-            "view "
-            "and the RLBot bot do not have yet (whether a car is jumping or flipping, holds jump, its time "
-            "since "
-            "the jump, whether it boosts), and rlgym-learn's settings (its config models) are not read yet. "
-            "The "
-            "save itself was read (networks, Adam state, steps, return statistics)."
-        )
-        return plan
+    if source.second or (make is not None and _from(make, RLGYM_V2)):
+        return _second_plan(save, source, plan, meshes)
     _check_learner(source, plan)
     plan_game(source, plan)
-    plan_observation(save, source, plan)
-    plan_actions(save, source, plan)
-    plan_rewards(source, plan)
+    before = len(plan.refused)
+    if save is None:
+        plan.network.append("No save of its networks was found.")
+    elif save.kind == "rlgym-learn":
+        plan.network.append(
+            "The save is rlgym-learn's, which plays RLGym 2, but the code makes an RLGym 1 game: they do not "
+            "belong together."
+        )
+    else:
+        plan_observation(save, source, plan)
+        plan_actions(save, source, plan)
+        plan.network, plan.refused = plan.refused[before:], plan.refused[:before]
+    plan_rewards(source, plan, meshes)
     no_touch, timeout = plan_ends_and_starts(source, plan)
-    for line in source.unread:
-        plan.left_out.append(f"Not read from {source.file.name}, {line}")
-    if not plan.refused:
+    _with_fresh(save, source, plan, no_touch, timeout)
+    if not plan.refused and save is not None:
         plan.toml = settings_toml(save, plan, no_touch, timeout, keep_action_delay)
     return plan
 
@@ -801,7 +847,7 @@ def settings_toml(save: RlgymSave, plan: RlgymPlan, no_touch: float, timeout: fl
         "how fast games are played, not what is learned."
     )
     for block in plan.rewards:
-        lines += ["", "[[rewards]]", *(f"{k} = {_toml_value(v)}" for k, v in block.items())]
+        lines += ["", *toml_lines(block, _toml_value)]
     for block in plan.setters:
         lines += ["", "[[state_setters]]", *(f"{k} = {_toml_value(v)}" for k, v in block.items())]
     return "\n".join(lines) + "\n"
@@ -1082,8 +1128,14 @@ class Report:
     parity: Parity | None
     run: Path | None
     agent_steps: int
+    fresh: bool = False  # a new bot from zero, not the old one going on
 
     def lines(self) -> list[str]:
+        if self.fresh:
+            why = "\n".join(f"  - {line}" for line in self.plan.network)
+            sections = [(title, items) for title, items in self.plan.sections()]
+            head = f"A new bot that starts from zero. The old networks stay behind because:\n{why}"
+            return [head, "", *report_lines(sections, [], None)]
         out = report_lines(
             self.plan.sections(), self.plan.refused, self.parity.line() if self.parity else None
         )
@@ -1096,24 +1148,42 @@ class Report:
         return out
 
 
+def start_fresh(plan: RlgymPlan, runs: Path, name: str, meshes: Path | None) -> Path:
+    """Makes the new bot of `plan.fresh`, without a save: its training starts from zero."""
+    runs.mkdir(parents=True, exist_ok=True)
+    text = plan.fresh
+    checked_settings(text.replace("[paths]\n", "", 1), runs, meshes)
+    settings = runs / f".{name}.import.toml"
+    try:
+        settings.write_text(text, encoding="utf-8")
+        folder = RunFolder.create(runs, name, settings)
+    finally:
+        settings.unlink(missing_ok=True)
+    lines = Report(plan, None, None, 0, fresh=True).lines()
+    (folder.root / "imported.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return folder.root
+
+
 def import_bot(
-    checkpoint: Path,
+    checkpoint: Path | None,
     source_path: Path,
     name: str,
     runs: Path,
     *,
+    fresh: bool = False,
     meshes: Path | None = None,
     keep_action_delay: bool = False,
     check_steps: int = 200,
     say: Callable[[str], None] = print,
 ) -> Report:
     """Imports the RLGym save at `checkpoint` (with its project at `source_path`) as run `name` in `runs`;
-    refuses before writing anything when a part cannot be brought over or the parity check fails."""
+    refuses before writing anything when a part cannot be brought over or the parity check fails. `fresh`:
+    a new bot that starts from zero with its rewards and games, when only the networks cannot go on."""
     if why := name_problem(name):
         raise RlgymImportError(f"{why}. For example: my-bot")
     if (runs / name).exists():
         raise RlgymImportError(f"a run called '{name}' already exists in {runs}; choose another name")
-    save = read_save(checkpoint)
+    save = read_save(checkpoint) if checkpoint is not None else None
     if not source_path.exists():
         raise RlgymImportError(
             f"The project folder {source_path.name} is not there. Choose the folder with your bot's Python "
@@ -1123,8 +1193,10 @@ def import_bot(
         source = read_source(source_path)
     except SourceError as err:
         raise RlgymImportError(str(err)) from None
-    plan = build_plan(save, source, keep_action_delay)
-    if plan.refused:
+    plan = build_plan(save, source, keep_action_delay, meshes)
+    if fresh and plan.fresh:
+        return Report(plan, None, start_fresh(plan, runs, name, meshes), 0, fresh=True)
+    if plan.refused or save is None:
         return Report(plan, None, None, 0)
     runs.mkdir(parents=True, exist_ok=True)
     text, config = checked_settings(plan.toml, runs, meshes)

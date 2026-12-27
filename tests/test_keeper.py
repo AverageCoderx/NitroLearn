@@ -88,14 +88,14 @@ def test_a_crash_loop_stops_after_the_limit_and_says_why(setup: tuple[RunFolder,
 def test_the_noted_reason_comes_before_the_last_line(setup: tuple[RunFolder, Path]) -> None:
     folder, _ = setup
     ending.note(folder.root, "problem", "the losses are NaN.\nLower the learning rate.")
-    folder.log.write_text("press Carry on training on its page.\n", encoding="utf-8")
+    folder.log.write_text("RuntimeError: the card is gone\n", encoding="utf-8")
     now = time.time()
-    assert "Lower the learning rate" in keeper._last_words(folder, now - 60)
+    assert "Lower the learning rate" in keeper._last_words(folder, now - 60, 1)
     folder.log.touch()
     (folder.root / ending.FILE).write_text(
         json.dumps({"how": "problem", "at": now - 90, "why": "older"}), encoding="utf-8"
     )
-    assert keeper._last_words(folder, now - 60) == "press Carry on training on its page."
+    assert keeper._last_words(folder, now - 60, 1) == "RuntimeError: the card is gone"
 
 
 def test_a_new_save_resets_the_count(setup: tuple[RunFolder, Path]) -> None:
@@ -473,3 +473,35 @@ def test_carry_on_leaves_a_run_whose_auto_restart_was_turned_off(
     (folder.root / keeper.STATE).write_text(json.dumps({"armed": True}))
     keeper.carry_on(folder.root.parent)
     assert len(spawned) == 1
+
+
+@pytest.mark.parametrize(
+    ("said", "code", "why"),
+    [
+        ("2026-12-27 06:14:28,669 INFO iteration 41: 18315 steps/s, entropy 0.99", -9, "ended from outside"),
+        ("0.3M steps | 13,168 steps/s | reward per step 0.0471", 1, "ended from outside"),
+        ("0.3M steps | 13,168 steps/s | reward per step 0.0471", 3221225477, "its program crashed"),
+        ("thread '<unnamed>' panicked at crates/x.rs:3:\nnote: run with a backtrace", 3221225477, "panicked"),
+    ],
+)
+def test_a_trainer_that_ended_without_a_word_is_not_given_its_last_numbers_as_the_reason(
+    tmp_path: Path, said: str, code: int, why: str
+) -> None:
+    folder = RunFolder(tmp_path / "bot")
+    folder.root.mkdir()
+    folder.log.write_text(f"{said}\n", encoding="utf-8")
+    words = keeper._last_words(folder, time.time() - 60, code)
+    assert why in words and "steps/s" not in words
+
+
+def test_a_trainer_left_by_its_keeper_trains_on_and_a_second_start_says_so(
+    setup: tuple[RunFolder, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each start of a second trainer failed, up to the limit, as if the bot had crashed."""
+    folder, _ = setup
+    plan(folder, [{"code": 0}])
+    info = {"pid": os.getpid(), "started": time.time(), "bot": folder.root.name}
+    (folder.root / RUNNING).write_text(json.dumps(info), encoding="utf-8")
+    assert keeper.keep(folder, None, False, 3) == 1
+    assert "is already training" in capsys.readouterr().err
+    assert not (folder.root / "starts.txt").exists() and not (folder.root / keeper.KEEPER).exists()

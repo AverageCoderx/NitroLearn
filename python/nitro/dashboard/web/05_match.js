@@ -93,7 +93,7 @@ function settingMatch(item, query, items) {
     else if (hasAll(title + " " + label + " " + path)) score = 800;
     else if (!known) {
       // The help counts only when no plain word was recognised: it names many settings in passing.
-      const help = matchText(item.help);
+      const help = matchText((item.plain || "") + " " + item.help);
       if (has(help, q) || has(help, plain)) score = 500;
       else if (words.length > 1 && hasAll(help)) score = 300;
     }

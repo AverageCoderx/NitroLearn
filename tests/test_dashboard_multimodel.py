@@ -4,12 +4,21 @@ multi-model bot's Overview shows each model's share of the driving."""
 
 from __future__ import annotations
 
+import io
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import torch
+
 from browser import open_chromium, playwright_or_skip
+from nitro import _core
+from nitro.config.loader import parse_toml
+from nitro.config.schema import NitroConfig
 from nitro.dashboard import multimodel
 from nitro.dashboard.api import Api
+from nitro.model import build_networks, observation_size, parameter_counts
 from nitro.runs import RunFolder
 from test_dashboard import ROOT, TINY, make_bot
 
@@ -18,8 +27,31 @@ BIG = TINY.replace("[env]\n", "[env]\nteam_size = 2\n")
 SLOW = TINY.replace("[env]\n", "[env]\ntick_skip = 8\n")
 
 
+def _saved_networks() -> bytes:
+    config = parse_toml(TINY, NitroConfig, file=ROOT, base_dir=ROOT)
+    model = build_networks(config, observation_size(config), _core.num_actions())
+    out = io.BytesIO()
+    torch.save({"learner": {"model": model.state_dict()}}, out)
+    return out.getvalue()
+
+
+NETWORKS = _saved_networks()
+
+
+def test_the_form_opens_without_pytorch(tmp_path: Path) -> None:
+    """Loading it took seconds and about 500 MB, kept until the window closed."""
+    runs = tmp_path / "runs"
+    bots(runs)
+    code = "import sys; from pathlib import Path; from nitro.dashboard.api import Api\n"
+    code += f"out = Api(Path({str(ROOT)!r}), Path({str(runs)!r})).multi_model_bots('full')\n"
+    code += "print(len(out['bots']), 'torch' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.split() == ["6", "False"]
+
+
 def bots(runs: Path) -> None:
-    make_bot(runs, "full", TINY, saves=1)
+    full = make_bot(runs, "full", TINY, saves=1)
+    (full.complete_checkpoints()[-1] / "state.pt").write_bytes(NETWORKS)
     make_bot(runs, "aerial", ALONE, saves=1)
     make_bot(runs, "duo", BIG, saves=1)
     make_bot(runs, "slow", SLOW, saves=1)
@@ -33,7 +65,9 @@ def test_the_form_lists_each_bot_with_its_kind_size_and_problems_in_plain_words(
     found = {b["name"]: b for b in multimodel.candidates(runs, "full")["bots"]}
     assert found["full"]["problems"] == [] and found["aerial"]["problems"] == []
     assert found["aerial"]["game"] == "1 car alone" and found["full"]["kind"] == "plain network"
-    assert found["full"]["parameters"] > 0
+    config = RunFolder(runs / "full").load_settings()
+    assert found["full"]["parameters"] == parameter_counts(config)["playing"] > 0
+    assert found["duo"]["parameters"] is None, "a save that cannot be read"
     assert "2v2" in found["duo"]["problems"][0]
     assert "tick_skip must match" in found["slow"]["problems"][0]
     assert found["new"]["problems"] == ["it has no save yet: train it first"]

@@ -142,7 +142,8 @@ def test_rebuild_touches_the_stamp_so_the_build_reads_a_new_list(
     seen: list[float] = []
 
     def build(command: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
-        seen.append(stamp.stat().st_mtime)
+        if {"develop", "install"} & set(command):  # not the look for a compiler before it (Windows)
+            seen.append(stamp.stat().st_mtime)
         return subprocess.CompletedProcess(command, 1)
 
     monkeypatch.setattr(subprocess, "run", build)
@@ -285,7 +286,7 @@ def test_a_failed_rebuild_says_what_to_install(
     assert rebuild.missing_tools(has_cargo=True, has_compiler=True) == []
 
 
-@pytest.mark.parametrize("built_in", ["/home/runner/work/NitroLearn/NitroLearn/", "D:\\a\\NitroLearn\\"])
+@pytest.mark.parametrize("built_in", ["/home/builder/work/NitroLearn/NitroLearn/", "D:\\b\\NitroLearn\\"])
 def test_a_ready_made_core_names_this_folders_files(built_in: str) -> None:
     """The release's core was built on another computer: its rewards still have their file and group."""
     from nitro.config.rewards import source_here

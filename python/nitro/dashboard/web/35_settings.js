@@ -1,6 +1,6 @@
 // The Settings tab: the settings in plain-named groups (nitro/dashboard/layout.py), Basic or with the advanced
 // ones shown, a search over all of them, and one ruled row a setting: its plain title, its name in the file, its
-// control, its help, "See more", "Nerd explanation", a note, and its change waiting for Apply. The Transfer
+// control, its help, "More" (the full text, the exact explanation, a note), and its change waiting for Apply. The Transfer
 // learning, Learning from replays and Self-play cards lead their groups.
 
 // The groups and the Basics list, asked once (settings_layout); `null` until the answer is in.
@@ -35,7 +35,7 @@ function settingPending(path) { return Object.prototype.hasOwnProperty.call((S.d
 // A value in words: a switch as on or off, a large whole number with its thousands marked.
 function showValue(item, v) {
   if (item.kind === "bool") return v ? "on" : "off";
-  if (item.kind === "int" && v != null && v !== "" && !isNaN(Number(v)) && Math.abs(Number(v)) >= 10000) return Number(v).toLocaleString("en-US");
+  if (["int", "float"].includes(item.kind) && Number.isInteger(Number(v)) && v != null && v !== "" && !isNaN(Number(v)) && Math.abs(Number(v)) >= 10000) return Number(v).toLocaleString("en-US");
   return show(v);
 }
 function sameValue(a, b) { return JSON.stringify(canon(a == null ? "" : a)) === JSON.stringify(canon(b == null ? "" : b)); }
@@ -53,10 +53,13 @@ function groupItems(id) {
 }
 // With "Show advanced" off an advanced setting still shows while its change waits for Apply.
 function levelShown(item) { return S.setAdvanced || item.level !== "advanced" || settingPending(item.path) || !!S.errors[item.path]; }
+// The rows of the group `id` at this level. Basics holds only what counts now: the rest of it is in its own group,
+// under its switch.
+function groupShown(id, items) { return items.filter(levelShown).filter(i => id !== "basics" || settingPending(i.path) || !unmetNeed(i.path)); }
 function advancedCount() { return settingItems().filter(i => i.level === "advanced").length; }
 function currentSetGroup() {
   const groups = setGroups();
-  return groups.find(g => g.id === S.setGroup) || groups.find(g => groupItems(g.id).length) || groups[0] || { id: "", title: "", about: "" };
+  return setPage(S.setGroup) || groups.find(g => g.id === S.setGroup) || groups.find(g => groupItems(g.id).length) || groups[0] || { id: "", title: "", about: "" };
 }
 
 // ---------- one setting's control ----------
@@ -110,7 +113,7 @@ ACTIONS["set-pick-bot"] = async () => {
   return stage("opponents.bot", out.folder);
 };
 
-// ---------- "Nerd explanation": a written text when there is one, then the facts and the lines to copy ----------
+// ---------- the exact explanation: a written text when there is one, then the facts and the lines to copy ----------
 function codeBlockHTML(text) { return `<div class="codeblock"><pre class="mono">${esc(text)}</pre><button type="button" class="btn small ghost" data-copy="1" title="Copy these lines">Copy</button></div>`; }
 // A written text: paragraphs as "See more" has them, with blocks of code between lines of three backticks.
 function nerdTextHTML(text) {
@@ -163,7 +166,7 @@ function settingNerdHTML(item) {
     limitWords(item) ? ["Limits", esc(limitWords(item))] : null,
     ["Takes effect", esc(when)],
   ].filter(Boolean);
-  return `<div class="nerd"><span class="cap">Nerd explanation</span>
+  return `<div class="nerd">
     ${item.nerd ? `<div class="nerd-text">${nerdTextHTML(item.nerd)}</div>` : ""}
     ${item.plain && item.help ? `<div class="nerd-text" data-full-help><p>${esc(item.help)}</p></div>` : ""}
     <dl class="facts">${facts.map(([k, v]) => `<div><dt class="cap">${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
@@ -182,6 +185,13 @@ function cautionHTML(path) {
   const said = settingPending(path) && (S.data.cautions || {})[path];
   return said ? `<span class="caution">${esc(said)}</span>` : "";
 }
+// A refused change that fits together with others (Api.stage's `also`): one button sets them all.
+function neededTooHTML(path) {
+  const also = (S.also || {})[path];
+  if (!S.errors[path] || !also) return "";
+  const others = Object.entries(also).map(([p, v]) => { const item = settingItem(p); return `“${esc(item ? settingName(item) : p)}” to ${esc(item ? showValue(item, v) : show(v))}`; });
+  return `<button type="button" class="btn small" data-also="${esc(path)}">Also set ${others.join(" and ")}</button>`;
+}
 // The half-life as the gamma other trainers ask for (gigalearn_import._half_life the other way round).
 function gammaHTML(item) {
   const skip = settingItem("env.tick_skip"), ticks = skip ? Number(valueOf(skip)) : 0, seconds = Number(valueOf(item));
@@ -192,7 +202,7 @@ function gammaHTML(item) {
 // `own`: a card's own words or control for the row ({ name, help, control }), in place of the setting's.
 function settingHTML(item, quiet, own) {
   const path = item.path, changed = settingPending(path);
-  const note = (S.data.notes || {})["setting:" + path] || "", noteOpen = S.notesOpen[path];
+  const note = (S.data.notes || {})["setting:" + path] || "";
   const name = (own && own.name) || settingName(item);
   const said = S.errors[path] || "", err = said.startsWith(item.label + ": ") ? said.slice(item.label.length + 2) : said;
   const helpOpen = S.helpOpen[path], nerdOpen = S.nerdOpen[path];
@@ -202,11 +212,12 @@ function settingHTML(item, quiet, own) {
   const usual = usualValue(item);
   const offUsual = !item.fixed && item.kind !== "other" && !path.startsWith("start_from.") && !NOT_COMPARED.includes(path) && !(own && own.control) && !sameValue(valueOf(item), usual) && !(changed && sameValue(item.value, usual));
   const wide = ["words", "numbers", "path", "text"].includes(item.kind) || (path.startsWith("start_from.") && item.kind !== "bool");
+  const idle = item.level === "advanced" || changed ? unmetNeed(path) : null;
   const tags = (changed ? '<span class="tag hot">Changed</span>' : "")
     + (item.fixed ? `<span class="tag" title="${esc(item.why_fixed)}">${ICON.lock}Fixed</span>` : item.applies === "saves" ? `<span class="tag" title="The bot's saved networks are made with this, so it cannot change after the first save.">${ICON.lock}Fixed once it has a save</span>` : "")
     + (item.level === "advanced" ? '<span class="tag">Advanced</span>' : "");
   return `<div class="setting${changed ? " changed" : ""}${wide ? " wide" : ""}" data-item="${esc(path)}" ${quiet && item.fixed ? 'data-quiet="1"' : ""}>
-    <div class="what"><div class="name">${esc(name)}${tags}</div><div class="path mono">${esc(path)}</div></div>
+    <div class="what"><div class="name">${esc(name)}${tags}</div><div class="path mono codename">${esc(path)}</div></div>
     <div class="control">${own && own.control ? own.control : controlHTML(item)}
       ${changed ? `<span class="was">Was ${esc(showValue(item, item.value) || "not set")} · <button type="button" class="more" data-undo="${esc(path)}" aria-label="Undo the change to ${esc(name)}">Undo</button></span>` : ""}
       ${offUsual ? `<span class="was">${item.starter !== undefined ? "Starter's value" : "Built-in value"} ${esc(showValue(item, usual) || "not set")} · <button type="button" class="more" data-default="${esc(path)}" aria-label="Put ${esc(name)} back to ${item.starter !== undefined ? "the starter's" : "the built-in"} value">Put it back</button></span>` : ""}
@@ -214,18 +225,13 @@ function settingHTML(item, quiet, own) {
       ${path === "ppo.discount_half_life" ? gammaHTML(item) : ""}
       ${cautionHTML(path)}
       ${path === "wandb.enabled" ? '<span class="was"><button type="button" class="btn small" data-act="wb-login">Log in to W&amp;B…</button> <button type="button" class="btn small" data-act="wb-send">Send what is missing</button></span>' : ""}
-      ${err ? `<span class="err" role="alert">${esc(err)}</span>` : ""}
+      ${err ? `<span class="err" role="alert">${esc(err)}</span>` : ""}${neededTooHTML(path)}
     </div>
+    ${idle ? `<div class="idle">${esc(needWords(idle))}</div>` : ""}
     ${help ? `<div class="help${helpOpen || (own && own.help) ? " full" : ""}">${esc(help)}</div>` : ""}
-    <div class="links">
-      ${item.more || (!own && help.length > 140) ? `<button type="button" class="more" data-help="${esc(path)}" aria-expanded="${!!helpOpen}">${helpOpen ? "Show less" : "See more"}</button>` : ""}
-      <button type="button" class="more" data-nerd="${esc(path)}" aria-expanded="${!!nerdOpen}">${nerdOpen ? "Close the nerd explanation" : "Nerd explanation"}</button>
-      ${noteOpen ? "" : `<button type="button" class="more" data-noteopen="${esc(path)}">${note ? "Change the note" : "Add a note"}</button>`}
-    </div>
-    ${helpOpen && item.more ? `<div class="guide">${guideHTML(item.more)}</div>` : ""}
-    ${nerdOpen ? settingNerdHTML(item) : ""}
-    ${note && !noteOpen ? `<div class="notetext">${esc(note)}</div>` : ""}
-    ${noteOpen ? `<div class="notebox"><textarea class="field" data-note="${esc(path)}" aria-label="Note for ${esc(name)}">${esc(draftOr("setting:" + path, note))}</textarea><div class="row"><button type="button" class="btn small primary" data-savenote="${esc(path)}">Save note</button><button type="button" class="btn small" data-note-close="${esc(path)}">Close</button>${noteStateHTML("setting:" + path)}</div></div>` : ""}
+    ${item.effects && !item.fixed ? `<div class="effects"><span><b>Higher</b> ${esc(item.effects[0])}</span><span><b>Lower</b> ${esc(item.effects[1])}</span></div>` : ""}
+    ${moreLinksHTML("help", path, helpOpen, note)}
+    ${helpOpen ? moreBoxHTML({ text: item.more, key: "setting:" + path, note, name, exact: "nerd", at: path, exactOpen: nerdOpen, exactHTML: () => settingNerdHTML(item) }) : ""}
   </div>`;
 }
 // `quiet`: a reason said once above these rows; the rows it fixes do not repeat it.
@@ -249,8 +255,9 @@ function rerenderSetting(path) {
 // ---------- the tab ----------
 function renderSettings(box) {
   SET_BOX = box;
-  if (S.setBot !== S.bot) { S.setBot = S.bot; S.setGroup = "basics"; S.nerdOpen = {}; }
+  if (S.setBot !== S.bot) { S.setBot = S.bot; S.setGroup = "basics"; S.nerdOpen = {}; S.helpOpen = {}; }
   if (S.setAdvanced == null) S.setAdvanced = !!(((S.home && S.home.prefs) || {}).settings_advanced);
+  showCodeNames(S.setAdvanced);
   const secs = S.data.settings || [];
   if (!SET_LAYOUT) { box.innerHTML = '<div class="card empty">Loading the settings…</div>'; return; }
   const target = takeSearchTarget();
@@ -275,15 +282,18 @@ function renderSettingsParts() {
   const main = $("#set-main");
   if (!main) return;
   updateSettingsNav();
-  main.innerHTML = S.query.trim() ? settingsSearchHTML() : settingsGroupHTML(currentSetGroup());
+  const g = currentSetGroup();
+  main.innerHTML = S.query.trim() ? settingsSearchHTML() : setPage(g.id) ? settingsPageHTML(g) : settingsGroupHTML(g);
 }
 function updateSettingsNav() {
   const nav = $("#set-groups");
   if (!nav) return;
   const q = S.query.trim(), current = currentSetGroup().id, pending = Object.keys((S.data && S.data.pending) || {});
-  put(nav, setGroups().map(g => {
-    const all = groupItems(g.id), count = q ? (g.id === "basics" ? "" : all.filter(shown).length) : all.filter(levelShown).length;
+  const pages = SET_PAGES.map(p => `<button type="button" class="set-group page" data-setgroup="${p.id}" ${!q && p.id === current ? 'aria-current="true"' : ""}><span class="t">${esc(p.title)}</span></button>`).join("");
+  put(nav, pages + setGroups().map(g => {
+    const all = groupItems(g.id), count = q ? (g.id === "basics" ? "" : all.filter(shown).length) : groupShown(g.id, all).length;
     const changed = all.some(i => pending.includes(i.path));
+    if (!count && (q ? !groupShown(g.id, all).length : g.id !== current)) return "";  // nothing in it at the Basic level
     return `<button type="button" class="set-group${q && count === 0 ? " none" : ""}" data-setgroup="${esc(g.id)}" ${!q && g.id === current ? 'aria-current="true"' : ""}><span class="t">${esc(g.title)}</span>${changed ? '<span class="mark" title="Holds changes waiting for Apply"><span class="sr">has changes waiting</span></span>' : ""}<span class="n">${count}</span></button>`;
   }).join(""));
   const n = advancedCount();
@@ -301,16 +311,16 @@ function hiddenHint(all) {
   return hidden ? `<div class="set-hint"><span>${hidden} advanced ${hidden === 1 ? "setting" : "settings"} in this group ${hidden === 1 ? "is" : "are"} hidden.</span><button type="button" class="more" data-act="set-show-advanced">Show advanced</button></div>` : "";
 }
 function settingsGroupHTML(g) {
-  const all = groupItems(g.id), vis = all.filter(levelShown);
+  const all = groupItems(g.id), vis = groupShown(g.id, all);
   const head = `<div class="heading set-head"><h2 class="display">${esc(g.title)}</h2><span class="muted grow">${esc(g.about)}${g.id === "basics" ? " Edits wait until you press Apply." : ""}</span></div>`;
   let body;
   if (g.id === "start_from") body = transferHTML();
   else if (g.id === "replays_first") body = copySetupHTML();
-  else if (g.id === "selfplay") body = selfplayHTML() + `<div class="set-rows">${settingRowsHTML(vis.filter(i => i.level === "advanced"))}</div>` + hiddenHint(all);
-  else if (g.id === "replay_mix") body = replayLeadHTML() + `<div class="set-rows">${settingRowsHTML(vis)}</div>` + hiddenHint(all);
+  else if (g.id === "selfplay") body = selfplayHTML() + `<div class="set-rows">${settingRowsFoldedHTML(vis.filter(i => i.level === "advanced"))}</div>` + hiddenHint(all);
+  else if (g.id === "replay_mix") body = replayLeadHTML() + `<div class="set-rows">${settingRowsFoldedHTML(vis)}</div>` + hiddenHint(all);
   else {
     const reason = fixedReason(vis);
-    body = fixedBanner(reason) + `<div class="set-rows">${settingRowsHTML(vis, reason) || '<div class="set-hint">Nothing to change here at the Basic level.</div>'}</div>` + hiddenHint(all);
+    body = fixedBanner(reason) + `<div class="set-rows">${settingRowsFoldedHTML(vis, reason) || '<div class="set-hint">Nothing to change here at the Basic level.</div>'}</div>` + hiddenHint(all);
   }
   return head + body;
 }
@@ -320,6 +330,12 @@ function settingsSearchHTML() {
   const best = list => Math.max(0, ...list.map(matchScore));
   const groups = setGroups().filter(g => g.id !== "basics").map(g => ({ g, found: groupItems(g.id).filter(shown).sort((a, b) => matchScore(b) - matchScore(a)) }));
   groups.sort((a, b) => best(b.found) - best(a.found));
+  // The best few first: a word such as "speed" is said of 80 settings.
+  const every = groups.flatMap(x => x.found).sort((a, b) => !!unmetNeed(a.path) - !!unmetNeed(b.path) || matchScore(b) - matchScore(a)), q = S.query.trim();
+  const cut = every.length > SEARCH_FIRST + 3 && S.searchAll !== q, kept = new Set((cut ? every.slice(0, SEARCH_FIRST) : every).map(i => i.path));
+  groups.forEach(x => { x.found = x.found.filter(i => kept.has(i.path)); });
+  const goal = goalFor(q);
+  const wish = goal ? `<div class="set-found want">${wantGoalHTML(goal, S.want === goal.id || (every.length < 3 && S.want !== "-" + goal.id))}</div>` : "";
   const parts = groups.map(({ g, found }) => {
     let body = "";
     if (g.id === "start_from") body = transferHTML();
@@ -327,8 +343,11 @@ function settingsSearchHTML() {
     else if (found.length) body = (g.id === "replay_mix" ? replayHintHTML() : "") + `<div class="set-rows">${settingRowsHTML(found)}</div>`;
     return body ? `<div class="set-found"><div class="heading"><h3 class="cap">${esc(g.title)}</h3>${found.length ? `<span class="muted">${found.length} ${found.length === 1 ? "match" : "matches"}</span>` : ""}</div>${body}</div>` : "";
   }).join("");
-  return parts || '<div class="card empty">No setting matches that search.</div>';
+  const rest = cut ? `<div class="set-hint"><button type="button" class="btn small" data-act="set-search-all">Show all ${every.length} matches</button></div>` : "";
+  return wish + parts + rest || `<div class="card empty">No setting matches “${esc(q)}”. <button type="button" class="more" data-setgroup="~want">Say what you want</button> and get the settings for it.</div>`;
 }
+const SEARCH_FIRST = 10;  // matches shown before "Show all"
+ACTIONS["set-search-all"] = async () => { S.searchAll = S.query.trim(); return renderSettingsParts(); };
 // The search's best match, or "".
 function firstMatch() { return S.query.trim() ? searchRanks().first : ""; }
 // Copying replays while training has its own tab: a search that finds its settings points there.
@@ -384,6 +403,7 @@ function openFoundSetting(path) {
 }
 function openSettingsGroup(id) {
   S.query = ""; S.setGroup = id;
+  if (id === "~changes") S.made = null;  // read again: another window may have pressed Apply
   const search = $("#settings-search");
   if (search) search.value = "";
   renderSettingsParts();
@@ -392,6 +412,7 @@ function openSettingsGroup(id) {
 }
 function setAdvanced(on) {
   S.setAdvanced = !!on;
+  showCodeNames(S.setAdvanced);
   if (S.home && S.home.prefs) S.home.prefs.settings_advanced = S.setAdvanced;
   call("set_pref", "settings_advanced", S.setAdvanced);
   const box = $("#set-advanced");
@@ -506,7 +527,7 @@ function cpFolders() { const v = cpVal("replays"); return Array.isArray(v) ? v.m
 function cpRoom() { const i = settingItem("env.obs_team_size"); return Number(i ? valueOf(i) : S.data.obs_team_size || 0); }
 function cpRow(path, name, help, control, wide) {
   const err = S.errors[path], changed = settingPending(path);
-  return `<div class="setting${wide ? " wide" : ""}${changed ? " changed" : ""}" data-item="${esc(path)}"><div class="what"><div class="name">${esc(name)}${changed ? '<span class="tag hot">Changed</span>' : ""}</div><div class="path mono">${esc(path)}</div></div>
+  return `<div class="setting${wide ? " wide" : ""}${changed ? " changed" : ""}" data-item="${esc(path)}"><div class="what"><div class="name">${esc(name)}${changed ? '<span class="tag hot">Changed</span>' : ""}</div><div class="path mono codename">${esc(path)}</div></div>
     <div class="control">${control}${changed ? `<span class="was">Waiting for Apply · <button type="button" class="more" data-undo="${esc(path)}" aria-label="Undo the change to ${esc(name)}">Undo</button></span>` : ""}${err ? `<span class="err" role="alert">${esc(err)}</span>` : ""}</div>
     <div class="help full">${help}</div></div>`;
 }
@@ -613,14 +634,9 @@ on("click", t => {
   if (t.dataset.setgroup) return openSettingsGroup(t.dataset.setgroup);
   if (t.dataset.help) { S.helpOpen[t.dataset.help] = !S.helpOpen[t.dataset.help]; return rerenderSetting(t.dataset.help); }
   if (t.dataset.nerd) { S.nerdOpen[t.dataset.nerd] = !S.nerdOpen[t.dataset.nerd]; return rerenderSetting(t.dataset.nerd); }
+  if (t.dataset.also) return stageTogether(t.dataset.also);
   if (t.dataset.default) return backToUsual(t.dataset.default);
   if (t.dataset.copy) { const pre = t.parentElement.querySelector("pre"); return pre ? copyLines(pre.textContent) : undefined; }
-  if (t.dataset.noteopen) { S.notesOpen[t.dataset.noteopen] = true; rerenderSetting(t.dataset.noteopen); const ta = document.querySelector(`[data-note="${CSS.escape(t.dataset.noteopen)}"]`); if (ta) ta.focus(); return; }
-  if (t.dataset.noteClose) { delete S.notesOpen[t.dataset.noteClose]; delete S.drafts["setting:" + t.dataset.noteClose]; return rerenderSetting(t.dataset.noteClose); }
-  if (t.dataset.savenote) {
-    const path = t.dataset.savenote, ta = document.querySelector(`[data-note="${CSS.escape(path)}"]`);
-    return call("set_note", S.bot, "setting:" + path, ta ? ta.value : "").then(out => { if (out.error) return toast(out, true); if (out.note) toast(out.note); S.data.notes = out.notes; delete S.notesOpen[path]; delete S.drafts["setting:" + path]; rerenderSetting(path); });
-  }
   return SKIP;
 });
 on("change", el => {
@@ -645,7 +661,6 @@ document.addEventListener("click", e => {
   if (row) openFoundSetting(row.dataset.item);
 });
 on("input", el => {
-  if (el.dataset && el.dataset.note) { S.drafts["setting:" + el.dataset.note] = el.value; autosaveNote("setting:" + el.dataset.note, el.value); }
   if (el.id === "settings-search") { S.query = el.value; renderSettingsParts(); }
 });
 TAB_VIEWS.settings = renderSettings;

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ import pytest
 from browser import open_chromium, playwright_or_skip
 from nitro.config.loader import load_toml
 from nitro.config.schema import NitroConfig
-from nitro.dashboard import app, bots, checks, garage, livery
+from nitro.dashboard import app, bots, checks, garage, livery, machine
 from nitro.dashboard.api import Api
 from nitro.runs import RunFolder
 from test_dashboard import ROOT, TINY, items, make_bot
@@ -611,8 +612,7 @@ def test_an_empty_garage_says_what_nitrolearn_does_and_offers_the_first_bot(tmp_
             assert tab.locator(".firstrun [data-act=unpack]").count() == 1
             assert tab.locator(".setup").count() == 0 and tab.locator(".welcome").count() == 0
             assert tab.locator("[data-act=newbot]").count() == 1, "one button makes it"
-            tab.click("#g-first")
-            tab.wait_for_selector("#wizard [data-kind]")
+            every_kind(tab)
             assert tab.locator("[data-kind=from-bot]").count() == 0, "no bot to start from yet"
         finally:
             browser.close()
@@ -620,11 +620,19 @@ def test_an_empty_garage_says_what_nitrolearn_does_and_offers_the_first_bot(tmp_
 
 
 # ---------- the new-bot wizard ----------
+def every_kind(tab: Any) -> None:
+    """To the wizard's first step: the first bot's own page (21_first.js) has a link to it."""
+    tab.click("[data-act=newbot] >> nth=0")
+    tab.wait_for_selector("#wizard")
+    if tab.locator("#wz-all").count():
+        tab.click("#wz-all")
+    tab.wait_for_selector("#wizard [data-kind]")
+
+
 def through_the_wizard(tab: Any, name: str, kind: str = "", brain: str = "") -> None:
     """From the Bots page to the wizard's brain-size step, with `name` typed and `kind` and `brain` picked."""
     tab.click(".nav [data-go=home]")
-    tab.click("[data-act=newbot] >> nth=0")
-    tab.wait_for_selector("#wizard [data-kind]")
+    every_kind(tab)
     if kind:
         tab.click(f"[data-kind='{kind}']")
     tab.click("[data-act=wiz-next]")
@@ -637,7 +645,8 @@ def through_the_wizard(tab: Any, name: str, kind: str = "", brain: str = "") -> 
 
 def make_it(tab: Any, name: str) -> None:
     tab.click("[data-act=wiz-next]")
-    tab.click("[data-act=wiz-make]")
+    tab.wait_for_selector("[data-act=wiz-make]")
+    tab.click("#wz-only" if tab.locator("#wz-only").count() else "#wz-make")
     tab.wait_for_selector(f"h1:has-text('{name}')")
 
 
@@ -654,8 +663,7 @@ def test_the_wizards_name_starts_filled_in_and_its_brain_step_does_not_jump(tmp_
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            tab.click("[data-act=newbot] >> nth=0")
-            tab.wait_for_selector("#wizard [data-kind]")
+            every_kind(tab)
             tab.click("[data-act=wiz-next]")
             tab.wait_for_selector("#wz-name")
             assert tab.input_value("#wz-name") == "my-bot-2", "my-bot is taken"
@@ -685,7 +693,10 @@ def test_the_wizards_name_starts_filled_in_and_its_brain_step_does_not_jump(tmp_
     assert errors == []
 
 
-def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choices(tmp_path: Path) -> None:
+def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machine, "graphics_card", lambda: True)  # the starter's own size, not Small
     sync_api = playwright_or_skip()
     runs = tmp_path / "runs"
     api = quiet(Api(ROOT, runs))
@@ -695,8 +706,7 @@ def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choic
         try:
             tab = opened(browser, api, errors)
             assert tab.locator("#band .nav [data-go=home]").get_attribute("aria-current") == "page"
-            tab.click("[data-act=newbot] >> nth=0")
-            tab.wait_for_selector("#wizard [data-kind]")
+            every_kind(tab)
             assert tab.get_attribute("#band .nav [data-go=home]", "aria-current") == "page", (
                 "part of the Bots page"
             )
@@ -705,9 +715,8 @@ def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choic
             assert [kinds.nth(i).get_attribute("data-kind") for i in range(kinds.count())] == [
                 *(f"preset:{name}" for name in presets),
                 "replays",
-                "gigalearn",
-                "rlgym",
-            ], "every preset the API lists, then learning from replays and bringing a GigaLearn bot over"
+                "bring",
+            ], "every preset the API lists, then learning from replays and bringing a bot over"
             assert tab.get_attribute("[data-kind='preset:1v1_starter']", "aria-pressed") == "true"
             assert tab.text_content("[data-kind='preset:1v1_starter'] .tag") == "Recommended"
             assert tab.locator("[data-kind] svg.mini").count() == kinds.count(), "each with its field picture"
@@ -743,10 +752,10 @@ def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choic
             assert "Its game size (1v1) and its brain (Medium)." in tab.text_content(".wiz-fixed")
             assert not tab.locator(".wiz-fixed .chip").first.is_visible(), "until it is opened"
             assert "Its rewards are ready to use" in review and "At first it drives at random." in review
-            tab.click("[data-act=wiz-make]")
+            assert tab.text_content("#wz-make") == "Make it and start training"
+            tab.click("#wz-only")
             tab.wait_for_selector("h1:has-text('paged')")
-            assert tab.get_attribute("[data-tab=rewards]", "aria-selected") == "true", "its rewards come next"
-            tab.wait_for_selector("[data-rw-ready] >> text=You do not have to change anything.")
+            tab.wait_for_selector("[data-tab=overview][aria-selected=true]")
             assert "It is ready: press Start training." in tab.text_content("#toasts")
             assert api.create_bot("plain", "1v1_starter", {})["made"] == "plain"
             assert settings_text(runs, "paged") == settings_text(runs, "plain"), "the same bot as before"
@@ -802,7 +811,7 @@ def test_the_wizard_makes_the_bot_the_form_made_for_default_and_for_custom_choic
             tab.wait_for_selector("[data-act=wiz-make]")
             review = tab.text_content(".wiz-review")
             assert "Tick skip" in review and "(starting settings: 4)" in review and "attention" in review
-            tab.click("[data-act=wiz-make]")
+            tab.click("#wz-only")
             tab.wait_for_selector("h1:has-text('tuned')")
             values = {"env.tick_skip": "8", "model.encoder": "attention", "model.policy": "512, 512"}
             api.create_bot("tuned-ref", "2v2_starter", values | {"ppo.policy_lr": "0.0002"})
@@ -908,8 +917,7 @@ def test_the_wizard_makes_a_gco_bot_in_either_of_its_sizes(
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            tab.click("[data-act=newbot] >> nth=0")
-            tab.wait_for_selector("#wizard [data-kind]")
+            every_kind(tab)
             kinds = tab.locator("[data-kind]")
             assert [kinds.nth(i).get_attribute("data-kind") for i in range(4)] == [
                 "preset:1v1_starter",
@@ -951,7 +959,7 @@ def test_the_wizard_makes_a_gco_bot_in_either_of_its_sizes(
             review = tab.text_content(".wiz-review")
             assert "Small · 5.0M parameters" in review
             assert "trunk 520 · policy 352" in tab.get_attribute(".wiz-review span[title]", "title")
-            tab.click("[data-act=wiz-make]")
+            tab.click("#wz-only")
             tab.wait_for_selector("h1:has-text('gco-small')")
             api.create_bot("gco-small-ref", GCO, {})
             assert settings_text(runs, "gco-small") == settings_text(runs, "gco-small-ref")
@@ -985,8 +993,7 @@ def test_the_wizards_name_number_and_colours_are_checked_and_kept(tmp_path: Path
             tab.wait_for_selector("#wz-name")
             assert tab.evaluate("document.activeElement.id") == "wz-name"
             for typed, said in (
-                ("", "Give the bot a name first."),
-                ("-dash", "A bot's name uses letters, digits"),
+                ("", "Give the bot a name, with letters a to z or digits."),
                 ("con", "cannot name a folder on Windows"),
                 ("taken", "There is already a bot called taken."),
             ):
@@ -1044,8 +1051,8 @@ def test_the_wizards_name_number_and_colours_are_checked_and_kept(tmp_path: Path
             tab.click("[data-act=wiz-next]")
             tab.wait_for_selector(".wiz-made .emblem")
             assert "your choice" in tab.text_content(".wiz-made")
-            tab.click("[data-act=wiz-make]")
-            tab.wait_for_selector("#bothead .emblem")
+            tab.click("#wz-only")
+            tab.wait_for_selector("#bothead .arena")
             kept = json.loads((runs / "sky-rocket" / livery.FILE).read_text(encoding="utf-8"))
             assert (kept["mark"], kept["main"], kept["contrast"]) == (mark, main, livery.WHITE)
             assert api.bot("sky-rocket")["livery"]["main"] == main
@@ -1107,22 +1114,10 @@ def test_the_wizard_starts_a_bot_from_another_one_or_from_replays_first(tmp_path
             tab.click(".nav [data-go=home]")
             tab.click("#g-new")
             tab.click("[data-kind=replays]")
-            assert tab.locator("[data-seg=wzsize] button").all_text_contents() == ["1v1", "2v2", "3v3"]
-            tab.click("[data-seg=wzsize] [data-v='2v2_starter']")
+            assert "your replays" in tab.text_content("#wz-next")
             tab.click("[data-act=wiz-next]")
-            tab.fill("#wz-name", "copycat")
-            tab.keyboard.press("Enter")
-            tab.wait_for_selector("[data-brain]")
-            tab.click("[data-act=wiz-next]")
-            assert "From your replays" in tab.text_content(".wiz-review")
-            tab.click("[data-act=wiz-make]")
-            tab.wait_for_selector("h1:has-text('copycat')")
-            tab.wait_for_selector("#pending:not([hidden])")
-            assert tab.get_attribute("[role=tab][data-tab=settings]", "aria-selected") == "true"
-            waiting = api.bot("copycat")["pending"]
-            assert waiting["pretrain.enabled"] is True, "switched on as its switch does: waiting for Apply"
-            made = RunFolder(runs / "copycat").load_settings()
-            assert made.env.team_size == 2 and not made.pretrain.enabled, "nothing is written before Apply"
+            tab.wait_for_selector("#teach >> text=Which replays?")
+            assert not (runs / "copycat").exists(), "made on that page, once the replays are chosen"
         finally:
             browser.close()
     assert errors == []
@@ -1320,15 +1315,15 @@ def test_the_search_answers_from_the_handbook_and_lands_on_the_answer(tmp_path: 
             for typed, first in (
                 ("slow", "It trains very slowly"),
                 ("make it faster", "It trains very slowly"),
-                ("where are my saves", "Checkpoint / save"),
-                ("save", "Checkpoint / save"),
+                ("where are my saves", "Going back to an earlier save"),
+                ("save", "Going back to an earlier save"),
                 ("not learning", "It has trained for hours and still does nothing useful"),
                 ("disk full", '"Not enough disk space"'),
                 ("uninstall", "Uninstall"),
-                ("how long to train", "How long?"),
+                ("how long to train", "How long until my bot is good?"),
                 ("glossary", "Help"),
-                ("gigalearn", "Bring a GigaLearn bot over"),
-                ("rlgym", "Bring an RLGym-PPO bot over"),
+                ("gigalearn", "Bring a bot over from GigaLearn or RLGym"),
+                ("rlgym", "Bring a bot over from GigaLearn or RLGym"),
             ):
                 tab.fill("#finder-q", typed)
                 assert tab.locator(listed).first.text_content() == first, typed
@@ -1339,9 +1334,13 @@ def test_the_search_answers_from_the_handbook_and_lands_on_the_answer(tmp_path: 
             assert "Nothing matches" in tab.text_content("#finder-list")
             for blank in ("source", "project"):
                 tab.fill("#finder-q", blank)
-                assert "Bring a GigaLearn bot over" not in tab.locator(listed).all_text_contents()
+                assert (
+                    "Bring a bot over from GigaLearn or RLGym" not in tab.locator(listed).all_text_contents()
+                )
             tab.fill("#finder-q", "import-gigalearn")
-            assert "Bring a GigaLearn bot over" in tab.text_content("#finder-list"), "by the old word"
+            assert "Bring a bot over from GigaLearn or RLGym" in tab.text_content("#finder-list"), (
+                "by the old word"
+            )
             assert "nitro " not in tab.text_content("#finder-list"), "and no command is shown"
             tab.fill("#finder-q", "rename")
             assert "Rename" not in tab.locator(listed).all_text_contents()
@@ -1483,8 +1482,9 @@ def test_leaving_a_slow_gigalearn_import_loses_nothing(tmp_path: Path) -> None:
         """The wizard at its Review step for a GigaLearn bot, its emblem chosen by hand."""
         tab.evaluate("newBotWizard()")
         tab.evaluate(
-            """name => { Object.assign(S.wiz, { kind: "gigalearn", name, gglSave: "s", gglProject: "p",
-            gglPlan: { lines: ["Carried over exactly"], steps: 5 }, emblem: { mark: "crown", main: "#112233",
+            """name => { Object.assign(S.wiz, { kind: "bring", trainer: "gigalearn", name, gglSave: "s",
+            gglProject: "p", gglPlan: { sections: [], reasons: [], steps: 5 },
+            emblem: { mark: "crown", main: "#112233",
             contrast: "#DDEEFF", changed: true, drawn: () => {} } }); showStep(3); }""",
             name,
         )
@@ -1511,7 +1511,7 @@ def test_leaving_a_slow_gigalearn_import_loses_nothing(tmp_path: Path) -> None:
             tab.click("[data-act=wiz-next]")
             tab.fill("#wz-name", "typed-meanwhile")
             make_bot(runs, "slow-one")
-            answers.append({"made": "slow-one", "lines": ["Parity check PASSED"]})
+            answers.append({"made": "slow-one", "sections": [], "reasons": []})
             tab.wait_for_selector("#toasts >> text=Made slow-one. It is on the Bots page.")
             assert tab.input_value("#wz-name") == "typed-meanwhile", "the new wizard is left alone"
             assert tab.evaluate("S.wiz.name") == "typed-meanwhile" and tab.is_hidden("#modal")
@@ -1523,7 +1523,7 @@ def test_leaving_a_slow_gigalearn_import_loses_nothing(tmp_path: Path) -> None:
 
             review(tab, "refused-one")
             tab.click(".nav [data-go=doctor]")
-            answers.append({"refused": True, "lines": ["Cannot import: no"]})
+            answers.append({"refused": True, "sections": [], "reasons": ["Cannot import: no"]})
             tab.wait_for_selector("#toasts >> text=refused-one was not made.")
             assert tab.evaluate("S.view") == "doctor" and tab.is_hidden("#modal")
             tab.click("#toasts >> text=See why")
@@ -1531,7 +1531,7 @@ def test_leaving_a_slow_gigalearn_import_loses_nothing(tmp_path: Path) -> None:
             tab.click("#modal [data-close]")
 
             review(tab, "stayed")
-            answers.append({"refused": True, "lines": ["Cannot import: no"]})
+            answers.append({"refused": True, "sections": [], "reasons": ["Cannot import: no"]})
             tab.wait_for_selector("#modal h2:has-text('Not brought over')")
             tab.click("#modal [data-close]")
             assert tab.is_enabled("#wz-make") and tab.is_enabled("#wz-back")
@@ -1545,6 +1545,8 @@ def test_leaving_a_slow_gigalearn_import_loses_nothing(tmp_path: Path) -> None:
 def test_the_wizard_brings_a_gigalearn_bot_over_and_can_start_it(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
     api = quiet(Api(ROOT, tmp_path / "runs"))
+    empty = tmp_path / "empty"
+    empty.mkdir()
     started: list[str] = []
     api.start = lambda name: started.append(name) or {"started": True}  # type: ignore[method-assign]
     errors: list[str] = []
@@ -1552,18 +1554,28 @@ def test_the_wizard_brings_a_gigalearn_bot_over_and_can_start_it(tmp_path: Path)
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            tab.click("[data-act=newbot] >> nth=0")
-            tab.wait_for_selector("#wizard [data-kind]")
-            tab.click("[data-kind=gigalearn]")
+            every_kind(tab)
+            tab.click("[data-kind=bring]")
             tab.click("[data-act=wiz-next]")
-            assert "Choose the GigaLearn bot's saves folder" in tab.text_content(".banner.bad")
-            tab.fill("#wz-ggl-save", str(GIGALEARN / "saves" / "advanced_shared"))
-            tab.fill("#wz-ggl-project", str(GIGALEARN / "project"))
-            tab.click("[data-act=wiz-ggl-check]")
-            tab.wait_for_selector(".wiz-more .banner pre")
-            assert "It can be brought over" in tab.text_content(".wiz-more .banner")
+            tab.get_by_text("Choose your bot's folder first").wait_for()
+            tab.fill("#wz-bring", str(tmp_path / "gone"))
+            tab.click("[data-act=wiz-bring-look]")
+            tab.get_by_text("That folder is not there").wait_for()
+            tab.fill("#wz-bring", str(empty))
+            tab.click("[data-act=wiz-bring-look]")
+            tab.get_by_text("There is no bot made with GigaLearn").wait_for()
+            bot = tmp_path / "my ggl bot"  # as people have it: the saves inside the project
+            shutil.copytree(GIGALEARN / "project", bot)
+            shutil.copytree(
+                GIGALEARN / "saves" / "advanced_shared" / "checkpoints", bot / "build2" / "checkpoints"
+            )
+            tab.fill("#wz-bring", str(bot))
+            tab.click("[data-act=wiz-bring-look]")
+            tab.wait_for_selector(".bring-said")
+            assert "It can be brought over" in tab.text_content(".bring-said")
+            assert "Found: a GigaLearn bot, 1 save" in tab.text_content("#wz-bring-doing")
             tab.click("[data-act=wiz-next]")
-            assert tab.input_value("#wz-name") == "project", "named after the project's folder"
+            assert tab.input_value("#wz-name") == "my-ggl-bot", "named after its folder"
             tab.fill("#wz-name", "from-ggl")
             tab.click("[data-act=wiz-next]")
             assert "keeps its own brain" in tab.text_content(".wizard")
@@ -1571,7 +1583,7 @@ def test_the_wizard_brings_a_gigalearn_bot_over_and_can_start_it(tmp_path: Path)
             assert "Carried over exactly" in tab.text_content(".wiz-review + .banner")
             tab.click("[data-act=wiz-make]")
             tab.wait_for_selector("#modal h2:has-text('Brought over from GigaLearn')", timeout=120_000)
-            assert "Parity check PASSED" in tab.text_content("#modal")
+            assert "it chooses exactly as your old bot does" in tab.text_content("#modal")
             tab.click("[data-act=ggl-start]")
             tab.wait_for_function("document.querySelector('#modal').hidden")
         finally:

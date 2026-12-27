@@ -44,7 +44,7 @@ def test_the_handbook_reads_in_the_window_and_the_report_is_scrubbed(tmp_path: P
             tab.click(".guide-list >> text=The training coach")
             tab.wait_for_selector("#guide-reader h3 >> text=The plan: four stages")
             assert tab.locator("#guide-reader ol li").count() == 4, "a numbered list"
-            tab.click("#guide-reader [data-href='rewards.md']")
+            tab.click("#guide-reader [data-href='rewards.md#farming-paid-without-playing']")
             tab.wait_for_selector("#guide-reader h2 >> text=Rewards")
             assert tab.locator("#guide-reader code").count() > 0, "code spans"
             tab.click("#guide-reader [data-href='../your_own_rewards.md']")
@@ -73,17 +73,12 @@ def test_the_handbook_reads_in_the_window_and_the_report_is_scrubbed(tmp_path: P
             tab.wait_for_selector(".toast >> text=report")
 
             open_bot(tab, "coached")
-            tab.click(".tabs [data-tab=coach]")
-            tab.wait_for_selector("#coach-page >> text=Run a skill check")
-            page = tab.text_content("#coach-page")
-            assert "Basics" in page and "Shooting" in page and "Air play" in page
-            assert "It has become almost certain of every choice" in page and "Exploration bonus" in page
-            assert "ppo.entropy" not in page, "the setting by its name on the page"
-            assert "Suggestions only" in page
-            stages = tab.locator(".coach-stage .cap").all_text_contents()
-            assert stages == ["Not checked"] * 4, "no stage is called its own without a skill check"
-            assert tab.locator(".coach-stage.now").count() == 0
-            tab.click("#coach-page [data-act=guide-open]")
+            hint = tab.wait_for_selector("#ov-coach [data-hint=entropy]").text_content()
+            assert "It has become almost certain of every choice" in hint and "Exploration bonus" in hint
+            assert "ppo.entropy" not in hint, "the setting by its name on the page"
+            plan = tab.text_content("#ov-plan")
+            assert "Nine short drills" in plan and tab.locator(".coach-stage").count() == 0
+            tab.evaluate("openGuide('coach.md')")
             tab.wait_for_selector("#guide-reader h2 >> text=The training coach")
             assert errors == []
         finally:

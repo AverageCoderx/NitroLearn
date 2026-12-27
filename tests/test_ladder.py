@@ -949,6 +949,22 @@ def test_meet_and_play_refuse_the_same_pairs(tmp_path: Path) -> None:
     assert len(told.value.settings) == 1 and "delay" in told.value.settings[0]
 
 
+def test_bots_too_close_to_call_share_a_rank() -> None:
+    def ranks(*goals: tuple[str, str, int, int]) -> dict[str, tuple[int, bool]]:
+        table = ld.Ladder()
+        table.put(ld.scripted_entry("chaser"))
+        for name in ("a", "b", "c"):
+            table.put(ld.Entry(name, "save", run=name, steps=1, team_size=1, saved=1))
+        table.matches = [ld.Match(a, b, won, lost, 0, 0) for a, b, won, lost in goals]
+        return {row["name"]: row["rank"] for row in ld.view(table)["rows"] if row["kind"] == "save"}
+
+    chaser = [("a", "chaser", 300, 100), ("b", "chaser", 290, 110), ("c", "chaser", 100, 300)]
+    assert ranks(*chaser, ("a", "b", 51, 49)) == {"a": (1, True), "b": (1, True), "c": (3, False)}
+    # Nobody of the last side scored: far behind, how far unknown, but surely behind.
+    alone = ranks(("a", "chaser", 200, 100), ("b", "chaser", 200, 100), ("a", "c", 100, 0))
+    assert alone["c"] == (3, False)
+
+
 def test_bots_with_other_action_masks_do_not_meet(tmp_path: Path) -> None:
     """A game has one set of rules for which actions are allowed: one of the two would play by the other's."""
     first = _bot(tmp_path)

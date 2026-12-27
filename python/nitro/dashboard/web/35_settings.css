@@ -136,3 +136,62 @@ body.has-pending .set-nav { max-height: calc(100vh - var(--set-top, 80px) - 84px
 .edit-build { display: flex; flex-direction: column; gap: 8px; }
 .edit-build:empty { display: none; }
 .nowrap { white-space: nowrap; }
+
+.setting .control .btn[data-also] { max-width: 100%; white-space: normal; text-align: left; height: auto; }
+.diff-row .muted svg { margin-right: 4px; vertical-align: -1px; }
+/* What a row's More opens, and names as the settings file has them (only with Show advanced on). */
+:root:not([data-codenames]) .codename { display: none; }
+.morebox { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; margin-top: 6px; padding: 14px 16px; background: var(--panel); }
+.card .morebox { background: var(--raised); }
+.morebox .guide { max-width: 86ch; margin: 0; padding: 0; background: none; }
+.morebox > .nerd { margin: 0; padding: 0; background: none; }
+.more-note { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--dim); }
+.more-note textarea { min-height: 0; resize: vertical; }
+/* The tab's own pages (35_settings_tools.js) above the groups, and what they show. */
+.set-group.page { text-transform: none; letter-spacing: 0; font-stretch: 100%; font-size: 14px; }
+.set-group.page:not([aria-current="true"]) { color: var(--text); }
+.set-group.page + .set-group:not(.page) { margin-top: 10px; }
+.set-main { max-width: 920px; }
+.effects { grid-column: 1; display: grid; gap: 1px; margin-top: 4px; font-size: 13px; color: var(--dim); max-width: 72ch; }
+.effects b { display: inline-block; min-width: 46px; color: var(--text); }
+.setting .idle { grid-column: 1; margin-top: 2px; font-size: 13px; color: var(--link); }
+.set-fold { margin-top: 14px; border-bottom: 1px solid var(--rule); }
+.set-fold > .setting { padding-left: 24px; }
+.set-fold-head, .want-head, .made-head { display: flex; align-items: center; gap: 8px 12px; width: 100%; padding: 12px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.set-fold-head b { white-space: nowrap; }
+.set-fold-head .chev, .want-head .chev, .made-head .chev { flex: none; }
+[aria-expanded="true"] > .chev { transform: rotate(90deg); }
+.set-fold-head:hover, .want-head:hover, .made-head:hover { background: var(--block); }
+.want-goal, .made { border-bottom: 1px solid var(--rule); }
+.want-head { font-size: 16px; font-weight: 800; }
+.want-body, .made-body { display: flex; flex-direction: column; gap: 12px; padding: 0 0 18px 28px; }
+.want-body p { margin: 0; max-width: 72ch; }
+.want-steps { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.want-step { display: flex; gap: 8px 18px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.want-step > .grow { flex: 1 1 300px; min-width: 0; }
+.want-act { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.made-when { flex: none; min-width: 190px; font-weight: 800; }
+.made-what { flex: 1 1 auto; min-width: 0; }
+.made-head > .muted { white-space: nowrap; font-size: 13px; }
+.made-older { margin-top: 26px; }
+.diff-part + .diff-part { margin-top: 18px; }
+.diff-part h4 { margin: 0; padding: 0 0 6px; border-bottom: 3px solid var(--text); font-size: 12.5px; }
+.diff-row { display: flex; gap: 4px 16px; align-items: center; flex-wrap: wrap; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.diff-row .p { flex: 1 1 240px; min-width: 0; display: flex; gap: 2px 10px; align-items: baseline; flex-wrap: wrap; }
+.diff-row .k { font-size: 11.5px; color: var(--dim); overflow-wrap: anywhere; }
+.diff-row .v { overflow-wrap: anywhere; text-align: right; }
+.diff-row .old { color: var(--dim); }
+.diff-row > .btn, .diff-row > .muted { flex: none; min-width: 108px; text-align: center; justify-content: center; }
+.cmp-pick { display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; padding: 16px 0; font-size: 15px; }
+.cmp-pick .field { width: auto; min-width: 240px; }
+.cmp-sum { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 0 0 18px; }
+@media (max-width: 700px) {
+  .set-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .set-nav, body.has-pending .set-nav { position: static; max-height: none; }
+  .set-groups { flex-direction: row; flex-wrap: wrap; }
+  .set-group { width: auto; }
+  .set-group.page + .set-group:not(.page) { margin-top: 0; }
+  .setting { grid-template-columns: minmax(0, 1fr); }
+  .setting .control { grid-column: 1; grid-row: auto; align-items: flex-start; text-align: left; margin: 4px 0; }
+  .cmp-pick .field { min-width: 0; width: 100%; }
+}

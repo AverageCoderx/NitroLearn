@@ -326,9 +326,11 @@ def decide_every(blue: Side, orange: Side) -> tuple[int, tuple[int, int]]:
     ours, theirs = blue.config.env.tick_skip, orange.config.env.tick_skip
     small, large = min(ours, theirs), max(ours, theirs)
     if large % small:
+        same = blue.name == orange.name  # two saves of one bot are told apart by their steps
+        one, other = (blue.label, orange.label) if same else (blue.name, orange.name)
         raise EvalError(
-            f"These bots cannot share a game: {blue.label} decides every {ours} ticks and {orange.label} "
-            f"every {theirs}, and one must be a multiple of the other."
+            f"{one} and {other} decide at paces that do not fit together (every {ours} and every "
+            f"{theirs} ticks), so they cannot share a game."
         )
     delays = blue.config.env.action_delay, orange.config.env.action_delay
     if ours != theirs and delays[0] != delays[1]:

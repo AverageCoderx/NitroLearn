@@ -11,6 +11,7 @@ from typing import Any
 
 from nitro import problems
 from nitro.dashboard import winapp
+from nitro.doctor import NO_CARD
 
 COMMAND = "nitro doctor"  # the same checks in a terminal (the handbook's commands page)
 SECONDS = 300.0  # the first load of PyTorch from a cold disk can take minutes
@@ -45,15 +46,15 @@ def run(project: Path, seconds: float = SECONDS) -> dict[str, Any]:
 
 
 def read(printed: str, complaints: str = "") -> dict[str, Any]:
-    """What `nitro doctor --json` printed, as the page shows it: each check with its state ("ok", "warning"
-    or "problem"), its message and how to fix it, the counts, and the report's last line."""
+    """What `nitro doctor --json` printed, as the page shows it: each check with its state ("ok", "note",
+    "warning" or "problem"), its message and how to fix it, the counts, and the report's last line."""
     lines = [line for line in printed.splitlines() if line.strip()]
     try:
         report = json.loads(lines[-1])
         checks = [
             {
                 "name": str(check["name"]),
-                "state": _STATES[check["status"]],
+                "state": "note" if check["detail"] == NO_CARD else _STATES[check["status"]],
                 "message": str(check["detail"]),
                 "fix": str(check.get("fix", "")),
                 "details": str(check.get("details", "")),
@@ -69,11 +70,25 @@ def read(printed: str, complaints: str = "") -> dict[str, Any]:
         problem = problems.Problem(text, said, found.actions or [problems.REPAIR])
         problems.keep(problem)
         return problem.view()
-    return {
-        "checks": checks,
-        "problems": sum(check["state"] == "problem" for check in checks),
-        "warnings": sum(check["state"] == "warning" for check in checks),
+    out = {
         "verdict": str(report.get("verdict", "")),
         "version": str(report.get("version", "")),
         "command": COMMAND,
     }
+    return _counted(out, checks)
+
+
+def _counted(out: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return out | {
+        "checks": rows,
+        "problems": sum(row["state"] == "problem" for row in rows),
+        "warnings": sum(row["state"] == "warning" for row in rows),
+    }
+
+
+def joined(out: dict[str, Any], more: list[dict[str, Any]]) -> dict[str, Any]:
+    """`out` (`read`) with the rows of `self_check` after its own."""
+    found = _counted(out, out["checks"] + more)
+    if found["problems"] and not out["problems"]:
+        found["verdict"] = "Something here keeps NitroLearn from working well: see below."
+    return found

@@ -7,8 +7,10 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -26,6 +28,7 @@ from nitro import pretrain, replays
 from nitro import replay_dataset as ds
 from nitro.cli import main
 from nitro.dashboard.api import Api
+from nitro.dashboard.bots import pid_alive
 from nitro.runs import RunFolder
 from test_pretrain_large import SETTINGS, SHELL, large, lean_file, settings_of, tools_and_replays
 from test_replay_dataset import Server, dataset, pack, quiet
@@ -425,7 +428,8 @@ def test_the_page_offers_them_already_converted(
 def test_the_page_gives_the_converted_games_to_a_bot(
     games: Converted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Use the replays for a bot stages the folder the chosen games are in, with rounds, which they need."""
+    """Teach a bot with them, for a bot without a save, stages the folder the chosen games are in, with
+    rounds, which they need."""
     sync_api = playwright_or_skip()
     from nitro.dashboard.app import page
 
@@ -448,8 +452,9 @@ def test_the_page_gives_the_converted_games_to_a_bot(
             tab.set_content(page(api))
             tab.click("[data-go=resources]")
             tab.click("#ds-what-converted")
-            tab.click("text=Use the 1v1 replays for a bot")
-            tab.click("[data-act=ds-use-go]")
+            tab.click("text=Teach a bot with them")
+            tab.click("[data-seg=trwho] [data-v=old]")
+            tab.click("text=Let it copy them first")
             tab.wait_for_selector("text=The folder is added. Press Apply to keep it.")
         finally:
             browser.close()
@@ -650,10 +655,12 @@ def test_a_stop_never_ends_a_program_that_is_not_the_download(
     other = subprocess.Popen([sys.executable, "-c", HOLD, *files], stdout=subprocess.PIPE, text=True)
     try:
         assert other.stdout is not None and other.stdout.readline() == "held\n"
-        assert json.loads(ds.progress_file().read_text())["pid"] == other.pid
+        # Its own number: on Windows a virtual environment's python.exe only starts the real one.
+        pid = json.loads(ds.progress_file().read_text())["pid"]
         assert "did not stop" in Api(tmp_path, tmp_path / "runs").dataset_stop().get("error", "")
-        assert other.poll() is None, "it is still there"
+        assert other.poll() is None and pid_alive(pid), "it is still there"
         assert not (ds.folder() / "stop.request").exists(), "no request is left for a later download"
+        os.kill(pid, signal.SIGTERM)
     finally:
         other.kill()
         other.wait()

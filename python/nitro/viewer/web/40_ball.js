@@ -57,6 +57,15 @@ NV.ball = (() => {
     });
     const [colour, surface, normal] = layers.map((layer) => layer.image.data);
     const middle = (INSET[0] + INSET[1]) / 2, band = INSET[1] - INSET[0], pixel = [0, 0, 0];
+    // Each column's place around the sphere, and how each face looks on both sides of it.
+    const cos = new Float64Array(width), sine = new Float64Array(width);
+    for (let px = 0; px < width; px++) {
+      const phi = ((px + 0.5) / width) * Math.PI * 2;
+      cos[px] = Math.cos(phi);
+      sine[px] = Math.sin(phi);
+    }
+    // A small step in brightness from panel to panel keeps the light ones apart.
+    const shades = list.map((face, i) => [i, opposite[i]].map((at) => (face.five ? 1 : 0.94 + (0.06 * ((at * 7) % 5)) / 4)));
     let best = 0;
     // The pattern is the same seen from the opposite side, so half the texels are worked out and each is
     // written twice, with the normal turned round.
@@ -64,7 +73,7 @@ NV.ball = (() => {
       // The same wrap as three's sphere: the top row is +y, u runs around from -x.
       const theta = ((py + 0.5) / height) * Math.PI, sin = Math.sin(theta), y = Math.cos(theta);
       for (let px = 0; px < width; px++) {
-        const phi = ((px + 0.5) / width) * Math.PI * 2, x = -Math.cos(phi) * sin, z = Math.sin(phi) * sin;
+        const x = -cos[px] * sin, z = sine[px] * sin;
         // The face under this texel: from the last texel's, step to a better neighbour until there is none.
         let bestValue = x * nx[best] + y * ny[best] + z * nz[best], second = -1, secondValue = -9;
         for (let moved = true; moved; ) {
@@ -92,23 +101,31 @@ NV.ball = (() => {
         gx -= lift * x;
         gy -= lift * y;
         gz -= lift * z;
-        const slope = Math.hypot(gx, gy, gz) || 1, edge = (bestValue - secondValue) / slope, five = list[best].five;
-        const groove = NV.smooth(NV.clamp(edge / SEAM, 0, 1));
-        const line = NV.smooth(NV.clamp(1 - Math.abs(edge - middle) / band, 0, 1)) * (five ? 0.9 : 0.45);
-        const panel = five ? COLOURS.dark : COLOURS.light, mark = five ? COLOURS.ring : COLOURS.line;
-        for (let c = 0; c < 3; c++) pixel[c] = NV.lerp(COLOURS.seam[c], NV.lerp(panel[c], mark[c], line), groove);
-        const rough = 255 * NV.lerp(0.8, five ? 0.46 : 0.3, groove);
-        // The seam is a rounded groove: inside it the normal leans toward its middle.
-        const lean = (Math.sin(groove * Math.PI) * 0.75) / slope;
-        const mx = x - gx * lean, my = y - gy * lean, mz = z - gz * lean, ml = 127.5 / Math.hypot(mx, my, mz);
+        const slope = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1, edge = (bestValue - secondValue) / slope;
+        const five = list[best].five, panel = five ? COLOURS.dark : COLOURS.light;
+        let red = panel[0], green = panel[1], blue = panel[2], rough = 255 * NV.lerp(0.8, five ? 0.46 : 0.3, 1);
+        let mx = x, my = y, mz = z, ml = 127.5;
+        // Past the seam and its line a panel is plain, which is most of the ball.
+        if (edge < middle + band) {
+          const groove = NV.smooth(NV.clamp(edge / SEAM, 0, 1));
+          const line = NV.smooth(NV.clamp(1 - Math.abs(edge - middle) / band, 0, 1)) * (five ? 0.9 : 0.45);
+          const mark = five ? COLOURS.ring : COLOURS.line;
+          for (let c = 0; c < 3; c++) pixel[c] = NV.lerp(COLOURS.seam[c], NV.lerp(panel[c], mark[c], line), groove);
+          [red, green, blue] = pixel;
+          rough = 255 * NV.lerp(0.8, five ? 0.46 : 0.3, groove);
+          // The seam is a rounded groove: inside it the normal leans toward its middle.
+          const lean = (Math.sin(groove * Math.PI) * 0.75) / slope;
+          mx = x - gx * lean;
+          my = y - gy * lean;
+          mz = z - gz * lean;
+          ml = 127.5 / Math.sqrt(mx * mx + my * my + mz * mz);
+        }
         for (let side = 0; side < 2; side++) {
           const at = side ? ((height - 1 - py) * width + ((px + width / 2) % width)) * 4 : (py * width + px) * 4;
-          // A small step in brightness from panel to panel keeps the light ones apart.
-          const face = side ? opposite[best] : best, shade = five ? 1 : 0.94 + (0.06 * ((face * 7) % 5)) / 4;
-          const turn = side ? -ml : ml;
-          colour[at] = pixel[0] * shade;
-          colour[at + 1] = pixel[1] * shade;
-          colour[at + 2] = pixel[2] * shade;
+          const shade = shades[best][side], turn = side ? -ml : ml;
+          colour[at] = red * shade;
+          colour[at + 1] = green * shade;
+          colour[at + 2] = blue * shade;
           surface[at + 1] = rough;
           normal[at] = 127.5 + mx * turn;
           normal[at + 1] = 127.5 + my * turn;

@@ -68,11 +68,11 @@ class Fixing:
     def arena_state(self) -> dict[str, Any]:
         return _state(self._jobs.get(ARENA, "arena"))
 
-    def _start_fresh(self, bot: str, kind: str, args: list[str]) -> None:
+    def _start_fresh(self, bot: str, kind: str, args: list[str], what: str = "") -> None:
         folder = self._runs / ".dashboard" / kind
         folder.mkdir(parents=True, exist_ok=True)
         (folder / CONSOLE).unlink(missing_ok=True)
-        self._jobs.start(bot, kind, args, folder)
+        self._jobs.start(bot, what or kind, args, folder)
 
     # ---------- NitroLearn itself ----------
     @_safe
@@ -175,17 +175,22 @@ class Fixing:
     def starter_settings(self, name: str) -> dict[str, Any]:
         """Writes a missing settings file again from the file the bot was made from."""
         folder = self._free(name)
-        if folder.settings.is_file() or not starter(folder):
+        there = folder.settings.is_file() and not bots.blank(folder.settings)
+        if there or not starter(folder):
             return {"error": "The file this bot was made from is not here any more, so nothing was changed"}
-        made_from = folder.started_with()
+        made_from = _made_from(folder)
         assert made_from is not None
-        folder.copy_settings(made_from.read_text(encoding="utf-8-sig"), {})
+        text = made_from.read_text(encoding="utf-8-sig")
+        if folder.started_with() is None:  # made in the window: its starter's later changes never reach it
+            edits.save(folder.settings, text)
+        else:
+            folder.copy_settings(text, {})
         return {"restored": True}
 
     @_safe
     def repair_bot(self, name: str) -> dict[str, Any]:
-        """Writes a damaged run.json anew (where the settings came from, and which defaults the bot was made
-        with); the damaged one is kept beside it."""
+        """Writes a damaged or missing run.json anew (where the settings came from, and which defaults the bot
+        was made with); a damaged one is kept beside it."""
         folder = self._free(name)
         if not bots.damaged(folder) or not folder.settings.is_file():
             return {"error": "There is nothing to repair here"}
@@ -197,7 +202,8 @@ class Fixing:
         info = new_run_info(settings_dir=str(PROJECT / "configs"))
         info["new_defaults"] = [p for p in NEW_DEFAULTS if flat.get(p, usual.get(p)) == usual.get(p)]
         kept = f"{folder.info.stem}-damaged-{time.strftime('%Y%m%d-%H%M%S')}{folder.info.suffix}"
-        shutil.copy2(folder.info, folder.info.with_name(kept))
+        if folder.info.is_file():
+            shutil.copy2(folder.info, folder.info.with_name(kept))
         edits.save(folder.info, json.dumps(info))
         return {"repaired": True}
 
@@ -207,7 +213,7 @@ class Fixing:
         folder = self._free(name)
         config = folder.load_settings()
         saves = folder.complete_checkpoints()
-        saved = bots.save_facts(saves[-1] / "state.pt").get("settings", {}) if saves else {}
+        saved = bots.save_facts(saves[-1] / "state.pt", True).get("settings", {}) if saves else {}
         now = json.loads(json.dumps(fixed_settings(config)))
         wrong = {
             path: value
@@ -281,14 +287,21 @@ def last_good(folder: RunFolder, base_dir: Path) -> tuple[int, str] | None:
     return known[1]
 
 
+def _made_from(folder: RunFolder) -> Path | None:
+    """The settings file the bot was made from, by a command (`started_with`) or in the window ("made_from"),
+    when it is still there."""
+    try:
+        info = json.loads(folder.info.read_text(encoding="utf-8"))
+        made_from = folder.started_with() or Path(info["settings_dir"]) / Path(info["made_from"]).name
+        return made_from if made_from.is_file() else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def starter(folder: RunFolder) -> list[problems.Action]:
     """The button that writes a missing settings file from the one the bot was made from, when that is
     known and still here."""
-    try:
-        made_from = folder.started_with()
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-    if made_from is None or not made_from.is_file():
+    if _made_from(folder) is None:
         return []
     return [
         {
@@ -321,7 +334,7 @@ def mends(folder: RunFolder, issues: list[ConfigIssue], base_dir: Path) -> list[
         text = folder.settings.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return []
-    out = []
+    out: list[problems.Action] = []
     issue = issues[0]
     for how in HOW:
         if len(out) == 2 or (label := _label(issue, how, folder)) is None:

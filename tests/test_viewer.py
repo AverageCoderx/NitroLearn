@@ -365,6 +365,109 @@ def test_the_page_draws_every_camera_at_every_quality_with_no_errors(tmp_path: P
     assert problems == []
 
 
+def test_a_paused_game_rests_and_wakes_at_once(tmp_path: Path) -> None:
+    """A picture that would be the same is not drawn 60 times a second beside a bot that trains."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    (tmp_path / "game.html").write_text(viewer.page(played_game()), encoding="utf-8")
+    counts = "[NV.frames, NV.pictures]"
+    with sync_api.sync_playwright() as play:
+        browser, tab = open_page(sync_api, play, GRAPHICS)
+        tab.set_viewport_size({"width": 320, "height": 200})
+        try:
+            tab.goto((tmp_path / "game.html").as_uri())
+            tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 2", timeout=120_000)
+
+            def drawn(ms: int) -> tuple[int, int]:
+                before = tab.evaluate(counts)
+                tab.wait_for_timeout(ms)
+                after = tab.evaluate(counts)
+                return after[0] - before[0], after[1] - before[1]
+
+            def resting() -> bool:
+                """Within some seconds, as a camera eases into its place first: the loop turns on, but only
+                about two pictures a second are drawn."""
+                for _ in range(8):
+                    turns, pictures = drawn(1500)
+                    if turns > 8 and pictures <= 4:
+                        return True
+                return False
+
+            turns, pictures = drawn(500)
+            assert turns == pictures > 0, "a game that plays is drawn every time"
+            tab.evaluate("NV.player.toggle()")
+            for camera in tab.evaluate("NV.cams.MODES"):
+                tab.evaluate("(mode) => NV.cams.set(mode, 1)", camera)
+                assert resting(), camera
+            for change in (
+                "NV.player.seek(1)",
+                "NV.cams.set('ball', 1)",
+                # Another quality than now: a slow PC took medium by itself.
+                "NV.post.setQuality(NV.q.tier === 'medium' ? 'low' : 'medium')",
+                "dispatchEvent(new KeyboardEvent('keydown', { key: 'F13' }))",
+                "NV.player.toggle()",
+            ):
+                tab.evaluate(change)
+                turns, pictures = drawn(500)
+                # The first picture at another quality can take longer than the viewer stays awake for.
+                assert pictures >= (1 if "Quality" in change else max(1, turns - 1)), change
+                if change != "NV.player.toggle()":
+                    assert resting(), f"after {change}"
+        finally:
+            browser.close()
+
+
+# A graphics card that says when a shader program is ready (this browser's own does not): each one is ready
+# `window.slow` questions after it was made.
+PARALLEL = """window.slow = 3; window.asked = 0;
+const G = WebGL2RenderingContext.prototype, left = new Map();
+const ext = G.getExtension, param = G.getProgramParameter;
+G.getExtension = function (name) {
+  return name === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: 0x91B1 } : ext.call(this, name);
+};
+G.getProgramParameter = function (program, what) {
+  if (what !== 0x91B1) return param.call(this, program, what);
+  window.asked++;
+  const wait = left.has(program) ? left.get(program) : window.slow;
+  left.set(program, wait - 1);
+  return wait <= 0;
+};"""
+
+
+def test_every_shader_is_started_before_the_first_picture_where_the_card_says_when_they_are_ready(
+    tmp_path: Path,
+) -> None:
+    """None is made in the middle of a game, where it would stop the picture (a goal, a demolition)."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    (tmp_path / "game.html").write_text(viewer.page(played_game()), encoding="utf-8")
+    programs = "NV.renderer.info.programs.map((program) => program.id)"
+    problems: list[str] = []
+    with sync_api.sync_playwright() as play:
+        browser, tab = open_page(sync_api, play, GRAPHICS)
+        tab.set_viewport_size({"width": 320, "height": 200})
+        tab.on("pageerror", lambda error: problems.append(str(error)))
+        try:
+            tab.add_init_script(PARALLEL)
+            for quality in ("low", "high"):
+                tab.goto((tmp_path / "game.html").as_uri())
+                tab.evaluate(
+                    "(q) => localStorage.setItem('nitro-viewer', JSON.stringify({ quality: q }))", quality
+                )
+                tab.reload()
+                tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 0", timeout=120_000)
+                assert tab.evaluate("window.asked") > 0 and tab.evaluate("NV.q.tier") == quality
+                first = tab.evaluate(programs)
+                tab.evaluate("NV.player.seek(0); NV.player.setSpeed(2); NV.player.playing = true")
+                tab.wait_for_function("NV.player.t >= NV.player.duration", timeout=120_000)
+                assert set(tab.evaluate(programs)) <= set(first), "nothing was left for later"
+            # A card that never says so: the game starts all the same.
+            tab.add_init_script("window.slow = 1e9")
+            tab.reload()
+            tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 0", timeout=30_000)
+        finally:
+            browser.close()
+    assert problems == []
+
+
 def circling_game(seconds: float = 40.0, fps: int = 30) -> dict[str, Any]:
     """A quiet made-up 1v1 for the chase cameras: Blue drives a steady circle round the centre (1.2 radians a
     second) with the ball rolling along its track a little behind it; Orange waits by its goal. No goals,

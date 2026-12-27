@@ -110,7 +110,12 @@ def test_the_plan_maps_every_built_in_and_lists_the_rest() -> None:
         "weight": -0.5,
     }
     assert by_name["goal"]["concede_scale"] == -0.8
-    assert len(plan.rewards) == 20 == len(plan.reward_origins)
+    own = [r for r in plan.rewards if r["name"] == "built"]
+    assert len(plan.rewards) - len(own) == 20 == len(plan.reward_origins)
+    assert [r["title"] for r in own] == ["my_aerial_reward"], "the project's own, as a formula"
+    assert own[0]["weight"] == 2 and own[0]["terms"] == [
+        {"when": ["me.z > 1500", "not me.on_ground"], "value": "1"}
+    ]
     # The community KickoffProximityReward and SpeedTowardsOpponentReward, recognised by their code.
     assert by_name["kickoff_proximity"] == {
         "name": "kickoff_proximity",
@@ -124,7 +129,7 @@ def test_the_plan_maps_every_built_in_and_lists_the_rest() -> None:
     }
     assert not any("KickoffProximity" in line or "SpeedTowards" in line for line in plan.to_port)
     assert any("SaveReward" in line and "event tracker" in line for line in plan.to_port)
-    assert any("MyAerialReward" in line and "src/MyRewards.h:6" in line for line in plan.to_port)
+    assert any("MyAerialReward (src/MyRewards.h, line 6)" in line for line in [*plan.exact, *plan.changed])
     assert [s["name"] for s in plan.setters] == ["kickoff", "random"]
     config = config_of(plan)
     assert config.ppo.minibatches == 2 and config.ppo.microbatch == 25_000
@@ -276,7 +281,11 @@ def test_the_reward_fixture_of_the_core_test_is_what_the_import_makes() -> None:
         made = {
             "tick_skip": tick_skip,
             "gigalearn": plan.reward_origins,
-            "terms": json.loads(core_settings(config_of(plan)))["rewards"],
+            "terms": [
+                reward
+                for reward in json.loads(core_settings(config_of(plan)))["rewards"]
+                if reward["kind"]["name"] != "built"  # the project's own (tests/test_cpp_rewards.py)
+            ],
         }
         path = HERE / f"rewards_tick{tick_skip}.json"
         if os.environ.get("NITRO_WRITE_REFERENCE"):
@@ -372,7 +381,43 @@ def test_an_own_reward_with_other_code_is_not_mapped_by_its_name() -> None:
     )
     plan = gi.build_plan(gi.read_save(SAVES / "advanced_shared"), source)
     assert "kickoff_proximity" not in {block["name"] for block in plan.rewards}
-    assert any("KickoffProximityReward" in line and "your own reward" in line for line in plan.to_port)
+    own = [block["title"] for block in plan.rewards if block["name"] == "built"]
+    assert "kickoff_proximity_reward" in own, "read as the project's own, from its code"
+
+
+def with_air_reward(tmp_path: Path, paid: str) -> gi.Plan:
+    """The test project whose own copy of GigaLearn holds an AirReward that pays `paid`."""
+    project = tmp_path / "project"
+    shutil.copytree(PROJECT, project)
+    rewards = project / "GigaLearnCPP/RLGymCPP/src/RLGymCPP/Rewards/CommonRewards.h"
+    code = (
+        "class AirReward : public Reward {\npublic:\nvirtual float GetReward(const Player& player, "
+        f"const GameState& state, bool isFinal) override {{\nreturn {paid};\n}}\n}};\n"
+    )
+    rewards.write_text(rewards.read_text() + code)
+    return gi.build_plan(gi.read_save(SAVES / "advanced_shared"), gigalearn_source.read(project))
+
+
+@needs_meshes
+def test_a_gigalearn_reward_edited_in_the_folder_is_used_as_edited(tmp_path: Path) -> None:
+    plan = with_air_reward(tmp_path, "!player.isOnGround && player.pos.z > 200")
+    own = [block["title"] for block in plan.rewards if block["name"] == "built"]
+    assert "air_reward" in own, own
+    assert "air" not in {block["name"] for block in plan.rewards}
+    assert any("does not pay what GigaLearn's does, so yours is used" in line for line in plan.changed)
+
+
+@needs_meshes
+def test_a_gigalearn_reward_left_as_it_was_keeps_its_name(tmp_path: Path) -> None:
+    plan = with_air_reward(tmp_path, "!player.isOnGround")
+    assert "air" in {block["name"] for block in plan.rewards}
+    assert not any("AirReward" in line for line in plan.changed), plan.changed
+
+
+def test_a_gigalearn_reward_whose_copy_cannot_be_read_is_said(tmp_path: Path) -> None:
+    plan = with_air_reward(tmp_path, "player.eventState.save")
+    assert "air" in {block["name"] for block in plan.rewards}
+    assert any("AirReward is taken as GigaLearn's; yours was not compared" in x for x in plan.changed)
 
 
 def padder_project(tmp_path: Path, team_size: int) -> Path:

@@ -1,0 +1,23 @@
+/* The Bots page's folders and several bots at once (22_bot_folders.js). */
+.g-folder { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 8px 6px 4px; border-bottom: 1px solid var(--rule); }
+.g-turn { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--text); text-align: left; }
+.g-turn .display { font-size: 17px; }
+.g-turn .chev { transition: transform 0.12s; }
+.g-turn[aria-expanded=true] .chev { transform: rotate(90deg); }
+.botcard.picking { grid-template-columns: auto minmax(0, 1fr) auto; }
+.g-pick { display: grid; place-items: center; align-self: stretch; width: 44px; cursor: pointer; }
+.g-pick input { width: 20px; height: 20px; }
+#g-pickbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#g-pickbar:has(#gp-off) { position: sticky; top: 61px; z-index: 5; padding: 8px 4px; background: var(--bg); border-bottom: 1px solid var(--rule); }
+@media (prefers-reduced-motion: reduce) { .g-turn .chev { transition: none; } }
+.g-deleted { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 14px 4px 0; }
+/* A narrow list: the name has the row's width, its figures stand under it, and the button below. */
+@media (max-width: 760px) {
+  .bay { grid-template-columns: 54px minmax(0, 1fr) auto auto; gap: 6px 12px; }
+  .bay .who { grid-column: 2 / -1; }
+  .bay .state { grid-column: 2; padding: 0; }
+  .botcard { grid-template-columns: minmax(0, 1fr); padding: 0 0 10px; }
+  .botcard.picking { grid-template-columns: auto minmax(0, 1fr); }
+  .botcard > .btn { justify-self: start; min-width: 0; margin-left: 70px; }
+  .botcard.picking > .btn { grid-column: 2; }
+}

@@ -1151,3 +1151,31 @@ def test_a_nearly_full_disk_keeps_nothing_and_says_so(
     assert done.done == 2 and done.kept == 0 and done.disk_full
     assert any("GB free" in line for line in heard)
     assert replays.store_summary()["counts"] == {"1v1": 0, "2v2": 0}
+
+
+def test_the_page_s_stop_is_heard_where_ctrl_c_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Started from a background shell, a copy went on to its end after Stop and save."""
+    import signal
+    import time
+
+    from nitro.cli import main
+    from nitro.dashboard.bots import STOP_REQUEST
+
+    def copying(config: NitroConfig, folder: RunFolder, *_: Any, **__: Any) -> None:
+        (folder.root / STOP_REQUEST).write_text("stop\n", encoding="utf-8")
+        for _i in range(100):
+            time.sleep(0.05)
+        raise pretrain.PretrainError("went on")
+
+    monkeypatch.setattr(pretrain, "start_source", copying)
+    file = tmp_path / "run.toml"
+    file.write_text(SETTINGS + '[pretrain]\nenabled = true\nreplays = "none"\n', encoding="utf-8")
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        assert main(["train", str(file), "--name", "first", "--runs", str(tmp_path / "runs")]) == 1
+    finally:
+        signal.signal(signal.SIGINT, before)
+    out = capfd.readouterr()
+    assert "Stopped." in out.out and "went on" not in out.err

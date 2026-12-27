@@ -84,6 +84,8 @@ NV.cams = (() => {
     set,
     follow: (car) => set(api.mode, car),
     next,
+    still,
+    picture,
     cut: () => {
       cut = true;
     },
@@ -133,6 +135,32 @@ NV.cams = (() => {
         if (typeof value === "boolean") settings.ballLock = value;
       } else if (Number.isFinite(value)) settings[name] = NV.clamp(value, spec.min, spec.max);
     }
+  }
+
+  // Films for a picture of w x h pixels whose top `top` pixels hold the score, until the next "resize".
+  function picture(w, h, top) {
+    view.w = w;
+    view.h = h;
+    Object.assign(api.safe, { top, right: 0, bottom: 0, left: 0 });
+    free.keys.clear(); // a key held while the clip began does not fly on through it
+    free.fly.set(0, 0, 0);
+    cut = true;
+  }
+
+  // The camera as plain numbers, and back: how another page takes over the picture on this one. The free camera
+  // needs its orbit too; the others work theirs out from the game.
+  function still(kept) {
+    const g = free.goal;
+    if (!kept) {
+      return { mode: api.mode, car: api.car, lock: free.lock,
+        free: [g.target.x, g.target.y, g.target.z, g.yaw, g.pitch, g.dist, free.fov] };
+    }
+    set(kept.mode, kept.car);
+    [g.target.x, g.target.y, g.target.z, g.yaw, g.pitch, g.dist, free.fov] = kept.free;
+    free.target.copy(g.target);
+    Object.assign(free, { yaw: g.yaw, pitch: g.pitch, dist: g.dist, lock: kept.lock });
+    cut = true;
+    return kept;
   }
 
   function pose(eye, target, up) {

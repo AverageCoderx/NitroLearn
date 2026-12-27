@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from nitro.config.state_setters import Replay
 
 ROOT = Path(__file__).resolve().parents[2]
+# In a bot's folder: the newest play that shows what a reward pays, and what was found (`nitro.reward_plays`).
+PLAY = "reward_play.nlrec"
+PLAY_FOUND = "reward_play.json"
 # The RocketSim commit crates.io's rocketsim 0.3.3 (the pinned simulator) was published from; its test crate
 # holds the recordings.
 PINNED_REVISION = "45722876705adf5dc673aa764e80382cfe8c3312"
@@ -250,6 +253,18 @@ def _again() -> str:
 def needed_recordings(say: Callable[[str], None] = print) -> list[Path]:
     """RocketSim's recordings for something that uses them now: those on this computer, else downloaded."""
     return bundled_recordings() or fetch_recordings(say=say)
+
+
+def real_games() -> list[Path]:
+    """Real games to look for plays in (`nitro.reward_plays`): the ones that come with the simulator, else the
+    newest converted replays on this computer."""
+    from nitro import replays
+
+    if found := bundled_recordings():
+        return found
+    folders = [replays.store_folder(), replays.store_folder(True)]
+    stored = [file for folder in folders for file in folder.glob(f"**/*{replays.STORED}")]
+    return sorted(stored, key=lambda file: file.stat().st_mtime, reverse=True)[:5]
 
 
 def replay_files(setter: Replay) -> list[str]:

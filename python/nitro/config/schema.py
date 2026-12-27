@@ -948,7 +948,12 @@ class EnvConfig:
         if self.action_delay >= self.tick_skip:
             found.append(("action_delay", f"must be smaller than tick_skip ({self.tick_skip})"))
         if self.num_arenas < self.groups:
-            found.append(("num_arenas", f"must be at least groups ({self.groups})"))
+            found.append(
+                (
+                    "num_arenas",
+                    f"must be at least {self.groups} (env.groups: how many groups the games are split into)",
+                )
+            )
         if 0 < self.obs_team_size < self.team_size:
             found.append(("obs_team_size", f"must be 0 or at least team_size ({self.team_size})"))
         if self.obs_team_size > 0 and self.observation in ("gigalearn_advanced", "gigalearn_default"):
@@ -2295,14 +2300,25 @@ class NitroConfig:
 
     def problems(self) -> list[tuple[str, str]]:
         if not self.state_setters:
-            return [("state_setters", "needs at least one state setter")]
+            return [("state_setters", "no start is listed: add one, as every game has to begin somehow")]
         if sum(setter.weight for setter in self.state_setters) <= 0:
-            return [("state_setters", "at least one state setter needs a weight above 0")]
+            return [("state_setters", "at least one start needs a weight above 0, or no game can begin")]
         found = self._lesson_problems()
         if self.run.fp16_sums != "off" and self.run.precision != "fp16":
             found.append(("run.fp16_sums", "needs run.precision = 'fp16'"))
         if self.rewards and not self.active_rewards:
             found.append(("rewards", "every reward is switched off (enabled = false): switch one on"))
+        # As the trainer rounds them: whole decisions of every game (team_sizes: at most this many cars).
+        cars = self.env.num_arenas * self.env.team_size * (2 if self.env.opponents else 1)
+        steps = math.ceil(self.ppo.steps_per_iteration / cars) * cars
+        if steps < 2 * self.ppo.minibatches:
+            found.append(
+                (
+                    "ppo.minibatches",
+                    f"is too many for {steps:,} steps per iteration: each needs at least two of them, so "
+                    f"{steps // 2:,} at most (ppo.steps_per_iteration)",
+                )
+            )
         if not self.env.opponents and any(s.name == "fifty_fifty" for s in self.state_setters):
             found.append(("state_setters", "the fifty_fifty start needs an opponent (env.opponents = true)"))
         if not self.env.opponents and any(s.name == "opponent_carry" for s in self.state_setters):
@@ -2416,3 +2432,11 @@ class NitroConfig:
                     )
                 )
         return found
+
+
+def observation_room(config: NitroConfig) -> int:
+    """Players a side `config`'s observation has places for (0 = none, unpadded): env.obs_team_size,
+    or with an attention encoder and 0 there, the run's own team size, since such an encoder reads each car
+    from a place of its own with its "present" flag."""
+    env = config.env
+    return env.obs_team_size or (env.team_size if config.model.uses_attention else 0)

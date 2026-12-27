@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nitro.dashboard import coach
 from nitro.runs import RunFolder
 
@@ -20,7 +22,7 @@ def healthy(i: int, n: int) -> Row:
     """A run that learns: reward and touches rising, randomness falling slowly, steady updates."""
     t = i / max(n - 1, 1)
     return {
-        "agent_steps": float((i + 1) * 100_000),
+        "agent_steps": float((i + 1) * 1_000_000),
         "iteration": float(i + 1),
         "reward_per_step": 0.01 + 0.02 * t,
         "touches_per_minute": 2.0 + 6.0 * t,
@@ -110,8 +112,10 @@ def test_a_healthy_run_gets_no_hints_and_without_checks_the_plan_asks_for_one(tm
     advice = coach.advise(run(tmp_path))
     assert advice["hints"] == [] and not advice["too_early"]
     assert not advice["checked"] and advice["current"] == "basics"
-    assert "much later without one" in advice["stages"][0]["about"], "a PC without a card takes far longer"
-    assert "Run a skill check" in advice["verdict"]
+    assert "many more without an NVIDIA graphics card" in advice["stages"][0]["about"], (
+        "a PC without a card takes far longer"
+    )
+    assert "Press Measure it" in advice["verdict"]
 
 
 def test_too_few_updates_say_nothing(tmp_path: Path) -> None:
@@ -225,7 +229,7 @@ def test_a_plateau_in_the_metrics_and_in_the_skill_checks(tmp_path: Path) -> Non
 
     folder = run(tmp_path / "a", change=flat)
     hint = next(h for h in coach.advise(folder)["hints"] if h["kind"] == "plateau")
-    assert hint["title"] == "Training looks flat" and "skill check" in hint["try"]
+    assert hint["title"] == "Training looks flat" and "Press Measure it" in hint["try"]
     assert "plateau" not in kinds(coach.advise(run(tmp_path / "a2", n=150, change=flat))), "too short to say"
 
     folder = run(tmp_path / "b")
@@ -246,4 +250,53 @@ def test_the_coach_reads_a_long_file_in_pieces(tmp_path: Path) -> None:
     rows = coach.metric_rows(folder)
     assert 300 <= len(rows) <= 450, "spread rows plus the newest, never the whole file"
     steps = [r["agent_steps"] for r in rows]
-    assert steps == sorted(steps) and steps[-1] == 3000 * 100_000 and steps[0] == 100_000
+    assert steps == sorted(steps) and steps[-1] == 3000 * 1_000_000 and steps[0] == 1_000_000
+
+
+def test_playing_on_worth_more_than_a_goal_is_said_where_a_goal_ends_it() -> None:
+    def rows(early: float, late: float) -> list[Row]:
+        shares = [early] * 80 + [late] * 20
+        return [{**healthy(i, 100), "start_value_share": share} for i, share in enumerate(shares)]
+
+    def said(found: list[Row], goals_end: bool = True) -> list[str]:
+        return [h["title"] for h in coach.hints(found, goals_end=goals_end) if h["kind"] == "no_goals"]
+
+    assert said(rows(1.4, 1.6)) == ["Playing on is worth more to it than a goal"]
+    assert not said(rows(1.4, 1.6), goals_end=False), "the next game counts there"
+    assert not said(rows(0.6, 1.6)) and not said(rows(1.4, 0.8)), "not for a moment only"
+    assert not said([healthy(i, 100) for i in range(100)]), "a bot without a goal reward"
+
+
+def test_a_young_bot_or_one_measured_better_is_not_told_it_stands_still(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def flat(i: int, r: Row) -> None:
+        r["reward_per_step"], r["touches_per_minute"] = 0.02, 6.0
+
+    def early(i: int, r: Row) -> None:
+        flat(i, r)
+        r["agent_steps"] /= 10  # 30 million at the end
+
+    old, young = run(tmp_path / "old", change=flat), run(tmp_path / "young", change=early)
+    assert "plateau" in kinds(coach.advise(old)) and "plateau" not in kinds(coach.advise(young))
+    monkeypatch.setattr(coach.measured, "strength", lambda lines: [{"steps": 1}])
+    monkeypatch.setattr(coach.measured, "verdict", lambda points: {"better": True})
+    assert "plateau" not in kinds(coach.advise(old)), "the measuring knows better"
+
+
+def test_a_young_bot_that_would_rather_play_on_is_told_in_a_plain_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(coach, "_goals_end", lambda config: True)
+
+    def told(name: str, share: float, millions: float) -> tuple[bool, bool]:
+        def change(i: int, r: Row) -> None:
+            r["start_value_share"] = share
+            r["agent_steps"] = (i + 1) * millions * 1e6 / 300
+
+        out = coach.advise(run(tmp_path / name, change=change))
+        return "no_goals" in kinds(out), [h["kind"] for h in out["notes"]] == ["no_goals"]
+
+    assert told("new", 1.5, 10) == (False, False)
+    assert told("young", 1.5, 30) == (False, True) and told("near", 1.1, 30) == (False, False)
+    assert told("old", 1.5, 300) == (True, False)

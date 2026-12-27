@@ -29,6 +29,7 @@ NV.post = (() => {
 
   let renderer = null, gl = null, canvas = null;
   let width = 1, height = 1, scale = 1, tier = "high", lost = false;
+  let held = null; // while a clip is filmed: what to go back to (the picture then has a size of its own)
   let hdr = true, samples = 0, rendererName = "";
   let sceneTarget = null, mirrorTarget = null;
   const down = [], up = [];
@@ -270,7 +271,7 @@ NV.post = (() => {
   function allocate() {
     if (!renderer || lost) return;
     const q = NV.q;
-    const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
+    const ratio = held ? 1 : Math.min(window.devicePixelRatio || 1, q.pixelRatio);
     // The canvas is only touched when its size changes: setting it again would clear the picture.
     if (renderer.getPixelRatio() !== ratio || renderer.getSize(shown).x !== width || shown.y !== height) {
       renderer.setPixelRatio(ratio);
@@ -434,6 +435,7 @@ NV.post = (() => {
   function measure(now) {
     const ms = now - last;
     last = now;
+    if (held) return;
     if (document.hidden || hiddenSince || ms > 250 || ms <= 0) {
       // A hidden tab, or a stall that says nothing about the scene: start the window again.
       hiddenSince = document.hidden;
@@ -568,10 +570,57 @@ NV.post = (() => {
       allocate();
     },
 
+    // The picture at exactly w x h pixels, at the level in use, until letGo().
+    hold(w, h) {
+      held = { on: auto.on, step: auto.step, width, height };
+      auto.on = false;
+      width = w;
+      height = h;
+      apply(tier, 0);
+    },
+
+    // Back to the page's own size and resolution scale.
+    letGo() {
+      if (!held) return;
+      const was = held;
+      held = null;
+      auto.on = was.on;
+      width = was.width;
+      height = was.height;
+      apply(tier, was.step);
+    },
+
+    get lost() {
+      return lost;
+    },
+
     setQuality(name) {
       const known = name === "auto" || TIERS[name] ? name : "auto";
       NV.setPref("quality", known);
       choose(known);
+    },
+
+    // Starts every shader program the scene and the picture need at once and waits until they are ready, up to
+    // `limit` ms (well under guard.js's), without holding the page up: the first picture would otherwise finish
+    // them one after another with the page standing still, and a first goal or demolition would do so in the
+    // middle of the game. The targets are set as render() sets them, as a program is made for the kind of
+    // picture it draws into.
+    async prepare(scene, camera, limit = 4000) {
+      // Without this extension nothing says when a program is ready: making them here would only add to the wait.
+      if (!renderer || lost || !sceneTarget || !renderer.extensions.has("KHR_parallel_shader_compile")) return;
+      const passes = [[finalPass(NV.q.bloom && down.length > 0), null]];
+      if (down.length) passes.push([prefilter, down[0]]);
+      if (down.length > 1) passes.push([shrink, down[1]], [grow, up[0]]);
+      renderer.setRenderTarget(sceneTarget);
+      renderer.compile(scene, camera);
+      for (const [material, into] of passes) {
+        screen.material = material;
+        renderer.setRenderTarget(into);
+        renderer.compile(screen, flatCamera);
+      }
+      const until = performance.now() + limit;
+      const ready = () => !renderer || lost || renderer.info.programs.every((program) => program.isReady());
+      while (!ready() && performance.now() < until) await new Promise((done) => setTimeout(done, 10));
     },
 
     info() {

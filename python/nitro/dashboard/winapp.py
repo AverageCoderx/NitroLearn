@@ -207,6 +207,16 @@ def dress(window: Any, instance: Instance) -> None:
         return
     minimized = threading.Event()
     closed = threading.Event()
+    telling = threading.Lock()
+
+    def tell_page() -> None:
+        with telling, contextlib.suppress(Exception):  # one at a time, each with what holds by then
+            window.evaluate_js(f"windowAway({json.dumps(minimized.is_set())})")
+
+    def turned(away: bool) -> None:
+        """The page rests while nobody can see it (90_boot.js)."""
+        (minimized.set if away else minimized.clear)()
+        threading.Thread(target=tell_page, name="dashboard-away", daemon=True).start()
 
     def before_show() -> None:
         native = getattr(window, "native", None)
@@ -239,9 +249,9 @@ def dress(window: Any, instance: Instance) -> None:
 
     hooks: dict[str, Callable[[], None]] = {
         "before_show": before_show,
-        "minimized": minimized.set,
-        "restored": minimized.clear,
-        "maximized": minimized.clear,
+        "minimized": lambda: turned(True),
+        "restored": lambda: turned(False),
+        "maximized": lambda: turned(False),
         "closed": closed.set,
         "shown": lambda: threading.Thread(target=watch, name="dashboard-forward", daemon=True).start(),
     }

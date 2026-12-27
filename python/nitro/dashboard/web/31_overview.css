@@ -16,6 +16,7 @@
 :root[data-theme="light"] {
   --c0: #565C65; --c1: #2a78d6; --c2: #d0581f; --c3: #0e8a6e; --c4: #a86f00; --c5: #cc4f84; --c6: #007a00; --c7: #6250d6;
 }
+.ch-note { min-height: 18px; font-size: 12.5px; text-align: right; }
 .ch-controls { gap: 8px 12px; justify-content: flex-end; }
 .ch-folders { display: flex; flex-direction: column; gap: 6px; }
 .ch-folder { display: flex; flex-direction: column; }

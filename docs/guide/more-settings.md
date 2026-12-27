@@ -180,7 +180,7 @@ real test. If the comparison stops, start it again under the same name: it carri
 
 ## For people who edit the settings file
 
-Every setting's name in the file is in its **Nerd explanation** in the Settings tab. The blocks behind this
+Every setting's name in the file is in its **exact explanation** (under **More**) in the Settings tab. The blocks behind this
 page:
 
 ```toml

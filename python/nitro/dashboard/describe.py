@@ -13,7 +13,7 @@ from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from nitro.config.loader import Rule
 from nitro.config.schema import STARTER_LAYERS, NitroConfig
-from nitro.dashboard import guide, layout
+from nitro.dashboard import guide, layout, setting_help, setting_plain
 from nitro.runs import FIXED_SETTINGS, game_size_free
 
 # Lists of their own kind, edited in their own tabs (rewards, starts).
@@ -164,6 +164,7 @@ def _placed(path: str, with_saves: frozenset[str]) -> dict[str, Any]:
         "title": place.title,
         "order": layout.order(path),
         "nerd": nerd(path),
+        "effects": setting_help.EFFECTS.get(path),
         "applies": "saves" if path in with_saves else "first_start" if section in AT_START else "next_start",
     }
 
@@ -184,7 +185,7 @@ def field_item(path: str, f: dataclasses.Field[Any], tp: Any, value: Any) -> dic
         "path": path,
         "label": _named(path),
         "help": rule.help if rule else "",
-        "plain": layout.PLAIN.get(path, ""),
+        "plain": layout.PLAIN.get(path) or setting_plain.PLAIN.get(path, ""),
         "more": guide.more(path),
         "kind": kind,
         "options": options,

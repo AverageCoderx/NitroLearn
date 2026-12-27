@@ -36,11 +36,11 @@ from typing import Any, TextIO
 
 import torch
 
-from nitro import _core
+from nitro import _core, goback
 from nitro.config.schema import NitroConfig
 from nitro.model import ActorCritic, fp16_inference_copy
 from nitro.ratings import BETA, Rating, draw, matchmaking_weights, update, win_probability
-from nitro.runs import UNREADABLE, unreadable_reason
+from nitro.runs import UNREADABLE, not_empty, unreadable_reason
 
 log = logging.getLogger("nitro")
 _SNAPSHOT = "{steps:012d}.pt"
@@ -168,7 +168,9 @@ class Pool:
         partial.replace(self.path(steps))
 
     def load(self, steps: int) -> dict[str, torch.Tensor]:
-        weights: dict[str, torch.Tensor] = torch.load(self.path(steps), map_location="cpu", weights_only=True)
+        weights: dict[str, torch.Tensor] = torch.load(
+            not_empty(self.path(steps)), map_location="cpu", weights_only=True
+        )
         return weights
 
     def total_bytes(self) -> int:
@@ -603,6 +605,21 @@ class SelfPlay:
             info.append(
                 f"Self-play: this save rates {_versions(missing)} no longer in {where}: the run went on past "
                 f"this save ({where} holds {_versions(later, '')} taken after it) and pruned {them} then."
+            )
+        elif (
+            missing
+            and missing[-1] <= (goback.dropped_up_to(self.pool.folder.parent) or -1)
+            and (present or goback.left_no_versions(self.pool.folder.parent))
+        ):
+            info.append(
+                f"Self-play: this save rates {_versions(missing)} no longer in {where}: the bot went back to "
+                f"an earlier save once, and the training after it or before that had dropped {them}."
+                + (
+                    ""
+                    if present
+                    else " The bot plays itself in every arena until its next snapshot joins the pool at "
+                    f"{next_snapshot / 1e9:.2f}B steps."
+                )
             )
         elif missing and not present:
             notes.append(

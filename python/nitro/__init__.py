@@ -3,6 +3,13 @@
 import os as _os
 from importlib.metadata import version as _distribution_version
 
+try:  # an update that the PC's end stopped part way is finished before anything of it is imported
+    from nitro import swap as _swap
+
+    _swap.finish_cut_short()
+except (ImportError, AttributeError, SyntaxError, ValueError):  # that file itself is missing or damaged
+    pass
+
 from nitro import folder_env as _folder_env
 
 __version__ = _distribution_version("nitrolearn")

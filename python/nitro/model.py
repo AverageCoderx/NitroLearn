@@ -21,6 +21,7 @@ from torch import nn
 
 from nitro import small_attention
 from nitro.config.schema import ModelConfig
+from nitro.config.schema import observation_room as observation_room
 from nitro.fused_norm import AppliedReLU, FusedLayerNormReLU
 
 if TYPE_CHECKING:
@@ -1008,14 +1009,6 @@ def attention_encoder(model: ActorCritic) -> nn.Module | None:
     path = model.shared if len(model.shared) else model.policy
     first = path[0] if len(path) else None
     return first if first is not None and hasattr(first, "attention_labels") else None
-
-
-def observation_room(config: NitroConfig) -> int:
-    """Players a side `config`'s observation has places for (0 = none, unpadded): env.obs_team_size,
-    or with an attention encoder and 0 there, the run's own team size, since such an encoder reads each car
-    from a place of its own with its "present" flag."""
-    env = config.env
-    return env.obs_team_size or (env.team_size if config.model.uses_attention else 0)
 
 
 def observation_layout(config: NitroConfig) -> Layout:

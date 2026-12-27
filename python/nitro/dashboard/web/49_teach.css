@@ -1,0 +1,11 @@
+/* Resources, Teach a bot with replays: three steps in one card. */
+.tr-step { display: flex; flex-direction: column; gap: 12px; }
+.tr-step + .tr-step { margin-top: 8px; padding-top: 18px; border-top: 1px solid var(--rule); }
+.tr-step h3 { margin: 0; font-size: 17px; }
+.tr-stats { gap: 12px 40px; align-items: flex-start; }
+.tr-left { display: flex; flex-direction: column; }
+.tr-bad { border-bottom: 1px solid var(--rule); }
+.tr-bad .want-head { font-size: 13.5px; font-weight: 400; padding: 9px 0; flex-wrap: wrap; }
+.tr-files { padding: 0 0 10px 28px; font-size: 12px; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
+.tr-form { align-items: flex-end; gap: 10px 16px; }
+.tr-form .f { min-width: 130px; }

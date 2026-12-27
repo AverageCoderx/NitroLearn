@@ -14,6 +14,7 @@ program that still holds the home folder's path is not copied into the folder.
 from __future__ import annotations
 
 import dataclasses
+import filecmp
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -300,6 +302,29 @@ def _write(path: Path, header: dict[str, Any], weights: list[torch.Tensor]) -> N
     partial.replace(path)
 
 
+def _write_text(file: Path, text: str) -> None:
+    """`text` whole or not at all, with plain line ends on every system: RLBot refuses a bot.toml whose
+    line ends were doubled on the way, or that was cut short."""
+    partial = file.with_name(file.name + ".partial")
+    partial.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+    partial.replace(file)
+
+
+def _put_program(exe: Path, place: Path) -> None:
+    """The bot program in its folder. The same one already there stays: Windows lets nobody write over a
+    program that plays a match just now."""
+    if place.is_file() and filecmp.cmp(exe, place, shallow=False):
+        return
+    try:
+        shutil.copy2(exe, place)
+    except PermissionError as err:
+        if sys.platform != "win32" or not place.is_file():
+            raise
+        raise ExportError(
+            "its program is in use: the bot plays a match just now, in RLBot. End that match, then try again."
+        ) from err
+
+
 def _toml_string(text: str) -> str:
     """`text` as a TOML basic string: quotes, backslashes and control characters escaped."""
     escaped = "".join(
@@ -318,7 +343,7 @@ name = {_toml_string(name)}
 agent_id = {_toml_string(agent_id)}
 loadout_file = "loadout.toml"
 # The bot program and the policy file next to this file; RLBot runs the command from this folder.
-run_command = "{BOT_CRATE}.exe policy.nwt"
+run_command = ".\\\\{BOT_CRATE}.exe policy.nwt"
 run_command_linux = "./{BOT_CRATE} policy.nwt"
 # One bot process drives every car RLBot gives it (needed for 2v2 and 3v3 bots).
 hivemind = true
@@ -397,7 +422,12 @@ in online matches against real players: that is cheating, and it breaks Rocket L
 ## Playing it in RLBot v5
 1. Install RLBot v5 (https://rlbot.org) and start it.
 2. In RLBot, add this folder (or its parent) as a bot folder: the bot appears as **{name}**.
-3. Put it in a match and start. The game must be running; RLBot starts the bot program itself.
+3. Put it in a match and start. RLBot opens Rocket League and the bot program itself; close Rocket League
+   first if it is open.
+
+In NitroLearn, **Play against it** on the bot's page does all of this with one press.
+
+If the bot stands still or the match does not begin, `last_match.txt` here holds what its program said.
 
 ## Files
 | File | What it is |
@@ -636,6 +666,14 @@ def model_from_state(state: dict[str, Any], config: NitroConfig) -> tuple[ActorC
     return model, obs_size, num_actions
 
 
+def agent_id_of(run: str) -> str:
+    """The id RLBot pairs the bot's program with its cars by: the run's name in plain letters, with a mark
+    when that left something out ("bot.1" and "bot-1" in one match would be given each other's cars)."""
+    plain = _SAFE_NAME.sub("-", run).strip("-").lower() or "nitro-bot"
+    mark = "" if plain == run.lower() else f"-{zlib.crc32(run.encode()):08x}"
+    return f"nitrolearn/{plain}{mark}"
+
+
 def export_run(
     folder: RunFolder,
     out: Path,
@@ -683,7 +721,7 @@ def export_run(
     run = folder.root.name
     steps = int(state["agent_steps"])
     name = name or run
-    agent_id = f"nitrolearn/{_SAFE_NAME.sub('-', run).strip('-').lower() or 'nitro-bot'}"
+    agent_id = agent_id_of(run)
     out.mkdir(parents=True, exist_ok=True)
     files = []
     chooser = None
@@ -703,20 +741,20 @@ def export_run(
     ):
         if file.name == "loadout.toml" and file.exists() and car is None:
             continue  # the car's look may have been changed by hand; keep that version
-        file.write_text(text, encoding="utf-8")
+        _write_text(file, text)
         files.append(file)
 
     project = project or Path(__file__).resolve().parents[2]
     exe, message = _bot_program(project) if build else (None, "building it was skipped")
     built = exe is not None
     if exe is not None:
-        shutil.copy2(exe, out / exe.name)
+        _put_program(exe, out / exe.name)
         files.append(out / exe.name)
     models_predict = bundle is not None and any(
         view is not None and view.get("ball_prediction") for view in bundle.views
     )
     readme = _readme(name, run, steps, config, built, not build, chooser, models_predict)
-    (out / "README.md").write_text(readme, encoding="utf-8")
+    _write_text(out / "README.md", readme)
     files.append(out / "README.md")
     (out / NOTICES_FILE).write_text(notices(project), encoding="utf-8")
     files.append(out / NOTICES_FILE)

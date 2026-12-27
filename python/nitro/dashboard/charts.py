@@ -8,12 +8,17 @@ version adds) lands in "Other" under its name in words, so nothing recorded is e
 from __future__ import annotations
 
 import bisect
+import functools
 import inspect
+import itertools
 import math
+import operator
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
+from nitro import timeline
 from nitro.config.rewards import custom_kinds
 from nitro.dashboard import bots, describe
 from nitro.dashboard.rewards import KINDS, decisions_a_minute
@@ -56,7 +61,6 @@ DEFAULT_PINNED = (
     "rating_mu",
     "strength",
     "entropy",
-    "explained_variance",
 )
 # Columns that are the charts' own axis or count, never charts.
 _NOT_CHARTS = {"agent_steps", "iteration"}
@@ -1024,6 +1028,19 @@ def folders() -> list[dict[str, Any]]:
 _SERIES: dict[Any, tuple[tuple[Any, ...], dict[str, list[list[float]]]]] = {}
 
 
+def made_from(folder: RunFolder, m: bots.Metrics, first: int, ids: list[str] | None) -> tuple[Any, ...]:
+    """Everything `view` works its answer out from, as it is now."""
+    from nitro.strength import FILE
+
+    try:
+        stat = (folder.root / FILE).stat()
+        strength: tuple[int, ...] = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        strength = ()
+    wanted = None if ids is None else tuple(map(str, ids))
+    return m.identity, m.count, first, wanted, decisions_a_minute(folder), strength
+
+
 def view(
     folder: RunFolder, first: int, ids: list[str] | None, points: int = 240, m: bots.Metrics | None = None
 ) -> dict[str, Any]:
@@ -1064,7 +1081,7 @@ def _series(
     done = cached[1] if cached is not None and cached[0] == key else {}
     missing = [chart for chart in charts if chart.id not in done]
     if missing:
-        done = {**done, **_points(m, first, missing, points)}
+        done = {**done, **_points(m, first, missing, points, begun_anew(folder))}
         _SERIES[folder.metrics] = (key, done)
     return done
 
@@ -1133,7 +1150,44 @@ def _strength(
     return chart, shown, band
 
 
-def _points(m: bots.Metrics, first: int, charts: list[Chart], points: int) -> dict[str, list[list[float]]]:
+def _added(values: Iterable[float], so_far: float = 0.0) -> float:
+    """`values` added to `so_far` one after the other (`sum`'s last digit depends on the version of
+    Python)."""
+    return functools.reduce(operator.add, values, so_far)
+
+
+WAVE = 15.0  # seconds of play after all games begin anew in which the counts of play jump
+_PLAYED = ("play", "mechanics", "fires")  # the folders whose charts leave those rounds out
+
+
+def begun_anew(folder: RunFolder) -> tuple[list[int], float]:
+    """The agent steps at which all its games began anew together (every start and save), and how many steps
+    after it that shows: nobody has reached the ball yet, then everybody does at once."""
+    config = bots.listed_settings(folder)[0]
+    if config is None:
+        return [], 0.0
+    cars = config.env.num_arenas * config.env.team_size * (2 if config.env.opponents else 1)
+    begun = sorted({point.steps for point in timeline.points(folder)})
+    return begun, WAVE * cars * 120 / config.env.tick_skip
+
+
+def settled(steps: Sequence[float | None], begun: list[int], after: float) -> list[bool]:
+    """For each round, by its agent steps, whether it is past the jump after its games began anew; every one
+    when that would leave out more than half."""
+    kept = [
+        at is not None and not ((i := bisect.bisect_left(begun, at)) and at - begun[i - 1] <= after)
+        for at in steps
+    ]
+    return kept if sum(kept) >= max(30, len(kept) // 2) else [True] * len(kept)
+
+
+def _points(
+    m: bots.Metrics,
+    first: int,
+    charts: list[Chart],
+    points: int,
+    anew: tuple[list[int], float] = ([], 0.0),
+) -> dict[str, list[list[float]]]:
     rows = m.rows_from(first)
     m.prefetch(rows)  # every chart reads these rows: their numbers read once, in one pass
     steps = m.values(["agent_steps"], rows)["agent_steps"]
@@ -1143,7 +1197,7 @@ def _points(m: bots.Metrics, first: int, charts: list[Chart], points: int) -> di
     # Equal stretches of steps, and a last point of its own: the chart's "now", at the newest row.
     x0, x1 = kept[0][1], kept[-1][1]
     width = (x1 - x0) / (points - 1) if x1 > x0 else 1.0
-    buckets = [min(points - 2, int((x - x0) / width)) for _, x in kept[:-1]] + [points - 1]
+    buckets = [min(points - 2, max(0, int((x - x0) / width))) for _, x in kept[:-1]] + [points - 1]
     kept_rows = [row for row, _ in kept]
     columns = ["paid_abs_" + c.id[6:] if c.id.startswith("share_") else c.id for c in charts]
     table = m.values(columns, kept_rows)
@@ -1151,11 +1205,19 @@ def _points(m: bots.Metrics, first: int, charts: list[Chart], points: int) -> di
     newest = bots.latest_rounds(len(kept))
     out: dict[str, list[list[float]]] = {}
     xs = [x for _, x in kept]
+    # The rows of each stretch: (stretch, its first row, the row after its last, its steps added up).
+    runs = []
+    for bucket, same in itertools.groupby(range(len(buckets)), key=buckets.__getitem__):
+        at = list(same)
+        runs.append((bucket, at[0], at[-1] + 1, _added(xs[at[0] : at[-1] + 1])))
+    calm = settled(xs, *anew)
     for chart in charts:
         share = chart.id.startswith("share_")
         numbers = table["paid_abs_" + chart.id[6:] if share else chart.id]
         if share:
             numbers = [v / shares[k] if v is not None and shares[k] else None for k, v in enumerate(numbers)]
+        if chart.folder in _PLAYED and not all(calm):
+            numbers = [v if ok else None for v, ok in zip(numbers, calm, strict=True)]
         # The newest row holding a number goes alone into the last stretch; each stretch's sums are added in
         # row order.
         last = next((k for k in range(len(numbers) - 1, -1, -1) if numbers[k] is not None), None)
@@ -1163,14 +1225,22 @@ def _points(m: bots.Metrics, first: int, charts: list[Chart], points: int) -> di
             out[chart.id] = []
             continue
         sx, sy, n = [0.0] * points, [0.0] * points, [0] * points
-        for k, (x, value, bucket) in enumerate(zip(xs, numbers, buckets, strict=True)):
-            if value is None:
-                continue
-            if k == last:
-                bucket = points - 1
-            sx[bucket] += x
-            sy[bucket] += value
-            n[bucket] += 1
+        blanks = None in numbers
+        for bucket, start, end, whole in runs:
+            if start >= last:
+                break
+            part = numbers[start : min(end, last)]
+            held = [v for v in part if v is not None] if blanks else cast(list[float], part)
+            if not blanks and end <= last and not n[bucket]:
+                sx[bucket] = whole
+            else:
+                there = [x for x, v in zip(xs[start:end], part, strict=False) if v is not None]
+                sx[bucket] = _added(there, sx[bucket])
+            sy[bucket] = _added(held, sy[bucket])
+            n[bucket] += len(held)
+        sx[-1] += xs[last]
+        sy[-1] += numbers[last] or 0.0
+        n[-1] += 1
         # Its number: the mean of the newest rounds (as it is, for a column blank in all of them).
         latest = [v for v in numbers[-newest:] if v is not None]
         if latest:

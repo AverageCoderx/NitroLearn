@@ -264,7 +264,7 @@ def test_the_tools_and_the_search_show_no_command(tmp_path: Path) -> None:
             tab.click("#tab-console")
             tab.wait_for_selector("#consoleText .cmd")
             console = shown(tab, "#tab")
-            assert "Training, started 2026-01-02 10:00:00" in console and "$ nitro" not in console
+            assert "Training, started Jan 2, 10:00 AM" in console and "$ nitro" not in console
             assert line in tab.evaluate("S.consoleText"), "Copy all copies it as it was printed"
         finally:
             browser.close()
@@ -360,7 +360,7 @@ def test_an_rlgym_bot_is_looked_at_and_brought_over_from_the_new_bot_page(tmp_pa
     assert real.rlgym_plan(str(tmp_path / "code"), str(code))["error"]
 
     made: list[tuple[Any, ...]] = []
-    refused = {"refused": True, "lines": ["Not this one"]}
+    refused = {"refused": True, "sections": [], "reasons": ["Not this one"]}
     api = Told(real, import_rlgym=lambda *args: made.append(args) or refused)
     errors: list[str] = []
     with playwright.sync_playwright() as p:
@@ -368,11 +368,12 @@ def test_an_rlgym_bot_is_looked_at_and_brought_over_from_the_new_bot_page(tmp_pa
         try:
             tab = opened(browser, api, errors, app.page(real))
             tab.wait_for_selector("#finder-q")
-            tab.evaluate("COMMANDS.find(c => c.id === 'rlgym').run()")
-            tab.wait_for_selector("#wz-ggl-save")
+            tab.evaluate("COMMANDS.find(c => c.id === 'bring').run()")
+            tab.wait_for_selector("#wz-bring")
+            tab.click(".bring-own summary")
             tab.fill("#wz-ggl-save", str(save))
             tab.click("[data-act='wiz-ggl-check']")
-            assert "RLGym-PPO bot's project folder too" in shown(tab, "#wizard")
+            tab.get_by_text("Choose the folder with its code too").wait_for()
             assert not api.called("rlgym_plan"), "both folders first"
             tab.fill("#wz-ggl-project", str(code))
             tab.click("[data-act='wiz-ggl-check']")

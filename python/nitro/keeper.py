@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -72,11 +73,14 @@ def _event(state: dict[str, Any], kind: str, text: str) -> None:
 def alive(folder: RunFolder) -> bool:
     """Whether a keeper of this run is running (training, or waiting to start it again). A process of another
     program that took its number after a computer restart is not taken for it."""
-    from nitro.dashboard.bots import _is_python, pid_alive
+    from nitro.dashboard.bots import _is_python, pid_alive, same_in_original
 
     try:
-        pid = int(json.loads((folder.root / KEEPER).read_text(encoding="utf-8")).get("pid", 0))
+        info = json.loads((folder.root / KEEPER).read_text(encoding="utf-8"))
+        pid = int(info.get("pid", 0))
     except (OSError, ValueError, AttributeError):
+        return False
+    if same_in_original(folder, info, KEEPER):  # a copy of the bot's folder
         return False
     try:
         return pid > 0 and pid_alive(pid) and _is_python(pid)
@@ -95,7 +99,7 @@ def _claim(folder: RunFolder) -> bool:
             marker.unlink(missing_ok=True)  # left by a keeper that ended (a power cut)
             continue
         with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps({"pid": os.getpid(), "started": time.time()}))
+            out.write(json.dumps({"pid": os.getpid(), "started": time.time(), "bot": folder.root.name}))
         return True
     return False
 
@@ -105,9 +109,23 @@ def _newest_save(folder: RunFolder) -> int:
     return int(complete[-1].name) if complete else -1
 
 
-def _last_words(folder: RunFolder, since: float) -> str:
-    """Why the trainer stopped: what it noted as it ended, else the last line it wrote (the dashboard's
-    console file when it was written during this start, else train.log)."""
+# After an ending without a note: the lines that say why (the core's, Python's or the system's own words).
+_SAYS_WHY = re.compile(r"error|panicked|fatal|fault|killed|out of memory|not enough memory", re.IGNORECASE)
+
+
+def _ended(code: int) -> str:
+    """Why a trainer that said nothing ended, by its exit code."""
+    if code in (-signal.SIGTERM, -9, 1, 15):  # Windows: 1 from the Task Manager, 15 from another program
+        return (
+            "its program was ended from outside (in the Task Manager, by an antivirus, or by the system when "
+            "the memory was full)"
+        )
+    return "its program crashed"
+
+
+def _last_words(folder: RunFolder, since: float, code: int) -> str:
+    """Why the trainer stopped: what it noted as it ended, else its last lines when they say why (the
+    dashboard's console file when it was written during this start, else train.log), else its exit code."""
     from nitro.dashboard.jobs import CONSOLE
 
     noted = ending.read(folder.root)
@@ -123,9 +141,10 @@ def _last_words(folder: RunFolder, since: float) -> str:
             lines = [line.strip() for line in text.splitlines() if line.strip()]
         except OSError:
             continue
-        if lines:
-            return lines[-1][:300]
-    return ""
+        for line in reversed(lines[-5:]):
+            if _SAYS_WHY.search(line) and " INFO " not in line:
+                return line[:300]
+    return _ended(code)
 
 
 def _delay() -> float:
@@ -146,15 +165,21 @@ def _child_command(folder: RunFolder, steps: int | None, then_train: bool) -> li
 
 def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> int:
     """Runs the trainer of `folder` until it ends well or is stopped, starting it again after each crash."""
-    from nitro.dashboard.bots import STOP_REQUEST, take_request
+    from nitro.dashboard.bots import STOP_REQUEST, running, start_was_stopped, take_request
     from nitro.dashboard.jobs import AFTER_PID
 
-    if not _claim(folder):
+    # A trainer whose keeper was ended alone trains on: starting another would fail again and again.
+    if running(folder) is not None or not _claim(folder):
         print(
             f"'{folder.root.name}' is already training, and starts again by itself. Stop it first.",
             file=sys.stderr,
         )
         return 1
+    if start_was_stopped(folder):
+        (folder.root / STOP_REQUEST).unlink(missing_ok=True)
+        (folder.root / KEEPER).unlink(missing_ok=True)
+        print("Stop asked for while it was starting: it did not train.", flush=True)
+        return 0
     take_request(folder.root / STOP_REQUEST)  # older than this keeper; one from now on stops it
     asked = {"stop": False}
 
@@ -216,9 +241,7 @@ def keep(folder: RunFolder, steps: int | None, then_train: bool, limit: int) -> 
             state["crashes"] = 0 if progressed else int(state.get("crashes", 0)) + 1
             state["last_save"] = saved
             state["exit_code"] = code
-            why = "training stopped unexpectedly"
-            if words := _last_words(folder, began):
-                why += f": {words}"
+            why = f"training stopped unexpectedly: {_last_words(folder, began, code)}"
             if state["crashes"] > limit:
                 _event(
                     state,

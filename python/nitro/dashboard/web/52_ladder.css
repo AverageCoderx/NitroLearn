@@ -14,7 +14,8 @@
 .ld-table td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: middle; }
 .ld-table td.num { font-size: 16px; white-space: nowrap; }
 .ld-table td.num .muted { font-weight: 400; font-size: 13px; }
-.ld-rank { width: 40px; font-size: 24px; }
+.ld-rank { width: 40px; font-size: 24px; white-space: nowrap; }
+.ld-shared { font-size: 15px; color: var(--muted); }
 .ld-table tr:first-child .ld-rank { color: var(--link); }
 .ld-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ld-id > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -38,5 +39,7 @@
 .ld-foot .wordmark { flex: none; color: var(--text); font-size: 16px; }
 #ld-notes { font-size: 13px; } #ld-notes p { margin: 0 0 4px; max-width: 110ch; }
 .ld-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 20px; margin-top: 8px; }
+.ld-all { display: inline-flex; gap: 8px; margin: 0 auto 0 16px; }
+.ld-cannot { margin-top: 12px; }
 .ld-list .off { color: var(--dim); }
 @media (max-width: 820px) { .ld-range, .ld-table th:nth-child(4) { display: none; } }

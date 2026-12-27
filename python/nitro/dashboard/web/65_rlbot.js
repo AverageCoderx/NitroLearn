@@ -8,7 +8,7 @@ async function openRLBot() {
 }
 function rlbotModal() {
   modal(`<h2 class="display">Open RLBot</h2>
-    <div><b>RLBot plays your bot in a real Rocket League match on this PC, offline.</b> Make the bot's RLBot bot first (Make RLBot bot, on the bot's page), then start a match with it in RLBot.</div>
+    <div><b>RLBot plays your bot in a real Rocket League match on this PC, offline.</b> To start a match, press Play against it on your bot's page: it opens RLBot and Rocket League by itself. RLBot's own window is for other bots, arenas and rules.</div>
     <div>NitroLearn needs to know where RLBot's program is. Choose it once: from then on Open RLBot starts it.</div>
     <div class="banner"><div><b>No RLBot yet?</b> ${onWindows() ? "Install RLBot v5 from here, or get it" : "Get RLBot v5"} from its official site, <span class="mono">rlbot.org</span>, and then choose its program.</div></div>
     <div class="rli" data-where="dialog">${rlbotInstallHTML("dialog")}</div>`);

@@ -10,6 +10,7 @@ import inspect
 import itertools
 import json
 import math
+import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -21,10 +22,11 @@ from tomlkit.items import AoT, Comment, Table, Whitespace
 from nitro.config.rewards import DEFAULT_REWARDS, STATE_REWARDS, Reward, ZeroSum, custom_kinds
 from nitro.config.schema import PROJECT, EnvConfig
 from nitro.dashboard import bots, describe, edits, reward_guide
+from nitro.dashboard.reward_lines import LINES, SETTINGS
 from nitro.runs import RunFolder, numbered
 
 # The fields every reward has; the rest are its own parameters.
-_SHARED = ("name", "weight", "zero_sum", "enabled", "parts")
+SHARED = ("name", "weight", "zero_sum", "enabled", "parts")
 # The training's own farming warning (nitro.health): one reward over this share of all reward paid.
 DOMINANT_SHARE = 0.9
 _DEFAULT_TICK_SKIP: int = EnvConfig().tick_skip
@@ -138,25 +140,33 @@ def built_problems(view: dict[str, Any]) -> dict[str, Any]:
     return {"problems": problems, "every_step": every_step, "memory": memory}
 
 
+def setting_label(name: str, path: str) -> str:
+    """What the card of the reward `name` calls its setting `path`."""
+    return SETTINGS.get(f"{name}.{path}") or describe.label(path)
+
+
 def catalog() -> list[dict[str, Any]]:
     """Every reward a settings file can name, with what it pays for and its own parameters."""
-    out = []
+    out: list[dict[str, Any]] = []
+    plain = LINES | reward_guide.PLAIN
     for name, cls in KINDS.items():
         hints = get_type_hints(cls)
         params = [
             describe.field_item(f.name, f, hints[f.name], f.default)
+            | ({"label": SETTINGS[f"{name}.{f.name}"]} if f"{name}.{f.name}" in SETTINGS else {})
             for f in dataclasses.fields(cls)
-            if f.name not in _SHARED
+            if f.name not in SHARED
         ]
         out.append(
             {
                 "name": name,
                 "title": describe.label(name),
-                "about": inspect.cleandoc(cls.__doc__ or ""),
+                "about": LINES.get(name) or inspect.cleandoc(cls.__doc__ or ""),
+                "notes": inspect.cleandoc(cls.__doc__ or "") if name in LINES else "",
                 "every_step": name in STATE_REWARDS,
                 "group": name == "all_of",
                 "params": params,
-                "more": reward_guide.MORE.get(name, ""),
+                "more": _more(name, params),
                 "nerd": _nerd(name),
             }
         )
@@ -164,10 +174,7 @@ def catalog() -> list[dict[str, Any]]:
         {
             "name": BUILT,
             "title": "Build your own (no code)",
-            "about": "A reward made from building blocks, no code: each term pays a measure (speed toward "
-            "the ball, a goal, the ball's height, ...) times its weight on the steps where all of its "
-            "conditions hold (in the air, touching the ball, ball above a height, ...). It can be added more "
-            "than once.",
+            "about": LINES[BUILT],
             "every_step": False,  # worked out from its terms, reward by reward, on the page
             "group": False,
             "built": True,
@@ -182,9 +189,9 @@ def catalog() -> list[dict[str, Any]]:
             {
                 "name": kind.name,
                 "title": describe.label(kind.name),
-                "about": reward_guide.PLAIN.get(kind.name) or kind.about or "A reward of your own.",
+                "about": plain.get(kind.name) or kind.about or "A reward of your own.",
                 # The file's own words, behind "Nerd explanation" where `about` is the plain line.
-                "notes": kind.about if kind.name in reward_guide.PLAIN else "",
+                "notes": kind.about if kind.name in plain else "",
                 "every_step": kind.every_step,
                 "group": False,
                 "own": True,
@@ -193,12 +200,14 @@ def catalog() -> list[dict[str, Any]]:
                 "source": _source(kind.file),
                 "trick_move": _source(kind.file) == "library" and in_moves_group(kind.file),
                 "family": Path(kind.file).stem.replace("_", " "),
-                "more": reward_guide.MORE.get(kind.name, ""),
+                "more": _more(
+                    kind.name, [{"path": p[0], "label": setting_label(kind.name, p[0])} for p in kind.params]
+                ),
                 "nerd": _nerd(kind.name),
                 "params": [
                     {
                         "path": name,
-                        "label": describe.label(name),
+                        "label": setting_label(kind.name, name),
                         "help": doc,
                         "kind": _RUST_KINDS.get(rust_type, "int" if rust_type[:1] in "iu" else "other"),
                         "options": [],
@@ -213,7 +222,43 @@ def catalog() -> list[dict[str, Any]]:
             }
         )
     usual = usual_weights()
-    return [{**kind, "usual": usual.get(str(kind["name"]), "")} for kind in out]
+    return [{**kind, **_advised(str(kind["name"])), **_usual(usual.get(str(kind["name"])))} for kind in out]
+
+
+_NUMBERS = r"(\d+(?:\.\d+)?) to (\d+(?:\.\d+)?)"
+_ADVICE = re.compile(
+    rf"(?:about|Try|Weight:) {_NUMBERS} (?:next to|with) a goal (?:at|of) 150"
+    rf"|With a goal at 150, about {_NUMBERS}"
+)
+
+
+def _usual(words: str | None) -> dict[str, Any]:
+    return {"usual": words, "begins": 1} if words else {}
+
+
+def _advised(name: str) -> dict[str, Any]:
+    """The weight the long text of the reward `name` advises beside a goal at 150: in words, and the number a
+    newly added one begins with (the middle of it, as weights go: 0.1 to 1 gives 0.3)."""
+    if found := _ADVICE.search(reward_guide.MORE.get(name, "")):
+        low, high = (float(n) for n in found.groups() if n is not None)
+        middle = float(f"{(low * high) ** 0.5:.1g}")
+        return {"usual": f"{_show(low)} to {_show(high)} suits a goal at 150", "begins": middle}
+    return {"usual": "", "begins": 1}
+
+
+def _more(name: str, params: list[dict[str, Any]]) -> str:
+    """The long text of the reward `name`, its settings called as their boxes on the card are ("Min speed
+    (km/h)"), not as the settings file has them."""
+    labels = {str(p["path"]): str(p["label"]) for p in params if "_" in p["path"]}
+    single = {str(p["path"]): own for p in params if (own := SETTINGS.get(f"{name}.{p['path']}"))}
+    for path in labels:
+        if own := SETTINGS.get(f"{name}.{path}"):
+            labels[path] = "'" + own.split(" (", 1)[0] + "'"
+    text = reward_guide.MORE.get(name, "")
+    for path, own in single.items():  # a setting of one word, where the text lists the settings
+        if "_" not in path:
+            text = re.sub(rf"(?m)^- {path}:", f"- {own.split(' (', 1)[0]}:", text)
+    return re.sub(r"\b[a-z]\w*_\w+\b", lambda found: labels.get(found.group(), found.group()), text)
 
 
 @functools.cache
@@ -314,7 +359,7 @@ def view(data: dict[str, Any]) -> dict[str, Any]:
     params = {}
     if cls is not None:
         for f in dataclasses.fields(cls):
-            if f.name not in _SHARED:
+            if f.name not in SHARED:
                 params[f.name] = data.get(f.name, f.default)
     elif own is not None:  # a reward of one's own: its settings as written (None = left out)
         params = {param: data.get(param) for param, *_ in own.params}
@@ -436,14 +481,20 @@ def _as_list(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list | tuple) else [value]
 
 
+# "1,5" and "0,125": one comma where only a decimal comma can be ("1,500" is a thousand and a half).
+_DECIMAL_COMMA = re.compile(r"[-+]?(?:0,\d+|\d+,(?:\d{1,2}|\d{4,}))")
+
+
 def _number(value: Any) -> Any:
     """Numbers as a person writes them (4, not 4.0); text that is not a number stays text, for the settings
     check to name."""
     if isinstance(value, str):
         try:
             value = float(edits.ungrouped(value))
-        except ValueError:  # a decimal comma (0,5) included: never read as a bigger number
-            return value
+        except ValueError:
+            if not _DECIMAL_COMMA.fullmatch(value.strip()):
+                return value
+            value = float(value.strip().replace(",", "."))
     if isinstance(value, float) and math.isfinite(value) and value.is_integer() and abs(value) < 1e15:
         return int(value)
     return value
@@ -836,7 +887,8 @@ def changes(before: list[dict[str, Any]], entries: list[dict[str, Any]]) -> list
         for key, value in (item.get("params") or {}).items():
             was = (old.get("params") or {}).get(key)
             if _number(was) != _number(value):
-                lines.append(f"{name}: {describe.label(key).lower()} {_show(was)} -> {_show(value)}")
+                called = _small(setting_label(str(item.get("name")), key))
+                lines.append(f"{name}: {called} {_show(was)} -> {_show(value)}")
         lines.extend(_shared_changes(name, old, item))
     lines.extend(f"{key_name(old)}: removed" for i, old in enumerate(before) if i not in kept)
     return lines
@@ -863,6 +915,12 @@ def _shared_changes(name: str, old: dict[str, Any], new: dict[str, Any]) -> list
         parts = ", ".join(str(part.get("name")) for part in new.get("parts") or [])
         lines.append(f"{name}: parts -> {parts or '(none)'}")
     return lines
+
+
+def _small(label: str) -> str:
+    """A setting's label inside a line: without its bracket, starting small."""
+    label = label.split(" (", 1)[0]
+    return label[:1].lower() + label[1:]
 
 
 def _show(value: Any) -> str:
@@ -906,6 +964,7 @@ def shares(folder: RunFolder, seconds: float = 60.0) -> dict[str, Any]:
                 "share": sums["size"] / total if total else 0.0,
                 "share_before": earlier["size"] / total_before if total_before else None,
                 "paid_per_step": sums["paid"] / steps,
+                "paid_per_minute": sums["paid"] / steps * minute,
                 "size_per_step": sums["size"] / steps,
                 "raw_per_step": sums["raw"] / steps if sums["raw_seen"] else None,
                 # Before zero-sum (what the bots earn themselves, by size), and its share of all rewards so.
@@ -923,24 +982,39 @@ def shares(folder: RunFolder, seconds: float = 60.0) -> dict[str, Any]:
         "seconds": now["seconds"],
         "agent_steps": now["steps"],
         "updated": folder.metrics.stat().st_mtime if folder.metrics.is_file() else None,
+        # Applied since: these numbers are of the rewards before it.
+        "older": folder.metrics.is_file()
+        and folder.settings.stat().st_mtime > folder.metrics.stat().st_mtime,
         "alerts": alerts(out),
         "note": "" if out else "No reward paid in this window yet.",
         "fires_note": ""
         if any(item["fire_rate"] is not None for item in out) or not out
-        else "Trigger counts appear once the bot trains with this version of NitroLearn.",
+        else "How often each happens appears once the bot trains with this version of NitroLearn.",
     }
 
 
+_TICK_SKIPS: dict[Path, tuple[tuple[int, int], int]] = {}  # settings file -> (its time and size, tick skip)
+
+
 def decisions_a_minute(folder: RunFolder) -> float:
-    """One car's decisions in a minute of play at the run's tick skip (the default when unreadable)."""
+    """One car's decisions in a minute of play at the run's tick skip (the default when unreadable); its
+    settings file is read again only when it changed."""
     try:
-        written = (
-            tomllib.loads(folder.settings.read_text(encoding="utf-8-sig")).get("env", {}).get("tick_skip")
-        )
-    except (OSError, ValueError):
-        written = None
-    tick_skip = written if isinstance(written, int) and written > 0 else _DEFAULT_TICK_SKIP
-    return 60 * 120 / tick_skip
+        stat = folder.settings.stat()
+    except OSError:
+        return 60 * 120 / _DEFAULT_TICK_SKIP
+    mark = (stat.st_mtime_ns, stat.st_size)
+    known = _TICK_SKIPS.get(folder.settings)
+    if known is None or known[0] != mark:
+        try:
+            written = (
+                tomllib.loads(folder.settings.read_text(encoding="utf-8-sig")).get("env", {}).get("tick_skip")
+            )
+        except (OSError, ValueError):
+            return 60 * 120 / _DEFAULT_TICK_SKIP  # not kept: it can be over in a moment
+        tick_skip = written if isinstance(written, int) and written > 0 else _DEFAULT_TICK_SKIP
+        known = _TICK_SKIPS[folder.settings] = (mark, tick_skip)
+    return 60 * 120 / known[1]
 
 
 def _windows(m: bots.Metrics, seconds: float) -> tuple[list[Any], list[Any]]:

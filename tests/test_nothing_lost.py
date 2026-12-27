@@ -45,7 +45,7 @@ def test_a_file_that_cannot_go_yet_frees_the_name_and_goes_at_the_next_start(
     api, folder = made(tmp_path)
     with monkeypatch.context() as patch:
         patch.setattr(shutil, "rmtree", lambda *a, **k: None)
-        assert api.delete_bot("pinch")["deleted"] == "pinch"
+        assert api.delete_for_good([api.delete_bot("pinch")["entry"]]) == {"gone": 1}
     left = list((tmp_path / "runs" / ".dashboard").glob("deleted-*"))
     assert len(left) == 1 and not folder.root.exists()
     assert [bot["name"] for bot in api.home()["bots"]] == []

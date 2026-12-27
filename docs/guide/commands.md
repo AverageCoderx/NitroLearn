@@ -14,6 +14,7 @@ Linux, type `./nitro.sh` instead of `.\nitro`. `NAME` is a bot's name, `SETTINGS
 |---|---|---|
 | `.\nitro dashboard` | Opens NitroLearn's window. | The Start menu's NitroLearn |
 | `.\nitro doctor` | Checks this PC: Python, PyTorch, the graphics card and its driver, NitroLearn's core, the arena files, room on the disk and more, and how to fix what is wrong. | Check this PC |
+| `.\nitro pc-test` | Trains throwaway bots of each brain size for about a minute and keeps how many steps a day this PC trains. | Check this PC, Test my PC |
 | `.\nitro update` | Updates NitroLearn; your bots, settings, replays and saves stay. | App settings, Update now |
 | `.\nitro rebuild` | Builds NitroLearn again with your own Rust rewards. | Resources, Build |
 | `.\nitro install-rlbot` | Windows: downloads RLBot v5's own installer and opens it. | Install RLBot v5 |
@@ -26,25 +27,29 @@ Linux, type `./nitro.sh` instead of `.\nitro`. `NAME` is a bot's name, `SETTINGS
 | `.\nitro carry-on` | Starts every bot again that a crash or a restart of the PC stopped, when its settings ask for that. | Start again by itself after a crash or restart (Settings) |
 | `.\nitro copy-save NAME` | Saves a bot's unfinished copy of replays as its save. | By itself |
 | `.\nitro reward-check NAME` | Plays the bot, learning nothing, and says what each reward would pay it. | Rewards, Try these rewards |
+| `.\nitro reward-play NAME --rewards FILE` | Finds the moments a reward pays most in real games, or in a game the bot plays (`--own`). | Rewards, Show me a play |
 | `.\nitro get-replays` | Downloads ranked replays by SSL players and converts them. | Resources, Download replays |
 | `.\nitro convert-replays FOLDERS` | Converts replays ahead of a later copy. | Resources, Converted replays |
 | `.\nitro pretrain SETTINGS RECORDINGS` | Teaches a new bot to copy recorded games. | + New bot, Learn from my replays first |
 | `.\nitro wandb NAME` | Sends a bot's numbers to Weights & Biases. | Settings, Send what is missing |
 | `.\nitro watch NAME` | A game of the bot's newest save in the 3D viewer. | Watch it play |
-| `.\nitro score-replay NAME GAME` | Pays every player of a real game with the bot's rewards. | Watch it play, Score a real game |
+| `.\nitro score-replay NAME GAME` | Pays every player of a real game with the bot's rewards. | Watch it play, More |
 | `.\nitro practice NAME FILE` | Adds a moment to the bot's training starts. | The viewer's Practice this moment |
-| `.\nitro eval NAME` | Plays the newest save against an older one or another bot. | Tools, Test against older saves |
+| `.\nitro eval NAME` | Plays the newest save against an older one or another bot. | Tools, Test it against another |
 | `.\nitro skills NAME` | Scores the newest save on nine short drills. | Tools, Skill check |
+| `.\nitro measure NAME` | Plays the newest save against its earlier ones and four scripted players, and runs nine drills. | Overview, Measure it |
 | `.\nitro gauntlet NAME` | Plays the newest save against four scripted players. | Tools, Report card |
 | `.\nitro ladder` | Rates your bots by matches against each other. | Ladder |
 | `.\nitro strength NAME` | Prints the bot's ratings against its anchor saves. | Overview, the Strength chart |
+| `.\nitro paused NAME skills NAME` | Runs a command on a bot that trains: it saves and stops for it, then carries on (`--hold STEPS`: a save the command needs). | Tools, on a bot that trains |
 | `.\nitro surgery NAME --widen 2` | Makes `NAME-x2`, the same bot with wider networks. | Tools, Change the network's size |
 | `.\nitro ab A.toml B.toml` | Compares two settings files. | Tools, Compare two settings |
 | `.\nitro export NAME` | Makes the bot's RLBot folder, `bots\NAME`. | Make RLBot bot |
-| `.\nitro pack NAME` | Puts a bot in one file for another computer. | Tools, Pack for another computer |
+| `.\nitro play-match NAME` | Plays a match in Rocket League against the bot, offline (`--versus itself`, `--minutes 0` and more: `--help`). | Play against it |
+| `.\nitro pack NAME` | Puts a bot in one file for another computer. | Tools, Pack into one file |
 | `.\nitro unpack FILE` | Adds a packed bot. | Bots, Add a packed bot… |
-| `.\nitro import-gigalearn` | Brings a GigaLearn bot over. | + New bot, From a GigaLearn bot |
-| `.\nitro import-rlgym` | Brings an RLGym-PPO bot over. | + New bot, From an RLGym-PPO bot |
+| `.\nitro import-gigalearn` | Brings a GigaLearn bot over. | + New bot, Bring a bot over |
+| `.\nitro import-rlgym` | Brings an RLGym-PPO bot over; `--fresh` makes a new bot with the rewards of one whose networks cannot come. | + New bot, Bring a bot over |
 | `.\nitro specialist` | Makes, checks and adds specialists for lessons. | A bot's Lessons tab |
 
 Most commands take `--runs FOLDER` when your bots are not in NitroLearn's `runs` folder. A mistyped bot, file
@@ -76,6 +81,9 @@ runs\NAME\settings.toml`, and resume.
 ```powershell
 .\nitro watch my-first-bot
 .\nitro watch my-first-bot --live --follow
+.\nitro watch my-first-bot --kickoffs --against my-first-bot@50000000
+.\nitro watch my-first-bot --kickoffs --vs-bot C:\bots\Nexto
+.\nitro best-plays my-first-bot --minutes 20
 .\nitro score-replay my-first-bot "D:\Replays\some game.replay"
 ```
 
@@ -87,13 +95,16 @@ runs\NAME\settings.toml`, and resume.
 | `--fps N` | Pictures a second, up to 120 (every physics tick). |
 | `--team-size 1` to `4` | Another game size, for bots that can play it. |
 | `--follow` | Every new save plays a new game, and the open page shows it from its next game on. |
+| `--against NAME` or `NAME@STEPS` | Another of your bots, or a save of one, drives Orange. |
+| `--kickoffs` | A match from kick-offs instead of the bot's training starts. |
 | `--live` | Plays on and on in a window of its own until you close it. Nothing is served on a port. |
 | `--rewards` | A chart of what each reward paid, under the game. |
 | `--moments` | Keeps every car's exact state, so the page can save a moment to practise. |
 | `--no-open` | Does not open the page. |
 
 `score-replay` takes `--seconds`, `--fps`, `--no-open` and `--rewards FILE` (the rewards of a reward set or a
-settings file in place of the bot's own).
+settings file in place of the bot's own). `best-plays` plays many minutes at full speed and keeps the best moments
+as `best_plays.nlrec` in the bot's folder; Watch it play shows them.
 
 **Moments to practise:** the page saves a small file in your Downloads folder. This adds it, or a moment
 straight from the last recording:
@@ -132,6 +143,10 @@ straight from the last recording:
 `weakness.json`), `--at STEPS` checks an older save, `--tasks shot save` only some drills, `--games N` sets the
 situations a drill (512), and `--seed N` picks others. `--temperature 0` scores the bot taking its likeliest
 move; those rows go to `skills_likeliest.csv`, so `skills.csv` stays one series.
+
+**Is it getting better?** `.\nitro measure my-first-bot` plays its newest save against its earlier saves and the
+scripted players, then the drills, and keeps every result in `measured.jsonl` in the bot's folder. `--points N` sets
+the points a match (200), `--situations N` the situations a drill (256).
 
 **The report card:** `.\nitro gauntlet my-first-bot`, with `--at STEPS`, `--opponents chaser goalie` (only some;
 `idle` is a player that does nothing), `--games N` (points against each, 200) and `--seed N`.
@@ -190,6 +205,7 @@ and `--at STEPS` widens an older save.
 | `.\nitro convert-replays FOLDERS` | Converts these folders (without any: the game's own). `--limit N` takes the newest N, `--workers N` converts N at once, and `--no-fit-timing` leaves out the timing fit. |
 | `.\nitro convert-replays --reconvert` | Also converts those kept without the timing fit again (hours for a big collection). |
 | `.\nitro reward-check NAME` | `--rewards FILE` tries other rewards, `--steps N` plays longer, and `--out FILE` says where the result goes. |
+| `.\nitro reward-play NAME --rewards FILE` | `--own` plays the bot instead of looking through real games; `--label NAME` is then the reward asked about. |
 
 **Copying recorded games by hand:** this teaches a new bot what the players in recorded games chose, then a
 normal bot starts from it (with `parts = "policy"` under `[start_from]`):
@@ -232,6 +248,14 @@ the main `.cpp` file, or the one with the `.py` file that makes your `Learner`. 
 the bot's own delay instead of the lowest one. For a GigaLearn bot without its project,
 `--activation relu`, `leaky_relu` or `tanh` says what its networks use.
 
+`.\nitro play-match NAME` plays a match in Rocket League against the bot's newest save, offline, through RLBot v5:
+
+- `--versus you` (the default), `itself`, `psyonix:Beginner`, `Rookie`, `Pro` or `AllStar` (Rocket League's own bot),
+  `bot:OTHER` (another of your bots) or the folder of any RLBot v5 bot.
+- `--size 2` for 2v2, `--team orange` for your side, `--minutes 10` (5, 10, 20, or 0 for no end), `--map cs_p` for another
+  arena (its file name), `--launcher Steam` or `Epic` when NitroLearn does not find where your Rocket League is from.
+- `--bot-folder`, `--server` and `--port` are for an RLBot bot or an RLBot server in a place of your own.
+
 ## Specialists for lessons
 
 | Command | What it does |
@@ -257,7 +281,7 @@ that name (the old one is kept).
 
 `.\nitro pack NAME` writes `NAME-<date>-<time>.nitropack.zip`; `--to FILE` names it, `--all-saves` packs every
 save, and `--include-meshes` adds the arena files (Rocket League's own: for your own computers only, never to
-share). `.\nitro unpack FILE` adds it: `--name NAME` under another name, `--replace` in place of a bot of that
+share). `--for-others` leaves your notes out. `.\nitro unpack FILE` adds it: `--name NAME` under another name, `--replace` in place of a bot of that
 name (which is kept in `runs\.replaced`).
 
 A rented Linux machine with an NVIDIA card has no window. Pack the bot at home, put NitroLearn's folder and the

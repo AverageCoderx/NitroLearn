@@ -1,18 +1,16 @@
-// The bot's Coach tab: a plan in four stages (basics, shooting, air play, duels and reads) read from its skill checks, and
-// hints when its training looks stalled, farmed, too certain or held back by its learning rate. It only
-// suggests: nothing here changes a setting.
-// The Overview says in one line when there are hints (31_overview.js).
+// The Coach, on the Overview: hints above the charts when its training looks stalled, farmed, too certain or held back
+// by its learning rate, and beside them its skills, a plan in four stages (basics, shooting, air play, duels and reads)
+// read from its skill checks. It only suggests: nothing here changes a setting.
 S.coach = null;
 S.coachRead = null;  // the last reading asked for: {bot, at, check: the state of its skill check then}
-function coachCheck() { const run = S.tools && S.tools.jobs && S.tools.jobs.skills; return run ? run.state : ""; }
+function coachCheck() { const jobs = (S.tools && S.tools.jobs) || {}, run = [jobs.measure, jobs.skills].find(j => j && j.state === "running") || jobs.measure || jobs.skills; return run ? run.state : ""; }
 async function loadCoach() {
   const name = S.bot;
   S.coachRead = { bot: name, at: Date.now(), check: coachCheck() };
   const out = await call("coach", name);
   if (S.view !== "bot" || S.bot !== name) return;
   S.coach = out;
-  if (S.tab === "coach") keepFocus(() => put($("#coach-page"), coachHTML()));
-  else if (S.tab === "overview") drawCoachLine();
+  drawCoach();
 }
 // Reads again at most once a minute, or at once when a skill check has just ended.
 function refreshCoach() {
@@ -20,48 +18,52 @@ function refreshCoach() {
   if (!last || last.bot !== S.bot || Date.now() - last.at >= 60000 || last.check !== coachCheck()) loadCoach();
 }
 function coachValue(skill) {
-  if (!skill.checked || skill.value == null) return "not checked yet";
-  const unit = skill.unit ? " " + skill.unit : "";
-  return `${num(skill.value, 2)}${unit} (bar ${skill.lower_is_better ? "at most" : "at least"} ${num(skill.bar, 2)}${unit})`;
+  if (!skill.shown) return "not checked yet";
+  return `${skill.shown[0]}, bar ${skill.lower_is_better ? "under" : "over"} ${skill.shown[1]}`;
 }
 // A hint's button: where its advice is done (a setting, the Rewards tab, or the skill check).
 function coachButton(hint, i) {
   const button = (attrs, words) => `<button type="button" class="btn small" id="coach-go-${i}" ${attrs}>${words}</button>`;
   if (hint.open === "rewards") return button('data-tab="rewards"', "Open the Rewards tab");
-  if (hint.open === "skills") return button('data-tool="skills"', "Run a skill check");
+  if (hint.open === "skills") return button('data-tool="measure"', "Measure it");
   const item = settingItem(hint.open);
   return button(`data-coachset="${esc(hint.open)}"`, `Go to ${esc((item && item.title) || "the setting")}`);
 }
-function coachHTML() {
-  const c = S.coach;
-  if (!c) return `<div class="muted">Reading its skill checks and training…</div>`;
-  if (c.error) return troubleHTML(c, { bot: S.bot, key: "coach" });
-  const stage = s => {
-    const now = c.checked && s.key === c.current;
-    const state = s.passed ? "done" : now ? "now" : "";
-    const word = !c.checked ? "Not checked" : s.passed ? "Done" : now ? "Now" : "Later";
-    return `<div class="card coach-stage ${state}">
-      <div class="row" style="justify-content:space-between;"><b>${esc(s.name)}</b><span class="cap muted">${word}</span></div>
-      <div class="muted" style="font-size:13px;">${esc(s.about)}</div>
-      ${s.skills.map(k => `<div class="coach-skill"><span>${esc(k.label)}</span><span class="${k.above ? "ok" : "muted"}">${k.above ? "above the bar" : esc(coachValue(k))}</span></div>`).join("")}
-    </div>`;
-  };
-  const hints = (c.hints || []).map((h, i) => `<div class="card coach-hint"><b>${esc(h.title)}</b><div class="muted" style="font-size:13px;">${codeMarks(esc(h.text))}</div><div style="font-size:13px;"><b>Try:</b> ${codeMarks(esc(h.try))}</div><div>${coachButton(h, i)}</div></div>`).join("");
-  // What stopped it (its page's head says it in full) comes before any hint about how it trains.
-  const b = S.data || {}, [stopped, see, tab] = b.status === "problem" ? ["It cannot start: " + (b.damaged ? "one of its files is missing or cannot be read." : "its settings file has a mistake."), "See what is wrong", "settings"]
-    : endedBadly(b) ? ["A problem stopped its training. Fix that first, then carry on.", "Open the Console", "console"] : [];
-  const quiet = c.too_early
-    ? "Too early for hints: they need a few dozen learning updates of training."
-    : "Nothing in its training looks wrong right now.";
-  return `<div class="muted" style="font-size:13px;max-width:90ch;">Suggestions only: the coach never changes a setting. It reads the bot's skill checks (Tools, Skill check) and its training numbers.</div>
-    ${stopped ? `<div class="banner bad" style="margin-top:12px;" data-coach-stopped><div class="grow">${stopped}</div><button type="button" class="btn small" data-tab="${tab}">${see}</button></div>` : ""}
-    <div class="banner" style="margin-top:12px;"><div class="grow">${esc(c.verdict)}${c.checked ? ` <span class="muted">(skill check at ${steps(c.checked_at)} steps)</span>` : ""}</div><button type="button" class="btn small" id="coach-check" data-tool="skills">Run a skill check</button></div>
-    <div class="coach-stages">${(c.stages || []).map(stage).join("")}</div>
-    <div class="heading"><h2 class="display">Hints</h2><button type="button" class="btn small ghost" id="coach-again" data-act="coach-refresh">Look again</button></div>
-    <div style="margin-top:12px;">${hints || (stopped ? "" : `<div class="muted" style="font-size:13px;">${quiet}</div>`)}</div>
-    <div class="muted" style="font-size:13px;margin-top:8px;">How the coach decides: <button type="button" class="btn link" data-act="guide-open" data-page="coach.md">The training coach</button> in the handbook.</div>`;
+function drawCoach() {
+  if (!$("#ov-plan") || !S.data) return;
+  keepFocus(() => { put($("#ov-coach"), hintsHTML()); put($("#ov-plan"), planHTML()); });
 }
-TAB_VIEWS.coach = box => { box.innerHTML = `<div id="coach-page">${coachHTML()}</div>`; loadCoach(); };
-TAB_REFRESH.coach = () => { if ($("#modal").hidden) { put($("#coach-page"), coachHTML()); refreshCoach(); } };
+// What looks wrong in its training, each with what to try; nothing without any: no hints is no proof that all is well.
+function hintsHTML() {
+  const hints = (S.coach && S.coach.hints) || [];
+  return hints.map((h, i) => `<section class="coach-hint" data-hint="${esc(h.kind)}"><div class="grow"><b>${esc(h.title)}.</b> ${codeMarks(esc(h.text))}<div><b>Try:</b> ${codeMarks(esc(h.try))}</div></div>${coachButton(h, i)}</section>`).join("");
+}
+// Its skills by stage, the one it is at open.
+function planHTML() { return skillsHTML() + coachNotesHTML(); }
+// What is worth knowing but no alarm: a line each, its advice folded.
+function coachNotesHTML() {
+  return ((S.coach && S.coach.notes) || []).map(h => `<details class="muted sv-note" data-note="${esc(h.kind)}"><summary>${esc(h.title)}</summary><p>${esc(h.text)}</p><p>${esc(h.try)}</p></details>`).join("");
+}
+function skillsHTML() {
+  const c = S.coach, b = S.data;
+  const busy = coachCheck() === "running";
+  const off = busy ? "It is being checked now" : !b.saves ? needsSaveWord(b) : "";
+  const head = `<div class="heading"><h2 class="display">Skills</h2><button type="button" class="btn small" id="coach-check" data-tool="measure" ${off && !busy ? `disabled title="${esc(off)}"` : ""}>${busy ? "Checking…" : c && c.checked ? "Check again" : "Check its skills"}</button></div>`;
+  if (!c) return head + '<div class="muted">Reading its skill checks…</div>';
+  if (c.error) return head + troubleHTML(c, { bot: S.bot, key: "coach" });
+  if (!c.checked) return `${head}<div class="muted sv-note">Nine short drills say what it can do: reach the ball, land, collect boost, score, save, hit it in the air, kickoffs, 50/50s, balls off the wall.${b.saves ? "" : " " + esc(needsSaveWord(b))}</div>`;
+  const stage = s => {
+    const now = s.key === c.current, has = s.skills.filter(k => k.above).length;
+    return `<details class="coach-stage${s.passed ? " done" : now ? " now" : ""}" data-stage="${esc(s.key)}" ${now ? "open" : ""}><summary><b>${esc(s.name)}</b><span class="num">${has} of ${s.skills.length}</span></summary>
+      ${s.skills.map(k => `<div class="coach-skill"><span>${esc(k.label)}</span><span class="${k.above ? "ok" : "muted"}">${k.above ? "has it" : esc(coachValue(k))}</span></div>`).join("")}
+      <p class="muted">${esc(s.about)}</p></details>`;
+  };
+  return `${head}<div class="sv-note" id="coach-verdict">${esc(c.verdict)} <span class="muted">Checked at ${steps(c.checked_at)} steps.</span></div><div class="coach-stages">${c.stages.map(stage).join("")}</div>
+    <div class="muted sv-note"><button type="button" class="btn link" data-act="guide-open" data-page="coach.md">What the drills and hints go by</button></div>`;
+}
+async function showPlan() {
+  await loadCoach();
+  const box = $("#ov-coach > *") || $("#ov-plan"), band = $("#band");
+  if (box) window.scrollBy(0, box.getBoundingClientRect().top - (band ? band.getBoundingClientRect().bottom : 0) - 12);
+}
 on("click", t => t.dataset.coachset ? openSetting(t.dataset.coachset) : SKIP);
-ACTIONS["coach-refresh"] = () => loadCoach();

@@ -774,16 +774,21 @@ def test_package_check_teach_save_and_resume(tmp_path: Path, device: str, precis
     assert run.coach is not None and all(lesson["copy_kl_is_kl"] for lesson in run.coach.report(0)["lessons"])
     assert sum(int(row["lesson_toucher_games"]) for row in rows) > 0, "lesson games were played"
     assert (student.root / specialist.PROGRESS).is_file()
-    run.checkpoint(continue_after=False)
-    run.metrics.close()
+    run.checkpoint()
     state = student.load_latest()
     assert state is not None and "toucher" in state["lessons"]
+    straight = run.iteration()  # the run that never stopped
+    run.metrics.close()
     resumed = TrainingRun(config, student, state)
     assert resumed.coach is not None and resumed.coach.progress[0].stage == run.coach.progress[0].stage  # type: ignore[union-attr]
     games = resumed.lesson_games()
     assert games is not None and games[0][0]["stage"] == resumed.coach.progress[0].stage  # type: ignore[union-attr]
-    resumed.iteration()
+    again = resumed.iteration()
     resumed.metrics.close()
+    if device == "cpu":  # the teachers' networks drew from the save's random numbers
+        assert again["reward_per_step"] == straight["reward_per_step"], "the same games"
+        weights = resumed.model.state_dict()
+        assert all(torch.equal(w, weights[name]) for name, w in run.model.state_dict().items())
     from nitro.training import build
 
     alone = build(config)  # as nitro ab does: no coach, but the lesson games still have their specialist
@@ -894,7 +899,7 @@ def graduate(coach: lessons.LessonCoach) -> None:
 def test_the_lessons_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Lessons tab of a bot's page: a lesson is added from a specialist, shown as a row with its settings
     and the specialist's facts, counted as a waiting change, and written by Apply."""
-    from browser import open_bot, open_chromium, playwright_or_skip
+    from browser import open_bot, open_chromium, open_practice, playwright_or_skip
     from nitro.dashboard.app import page
 
     sync_api = playwright_or_skip()
@@ -918,7 +923,7 @@ def test_the_lessons_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyP
             tab.goto("about:blank")
             tab.set_content(page(api))
             open_bot(tab, "learner")
-            tab.click("[role=tab][data-tab=lessons]")
+            open_practice(tab, "lessons")
             tab.wait_for_selector("#ls-list >> text=No lessons")
             assert "Where the lessons stand" in tab.text_content("#ls-aside")
             tab.select_option("#ls-add", "toucher")
@@ -926,7 +931,7 @@ def test_the_lessons_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyP
             row = tab.text_content("[data-lesson='0']")
             assert "Touch" in row and "toucher" in row and "Recommended rewards" in row
             assert tab.input_value("#ls-0-pull_cap") == "0.1" and tab.is_checked("#ls-0-dummy_players")
-            tab.wait_for_selector("[role=tab][data-tab=lessons] .count")
+            tab.wait_for_selector("#practice [data-tab=lessons] .count")
             tab.wait_for_selector("#pending:not([hidden])")
             tab.click("#pending [data-act=review]")
             assert "Lesson" in tab.text_content("#pending") and "Lessons tab" in tab.text_content("#pending")
@@ -938,7 +943,7 @@ def test_the_lessons_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyP
             tab.wait_for_selector("#pending", state="hidden")
             written = folder.load_settings().lessons
             assert [(lesson.specialist, lesson.share) for lesson in written] == [("toucher", 0.3)]
-            tab.click("[role=tab][data-tab=lessons]")
+            open_practice(tab, "lessons")
             tab.wait_for_selector("[data-lesson='0']")
             assert tab.locator("[data-lesson='0'] .badge.new").count() == 0, "applied: the file's own now"
         finally:

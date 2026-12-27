@@ -15,12 +15,26 @@ const CONSOLE_WORDS = [
   [/^Note: .* changed, but this bot uses its own copy: .*$/, "Note: The starter this bot was made from has changed. This bot keeps its own settings: change them in its Settings tab."],
 ];
 function consoleLine(line) { return CONSOLE_WORDS.reduce((text, [find, put]) => text.replace(find, put), line); }
+// Training prints a report every few seconds: thousands of lines of numbers between the ones that say what happened.
+// "What happened" leaves out all of them but the newest.
+S.consoleAll = false;
+function consoleEvents(text) {
+  const out = [];
+  let report = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("---- ")) { report = [line]; continue; }
+    if (report && line.startsWith(" ")) { report.push(line); continue; }
+    out.push(line);
+  }
+  return (report ? [...out, "", ...report] : out).join("\n").replace(/\n{3,}/g, "\n\n");
+}
+SEGS["console-view"] = value => { S.consoleAll = value === "all"; renderConsole($("#tab")); };
 // The console's text with each job's first line ("$ nitro ...") as its name and time; Copy all copies it as
 // it was printed.
 function consoleHTML(text) {
   return text.split("\n").map(line => {
     const from = line.startsWith("$ nitro ") && consoleCommand(line);
-    return from ? `<b class="cmd">${esc(consoleDoing(from.command) + (from.started ? ", started " + from.started : ""))}</b>` : esc(consoleLine(line));
+    return from ? `<b class="cmd">${esc(consoleDoing(from.command) + (from.started ? ", started " + from.started : ""))}</b>` : esc(saidTimes(consoleLine(line)));
   }).join("\n");
 }
 // The command the newest output is from, and when it started: its "$ nitro resume my-bot   (date time)" line.
@@ -28,7 +42,7 @@ function consoleCommand(text) {
   const at = text.lastIndexOf("$ nitro ");
   if (at < 0 || (at > 0 && text[at - 1] !== "\n")) return null;
   const m = /^\$ (nitro .*?)(?:\s{3}\((.*)\))?$/.exec(text.slice(at).split("\n", 1)[0]);
-  return m ? { command: m[1], started: m[2] || "" } : null;
+  return m ? { command: m[1], started: saidTimes(m[2] || "") } : null;
 }
 // What that command does, in the window's words.
 const CONSOLE_DOING = {
@@ -36,16 +50,22 @@ const CONSOLE_DOING = {
   watch: "A match to watch", ladder: "The ladder", gauntlet: "A report card", export: "Making the RLBot bot", pack: "Packing the bot", package: "Packing the bot", surgery: "Changing the network's size", ab: "Comparing two settings", "check-settings": "Checking a settings file", "score-replay": "Scoring a real game", specialist: "Making a specialist", wandb: "Sending charts to Weights & Biases", practice: "A new practice start", report: "The progress report", "reward-check": "A look at its rewards",
 };
 function consoleDoing(command) { return CONSOLE_DOING[command.split(" ")[1]] || "One of its tools"; }
+function consoleSelected(pre) {
+  const picked = getSelection();
+  return !picked.isCollapsed && (pre.contains(picked.anchorNode) || pre.contains(picked.focusNode));
+}
+document.addEventListener("selectionchange", () => { if (S.view === "bot" && S.tab === "console" && getSelection().isCollapsed) drawConsole(); });
 function drawConsole() {
   const pre = $("#consoleText");
   if (!pre) return;
+  if (consoleSelected(pre)) return;  // drawn once nothing in it is selected any more: the lines to copy stay
   const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  if (put(pre, S.consoleText ? consoleHTML(S.consoleText) + (S.consoleSaid ? `\n\n<b data-console-said>${esc(S.consoleSaid)}</b>` : "") : CONSOLE_EMPTY) && atEnd) pre.scrollTop = pre.scrollHeight;
+  if (put(pre, S.consoleText ? consoleHTML(S.consoleAll ? S.consoleText : consoleEvents(S.consoleText)) + (S.consoleSaid ? `\n\n<b data-console-said>${esc(S.consoleSaid)}</b>` : "") : CONSOLE_EMPTY) && atEnd) pre.scrollTop = pre.scrollHeight;
   const from = consoleCommand(S.consoleText);
   put($("#consoleFrom"), from ? `<b>${esc(consoleDoing(from.command))}</b><span class="muted">${from.started ? `started ${esc(from.started)}. ` : ""}What it says, newest at the bottom.</span>` : '<span class="muted">What training and the tools say while they work, newest at the bottom.</span>');
 }
 function renderConsole(box) {
-  box.innerHTML = `<div class="consolebox"><div class="row"><div class="row grow" id="consoleFrom"></div><button type="button" class="btn small" data-act="console-copy">Copy all</button></div><pre class="console mono" id="consoleText" tabindex="0" aria-label="What training and the tools printed"></pre></div>`;
+  box.innerHTML = `<div class="consolebox"><div class="row"><div class="row grow" id="consoleFrom"></div><div class="seg" data-seg="console-view" role="group" aria-label="What to show"><button type="button" data-v="events" aria-pressed="${!S.consoleAll}">What happened</button><button type="button" data-v="all" aria-pressed="${S.consoleAll}">Everything</button></div><button type="button" class="btn small" data-act="console-copy">Copy all</button></div><pre class="console mono" id="consoleText" tabindex="0" aria-label="What training and the tools printed"></pre></div>`;
   drawConsole();
   const pre = $("#consoleText"); pre.scrollTop = pre.scrollHeight;
 }

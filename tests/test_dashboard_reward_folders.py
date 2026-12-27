@@ -229,6 +229,7 @@ def test_folders_moves_and_the_search_in_the_page(tmp_path: Path) -> None:
 
     with dashboard(api, height=1800) as (tab, errors, reload):
         open_rewards(tab)
+        tab.click("#rw-tools")
         tab.click("[data-act=rw-folder-new]")
         tab.fill("#rw-folder-name", "Ball")
         tab.click("[data-act=rw-folder-go]")
@@ -282,6 +283,7 @@ def test_folders_moves_and_the_search_in_the_page(tmp_path: Path) -> None:
         tab.fill("#rw-folder-name", "Ball control")
         tab.keyboard.press("Enter")
         tab.wait_for_selector("[data-rwfolder=f1] .rw-fold >> text=Ball control")
+        tab.click("#rw-tools")
         tab.click("[data-act=rw-folder-new]")
         tab.fill("#rw-folder-name", "ball CONTROL")
         tab.click("[data-act=rw-folder-go]")
@@ -405,8 +407,8 @@ def test_a_removed_reward_comes_back_with_its_weight_by_undo_or_by_adding_it_aga
         tab.click("[data-act=discard-go]")
         tab.wait_for_selector("#pending", state="hidden")
         tab.wait_for_selector("#rw-list .reward")
-        tab.click(".toast:has-text('Air removed') >> text=Undo")
-        tab.wait_for_selector(".toast.bad:has-text('Too late to undo')")
+        left = tab.locator(".toast:has-text('Air removed')").count()
+        assert left == 0, "discarded: nothing is left to take back"
         assert names(tab) == order and not api.rewards("u")["pending"]
     assert errors == []
 
@@ -471,7 +473,7 @@ def test_a_changed_weight_shows_its_likely_share(tmp_path: Path) -> None:
         assert tab.text_content(said) == unknown.format(both)
         assert tab.text_content("[data-rwkey=demo] .rw-say") == "Weight: the starter mix uses 80."
         assert tab.input_value("#rw-5-weight") == "1", "shown, never filled in"
-        set_box(tab, "#rw-2-weight", "1,5")
+        set_box(tab, "#rw-2-weight", "1.5.2")
         assert tab.locator(said).count() == 0
     assert errors == []
 
@@ -508,13 +510,13 @@ def test_a_reward_with_many_settings_shows_the_changed_ones_first(tmp_path: Path
     with dashboard(api) as (tab, errors, _):
         open_rewards(tab)
         assert tab.locator(boxes).count() == 1 and tab.input_value(height) == "500"
-        assert tab.locator(f"{card} [data-k=weight], {card} [data-k='zero_sum.on']").count() == 2
+        assert tab.locator(f"{card} [data-k=weight]").count() == 1
         set_box(tab, height, "300")  # its default: the box stays under the cursor
         assert tab.locator(height).count() == 1
         tab.click(f"{card} >> text=Show {count - 1} more settings")
         assert tab.locator(boxes).count() == count
-        set_box(tab, f"{card} [data-k='params.goal_reward']", "1,5")
-        tab.wait_for_selector(f"{card} >> text=Goal reward: use a dot for the decimal point (0.5, not 0,5)")
+        set_box(tab, f"{card} [data-k='params.goal_reward']", "1.5.2")
+        tab.wait_for_selector(f"{card} >> text=Goal reward: must be a number")
         tab.click(f"{card} >> text=Show fewer settings")
         shown = tab.eval_on_selector_all(boxes, "els => els.map(e => e.dataset.k)")
         assert shown == ["params.goal_reward"], "the one with a problem stays in sight"
@@ -540,10 +542,15 @@ def test_the_search_finds_the_words_players_use(tmp_path: Path) -> None:
         assert found("VelocityPlayerToBall")[0] == "velocity_player_to_ball"
         assert found("TouchBall")[0] == "touch_ball" and found("ball touch")
         assert "velocity_ball_to_goal" in found("shoot")
-        assert "it has a Shot block" in tab.inner_text("#rw-catalog .rw-none")
+        assert "it has a Shot block" in tab.inner_text("#rw-catalog")
         assert {"last_man", "out_of_position"} <= set(found("defend"))
+        assert {"last_man", "out_of_position"} <= set(found("goalie"))
+        assert found("jump")[0] == "jump_touch", "by its name, whatever group it is in"
         assert "save_boost" in found("save")
-        assert "No reward pays for making a save yet." in tab.inner_text("#rw-catalog .rw-none")
+        assert "No reward pays for making a save yet." in tab.inner_text("#rw-catalog")
+        for word in ("save", "flicks", "aerial", "dribble"):
+            found(word)
+            assert tab.locator("#rw-catalog .rw-none [data-act=rw-teach]").count() == 1, word
         found("strong touch")
         marks = tab.locator("[data-rwadd=strong_touch] b mark").all_inner_texts()
         assert marks == ["Strong touch"]
@@ -557,10 +564,11 @@ def test_the_search_finds_the_words_players_use(tmp_path: Path) -> None:
         tab.click("#rw-catalog >> text=Build your own (no code)")
         tab.wait_for_selector("[data-rwkey=my_reward]")
 
-        # What the file says of a trick is behind "Nerd explanation", and still found.
+        # What the file says of a trick is behind More's exact explanation, and still found.
         tab.click("[data-act=rw-add]")
         assert "reset_musty_pose_shaping" in found("potential-based shaping")
         assert "Taken back if no musty" in tab.inner_text("[data-rwadd=reset_musty_pose_shaping] .about")
+        tab.click("[data-rwcatmore=reset_musty_pose_shaping]")
         tab.click("[data-rwcatnerd=reset_musty_pose_shaping]")
         assert "potential-based shaping" in tab.inner_text("#rw-catalog .nerd >> nth=0")
     assert errors == []
@@ -586,8 +594,8 @@ def test_apply_goes_to_the_reward_to_fix(tmp_path: Path) -> None:
     api = Api(ROOT, tmp_path / "runs")
     with dashboard(api) as (tab, errors, reload):
         open_rewards(tab)
-        set_box(tab, "#rw-3-weight", "0,5")
-        dot = "Weight: use a dot for the decimal point (0.5, not 0,5)"
+        set_box(tab, "#rw-3-weight", "half")
+        dot = "Weight: must be a number (like 0.5), but is 'half'"
         assert tab.text_content("[data-rwkey=air] .rw-problems") == dot
         for again in (False, True):  # with the rewards loaded, then in a window that has not read them yet
             if again:
@@ -628,3 +636,67 @@ def test_apply_asks_python_not_the_pages_old_rewards(tmp_path: Path) -> None:
         assert tab.locator("#modal").is_hidden()
     assert errors == []
     assert folder.load_settings().run.seed == 7
+
+
+def test_a_reward_taken_out_and_applied_comes_back_as_it_was_and_old_shares_say_so(tmp_path: Path) -> None:
+    folder = make_bot(tmp_path, "p", FIVE)
+    write_metrics(folder, ("goal", "strong_touch"))
+    api = Api(ROOT, tmp_path / "runs")
+    assert api.reward_shares("p", 60)["older"] is False
+    name, weight = "strong_touch", 17
+    with dashboard(api) as (tab, errors, _):
+        open_rewards(tab)
+        views = api.rewards("p")["rewards"]
+        at = next(i for i, e in enumerate(views) if e["view"]["name"] == name)
+        set_box(tab, f"#rw-{at}-weight", str(weight))
+        tab.click(f"[data-rwdel='{at}']")
+        tab.click("#pending [data-act=apply]")
+        tab.click("[data-act=apply-go]")
+        tab.wait_for_selector(".toast >> text=Applied")
+        tab.click("[data-act=rw-add]")
+        tab.click(f"#rw-catalog [data-rwadd={name}]")
+        tab.wait_for_selector(".toast >> text=is back, with the weight and settings it had")
+        tab.wait_for_function("(S.rw.changes || []).length")
+    assert errors == []
+    back = next(e["view"] for e in api.rewards("p")["rewards"] if e["view"]["name"] == name)
+    assert float(back["weight"]) == weight
+    assert api.reward_shares("p", 60)["older"] is True
+
+
+def test_an_undo_under_waiting_changes_breaks_nothing_and_says_so(tmp_path: Path) -> None:
+    make_bot(tmp_path, "u", FIVE)
+    api = Api(ROOT, tmp_path / "runs")
+    with dashboard(api) as (tab, errors, _):
+        open_rewards(tab)
+        tab.click("[data-rwdel] >> nth=1")
+        tab.click("#pending [data-act=apply]")
+        tab.click("[data-act=apply-go]")
+        tab.wait_for_selector(".toast >> text=Applied")
+        tab.click("[data-rwdel] >> nth=0")
+        tab.wait_for_selector("#pending:not([hidden])")
+        tab.click(".toast:has-text('Applied') >> text=Undo")
+        tab.wait_for_timeout(600)
+        tab.click("[data-act=rw-add]")
+        tab.click("#rw-catalog .catalog-pick[data-rwadd] >> nth=0")
+        tab.wait_for_selector("text=an Undo does that too")
+    assert errors == []
+
+
+def test_apply_leaves_the_page_where_it_was_read(tmp_path: Path) -> None:
+    make_bot(tmp_path, "h", FIVE)
+    api = Api(ROOT, tmp_path / "runs")
+    with dashboard(api, height=600) as (tab, errors, _):
+        open_rewards(tab)
+        tab.click("[data-act=rw-add]")
+        tab.click("#rw-catalog [data-rwadd=behind_ball]")
+        card = "[data-rwkey=behind_ball]"
+        tab.wait_for_function("scrollY > 200")
+        tab.click("#pending [data-act=apply]")
+        tab.click("[data-act=apply-go]")
+        tab.wait_for_selector("#pending", state="hidden")
+        tab.wait_for_selector(card)
+        tab.wait_for_timeout(700)
+        place = tab.evaluate(f"document.querySelector('{card}').getBoundingClientRect().y")
+        assert 0 < place < 600, "the new reward is still in sight"
+        assert tab.evaluate("document.body.style.minHeight") == ""
+    assert errors == []

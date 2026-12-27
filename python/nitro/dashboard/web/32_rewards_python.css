@@ -1,0 +1,11 @@
+.py { display: flex; flex-direction: column; gap: 10px; }
+.py textarea { width: 100%; resize: vertical; font-size: 13px; line-height: 1.45; white-space: pre; }
+.py-go { flex-wrap: wrap; gap: 10px; }
+.py .num { width: 72px; }
+.py-card { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; background: var(--panel); border-left: 4px solid var(--text); }
+.py-card.off { border-left-color: var(--hazard); }
+.py-card pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+.py-card summary { cursor: pointer; }
+.py-params { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 14px; }
+.py-params label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.py-spin { display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px; border: 2px solid var(--text); border-right-color: transparent; animation: bring-spin 0.9s linear infinite; }

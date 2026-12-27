@@ -15,7 +15,8 @@ from typing import Any
 
 import pytest
 
-from browser import open_bot, open_chromium, playwright_or_skip
+from browser import open_bot, open_chromium, open_tool, playwright_or_skip
+from nitro import rlbot_match
 from nitro.dashboard import app, bots, livery, tools
 from nitro.dashboard.api import Api
 from nitro.dashboard.jobs import CONSOLE, Job
@@ -187,9 +188,8 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     exported = make_bot(runs, "exported", saves=1)
     (exported.root / "watch.html").write_text("a game", encoding="utf-8")
     rlbot_bot(project, "exported")
-    unbuilt = make_bot(runs, "unbuilt", saves=1)
-    (unbuilt.root / "watch.html").write_text("a game", encoding="utf-8")
-    rlbot_bot(project, "unbuilt", program=False)
+    played = {"at": 1, "versus": "you", "you": True, "size": 1, "score": [2, 3], "steps": 1000}
+    (exported.root / rlbot_match.RESULTS).write_text(f"{json.dumps(played)}\n" * 2, encoding="utf-8")
     steady = make_bot(runs, "steady", saves=1)
     (steady.root / "watch.html").write_text("a game", encoding="utf-8")
     rlbot_bot(project, "steady")
@@ -203,8 +203,9 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
     def shown(tab: Any, name: str) -> tuple[list[str | None], str, str]:
         open_bot(tab, name)
         tab.wait_for_selector(f"#bothead h1:has-text('{name}')")
-        tab.wait_for_selector("[data-botstep='3']:not([data-state=wait])")
-        states = [tab.get_attribute(f"[data-botstep='{n}']", "data-state") for n in (1, 2, 3, 4)]
+        tab.wait_for_function("S.tools && !document.querySelector('.lately[aria-busy]')")
+        steps = "e => e.map(x => x.dataset.state)"
+        states = tab.eval_on_selector_all("[data-botstep]", steps)
         button = tab.locator("#bothead .board .btn")
         return states, tab.text_content("#bothead .board p"), button.text_content() if button.count() else ""
 
@@ -214,7 +215,7 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             states, text, button = shown(tab, "fresh")
             assert states == ["done", "todo", "todo", "todo"]
-            assert text.startswith("Start training. It drives at random at first; touching the ball takes")
+            assert text.startswith("Start training. It drives at random at first; within minutes")
             assert button == "Start training"
             assert tab.get_attribute("#bothead .board .btn", "data-act") == "start"
             assert "not started yet" in tab.text_content("[data-botstep='2']")
@@ -231,21 +232,20 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             assert "This is normal" in text and button == "", "nothing to press yet"
 
             states, text, button = shown(tab, "counted")
-            assert "First save in about 58 minutes, then you can watch it play." in text
-            assert "Stop and save makes one now." in text and "drives at random at first" in text
+            assert "First save any minute now, then you can watch it play." in text
+            assert "at random" not in text
+            assert "It touches the ball about 10 times a minute already." in text
             why = tab.get_attribute("#bothead .actions [data-act=watch]", "title")
-            assert why == (
-                "It needs a save first. First save in about 58 minutes. Stop and save makes one now."
-            )
+            assert why == ("It needs a save first. First save any minute now. Stop and save makes one now.")
             assert (
                 tab.text_content("[data-why-off]")
-                == "Watch it play and Make RLBot bot come with its first save."
+                == "Watch it play and Play against it come with its first save. First save any minute now."
             )
 
             states, text, button = shown(tab, "by-steps")
-            assert "First save after 200M steps" in text and "minutes" not in text, "its saves go by steps"
+            assert "First save after 200M steps" in text and "any minute" not in text, "its saves go by steps"
 
-            after = "You can watch it play after its first save. Stop and save makes one now."
+            after = "You can watch it play after its first save."
             states, text, button = shown(tab, "mistyped")
             assert states[1] == "now" and text.startswith(after), "when it saves is not known"
             why = tab.get_attribute("#bothead .actions [data-act=watch]", "title")
@@ -255,7 +255,7 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             assert "still drives at random" in text and button == "Watch it play"
 
             states, text, button = shown(tab, "seen-live")
-            assert states[2] == "done" and button == "Make RLBot bot", "watching live counts as watching"
+            assert states[2] == "done" and button == "Play against it", "watching live counts as watching"
 
             states, text, button = shown(tab, "pending")
             assert button == "Apply your 1 change" and text == "1 change waits until you apply it."
@@ -270,45 +270,31 @@ def test_the_steps_and_the_next_step_for_each_state(tmp_path: Path) -> None:
             tab.wait_for_selector(".toast >> text=That mistake is put right.")
 
             states, text, button = shown(tab, "recorded")
-            assert states == ["done", "stopped", "done", "todo"] and button == "Make RLBot bot"
+            assert states == ["done", "stopped", "done", "todo"] and button == "Play against it"
             assert "2 · stopped" in tab.text_content("[data-botstep='2']")
-            assert text == "Make its RLBot bot to play it in a real match."
+            assert text.startswith("Play against it in Rocket League")
             assert "last watched just now" in tab.text_content("[data-botstep='3']")
 
             states, text, button = shown(tab, "exported")
             assert states == ["done", "stopped", "done", "done"] and button == "Carry on training"
-            assert "holds 1.0K steps" in tab.text_content("[data-botstep='4']")
+            assert "2 matches, last" in tab.text_content("[data-botstep='4']")
             assert "It is stopped at 1.0K steps" in text
 
-            states, text, button = shown(tab, "unbuilt")
-            assert states[3] == "todo" and button == "Make RLBot bot", "a folder with no program cannot play"
-            assert "bot program missing" in tab.text_content("[data-botstep='4']")
-            assert "the bot program is missing" in text
-
             states, text, button = shown(tab, "steady")
-            assert states == ["done", "now", "done", "done"] and button == "", (
-                "a quiet fact, nothing to press"
-            )
+            assert states == [] and tab.locator(".lately").count() == 1, "past the steps: the report instead"
+            assert button == "", "a quiet fact, nothing to press"
             assert (
                 text == "It touches the ball 28.8 times a minute now, up from 13.6 an hour of training ago."
             )
             assert tab.text_content("#bothead .fact") == "1,000 steps a second"
 
             figures = tab.locator("#bothead .figures dt").all_text_contents()
-            assert figures[:5] == ["Game size", "Network", "Observation", "Tick skip", "Start"]
+            assert figures[:3] == ["Game size", "Brain", "Start"]
             assert {"Agent steps", "Speed", "This session", "Saves"} <= set(figures)
-            skip = tab.locator("#bothead .figures div:has(dt:text-is('Tick skip'))")
+            skip = tab.locator("#bothead .figures div:has(dt:text-is('Brain'))")
             assert "times a second" in skip.get_attribute("title")
             assert tab.get_attribute("#bothead .figures-help", "data-page") == "glossary.md"
             assert tab.text_content("[data-start-chip]") == "Started from scratch"
-
-            api._rlbot_ready = lambda: False  # type: ignore[method-assign]
-            tab.close()
-            tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
-            states, text, button = shown(tab, "exported")
-            assert states[3] == "now", "made, but there is no RLBot to play it in yet"
-            assert "RLBot is not found yet" in tab.text_content("[data-botstep='4']")
-            assert button == "Open RLBot" and "needs RLBot v5" in text
         finally:
             browser.close()
     assert errors == []
@@ -464,18 +450,18 @@ def test_the_page_shows_before_the_slow_tools_data_and_the_keyboard_keeps_its_pl
 
             tab.focus("#tab-overview")
             tab.keyboard.press("ArrowRight")
-            assert tab.evaluate(focused) == "tab-coach" and tab.evaluate("S.tab") == "overview"
+            assert tab.evaluate(focused) == "tab-rewards" and tab.evaluate("S.tab") == "overview"
             tab.keyboard.press("Enter")
-            tab.wait_for_selector("#tab[role=tabpanel][aria-labelledby=tab-coach]")
-            assert tab.evaluate(focused) == "tab-coach"
+            tab.wait_for_selector("#tab[role=tabpanel][aria-labelledby=tab-rewards]")
+            assert tab.evaluate(focused) == "tab-rewards"
             tab.keyboard.press("End")
             assert tab.evaluate(focused) == "tab-notes"
             tab.keyboard.press("ArrowRight")
             assert tab.evaluate(focused) == "tab-overview"
-            assert tab.locator(".tabs [tabindex='0']").get_attribute("id") == "tab-coach"
+            assert tab.locator(".tabs [tabindex='0']").get_attribute("id") == "tab-rewards"
 
             # In a short window every tab opens from the Overview with its content in view, short ones too.
-            for name in ("rewards", "starts", "notes"):
+            for name in ("rewards", "practice", "notes"):
                 tab.click("#tab-overview")
                 assert tab.evaluate("window.scrollY") == 0
                 tab.click(f"#tab-{name}")
@@ -568,6 +554,7 @@ def test_pointing_at_a_chart_reads_its_value_and_the_range_switches(tmp_path: Pa
             tab.wait_for_function(f"document.querySelector('{card} .last').textContent === '0.765'")
             read = f"{card} [data-read]"
             assert tab.text_content(read) == "agent steps"
+            tab.locator("canvas[data-chart=reward_per_step]").scroll_into_view_if_needed()
             box = tab.locator("canvas[data-chart=reward_per_step]").bounding_box()
             tab.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             tab.wait_for_function(f"document.querySelector('{read}').textContent !== 'agent steps'")
@@ -590,7 +577,7 @@ def test_pointing_at_a_chart_reads_its_value_and_the_range_switches(tmp_path: Pa
 
             open_bot(tab, "fresh")
             tab.wait_for_selector("#telemetry .empty >> text=Nothing to chart yet")
-            assert tab.locator("#ov-tools .tool").count() >= 10, "the tools are there before any training"
+            assert tab.locator("#ov-tools .tool").count() == 5, "the most used ones"
         finally:
             browser.close()
     assert errors == []
@@ -620,11 +607,11 @@ def test_the_console_names_what_ran_and_copies_its_text(tmp_path: Path) -> None:
             tab.click("[data-tab=console]")
             tab.wait_for_selector("#consoleFrom >> text=A test against older saves")
             head = tab.text_content("#consoleFrom")
-            assert head.startswith("A test against older saves") and "started 2026-01-02 11:00:00" in head
+            assert head.startswith("A test against older saves") and "started Jan 2, 11:00 AM" in head
             commands = tab.locator("#consoleText .cmd").all_text_contents()
             assert commands == [
-                "Training, started 2026-01-02 10:00:00",
-                "A test against older saves, started 2026-01-02 11:00:00",
+                "Training, started Jan 2, 10:00 AM",
+                "A test against older saves, started Jan 2, 11:00 AM",
             ]
             assert "nitro" not in tab.text_content("#consoleText")
             tab.click("[data-act=console-copy]")
@@ -810,15 +797,13 @@ def test_one_heavy_job_at_a_time_and_never_beside_the_bots_training(tmp_path: Pa
         sleeper.wait()
 
     train(rival)
-    for kind, why in (
-        ("eval", "a match beside training"),
-        ("skills", "a check beside training"),
-        ("surgery", "newest save"),
-    ):
+    for kind in ("eval", "skills", "gauntlet"):
+        assert api.tool_command("rival", kind, {})["pauses"], "its training pauses for these"
+    for kind, why in (("surgery", "newest save"),):
         blocked = api.tool_command("rival", kind, {})["blocked"]
         assert blocked.startswith("rival is training: stop it first") and why in blocked
-    assert (
-        "stop it first, so the pack holds its newest save" in api.tool_command("rival", "pack", {})["blocked"]
+    assert "saves are damaged" in api.tool_command("rival", "pack", {})["blocked"], (
+        "training would only pause"
     )
     options = {"a": "bot:racer", "b": "bot:rival", "on": "speed"}
     assert api.tool_command("racer", "ab", options)["blocked"] == (
@@ -966,7 +951,7 @@ def test_a_settings_check_runs_and_its_result_reaches_the_page(tmp_path: Path) -
         try:
             tab = opened(browser, api, errors, viewport={"width": 1440, "height": 920})
             open_bot(tab, "racer")
-            tab.click("#ov-tools [data-tool=settings]")
+            open_tool(tab, "settings")
             until_planned(tab, api, "check-settings")
             assert "racer's settings" in tab.text_content("#opt-file option:checked")
             tab.click("[data-act=tool-go]")
@@ -980,13 +965,14 @@ def test_a_settings_check_runs_and_its_result_reaches_the_page(tmp_path: Path) -
             done = "#bothead .banner >> text=Check a settings file is done: No problems found."
             tab.wait_for_selector(done, timeout=120_000)
             tab.wait_for_selector(".toast >> text=Check a settings file of racer is done.")
+            tab.click(".tabs [data-tab=overview]")  # one with a result to look at stands there too
             tab.wait_for_selector("#ov-tools [data-tool=settings] .tag >> text=Result")
             tab.click("#bothead .banner [data-tool=settings]")
             tab.wait_for_selector("#tool-result .verdict >> text=No problems found.")
             assert tab.locator("#bothead .banner [data-tool=settings]").count() == 0, (
                 "looked at: the note goes"
             )
-            assert tab.locator("#ov-tools [data-tool=settings] .tag").count() == 0
+            assert tab.locator("#ov-tools [data-tool=settings]").count() == 0, "looked at: gone from there"
             tab.click("#tool-foot [data-close]")
             tab.click("[data-tab=console]")
             tab.wait_for_selector("#consoleText .cmd >> text=Checking a settings file")
@@ -1041,7 +1027,9 @@ def test_the_newest_save_plays_an_older_one_and_the_result_reaches_the_page(tmp_
             assert result["reading"] in tab.text_content("#tool-result")
             tab.click("[data-act=tool-again]")
             tab.wait_for_selector("#opt-opponent")
-            assert tab.locator("#opt-save option").all_text_contents() == ["Its oldest save (1,000 steps)"]
+            assert tab.locator("#opt-save option").all_text_contents() == [
+                "Its oldest save (1.0K steps, just now)"
+            ]
             until_planned(tab, api, "--games 512 --both-ways --log")
             tab.click("[data-seg=opt-points] [data-v='128']")
             until_planned(tab, api, "--games 128 --both-ways --log")
@@ -1173,7 +1161,7 @@ def test_the_bots_page_fits_a_small_window(tmp_path: Path) -> None:
                     tab.click(f"[data-tab={tab_name}]")
                     assert tab.evaluate(fits), tab_name
                 tab.click("[data-tab=tools]")
-                for tool in ("eval", "skills", "ab", "surgery", "settings", "export", "pack"):
+                for tool in ("eval", "measure", "ab", "surgery", "settings", "export", "pack"):
                     tab.click(f"#tools-page [data-tool={tool}]")
                     tab.wait_for_selector("#tool-foot .btn.primary")
                     tab.wait_for_function("S.tool.ready || document.querySelector('#tool-cannot') !== null")
@@ -1239,8 +1227,9 @@ def test_the_overview_shows_the_report_card_and_the_strength_chart(tmp_path: Pat
             chart = "[data-folder=yours] .chart[data-chart-id=strength]"
             tab.wait_for_selector(f"{chart} canvas")
             assert tab.text_content(f"{chart} h3") == "Strength against the pinned anchors"
-            card = tab.text_content("[aria-label='Report card against the scripted opponents']") or ""
-            assert "beats chaser: scored 97 of 100 goals (97%" in card and "nitro " not in card
+            tab.wait_for_selector(".ms-answer")
+            card = tab.text_content("#ov-measure") or ""
+            assert "chaser: 97% of the goals" in card and "Measured for the first time" in card
         finally:
             browser.close()
     assert errors == []

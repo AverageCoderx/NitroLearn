@@ -1,6 +1,7 @@
 //! `nitro._core`: the Python face of the Rust core. Keep this layer thin — logic lives in `nitro_core`.
 
 mod env_pool;
+mod match_client;
 mod outside;
 mod policy;
 
@@ -656,5 +657,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ball_prediction_decisions, m)?)?;
     policy::register(m)?;
     outside::register(m)?;
+    m.add_class::<match_client::RLBotMatch>()?;
     env_pool::register(m)
 }

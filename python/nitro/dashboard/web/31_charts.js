@@ -69,20 +69,37 @@ function spanLoaded() { const d = chData(); return S.span !== "all" && d && d.sp
 async function loadCharts(added = false) {
   const st = chState(), bot = S.bot, span = S.span, held = st.data;
   const some = added && held && held.span === span;
-  const ids = some ? chShownIds().filter(id => !chPoints(id)) : null;
+  const ids = some ? chShownIds().filter(id => !chPoints(id)) : held && held.span === span ? chDue() : null;
   if (some && !ids.length) return;
   const seq = ++st.seq;
   if (!st.data) {
-    const first = await call("bot_charts", bot, span, []);
+    const guess = S.chLast;  // most often the ones on show on the bot looked at last
+    const first = await call("bot_charts", bot, span, guess || []);
     if (S.bot !== bot || first.error || seq !== st.seq) return;
-    st.data = first;
+    st.data = first; chLate = new Set();
+    if (guess && S.span === span) { fillTelemetry(); fillPicker(); S.chLast = chShownIds(); return loadCharts(true); }
   }
-  const out = await call("bot_charts", bot, span, ids || chShownIds());
-  if (S.bot !== bot || S.span !== span || out.error || seq !== st.seq) return;
+  const out = await call("bot_charts", bot, span, ids || chShownIds(), some || !held ? "" : held.mark || "");
+  if (S.bot !== bot || S.span !== span || out.error || out.same || seq !== st.seq) return;  // same: as they show
   if (some && out.rows !== held.rows) return loadCharts();  // it trained on meanwhile: every chart anew
-  st.data = some ? Object.assign(out, { series: Object.assign({}, held.series, out.series), bands: Object.assign({}, held.bands, out.bands) }) : out;
+  if (!some && (!ids || out.rows !== held.rows)) chLate = new Set(ids ? chShownIds() : []);
+  if (ids) ids.forEach(id => chLate.delete(id));
+  st.data = ids ? Object.assign(out, { series: Object.assign({}, held.series, out.series), bands: Object.assign({}, held.bands, out.bands) }) : out;
+  S.chLast = chShownIds();
   fillTelemetry();
   fillPicker();
+  if (chLate.size) document.querySelectorAll("#telemetry canvas[data-chart]").forEach(cv => { if (chLate.has(cv.dataset.chart)) chSeen.observe(cv); });
+}
+// The charts a refresh asks for: the ones on show within a scroll of the window, and any without points yet. The
+// others (chLate, once there are newer numbers) keep their last points and are read when they come near.
+let chLate = new Set(), chComing = 0;
+function chDue() {
+  const near = new Set();
+  document.querySelectorAll("#telemetry canvas[data-chart]").forEach(cv => {
+    const box = cv.getBoundingClientRect();
+    if (box.bottom > -2 * CH_NEAR && box.top < innerHeight + 2 * CH_NEAR) near.add(cv.dataset.chart);
+  });
+  return chShownIds().filter(id => near.has(id) || !chPoints(id));
 }
 
 // ---------- drawing the page ----------
@@ -90,7 +107,7 @@ function chColour(folder) { const f = chFolder(folder); return `var(--c${f ? f.c
 // A number in its chart's unit: "42%", "88 km/h", "3.1/min".
 function chValue(v, unit) {
   if (v == null || !isFinite(v)) return "–";
-  const text = fmt(v);
+  const a = Math.abs(v), text = a >= 1 && a < 10 ? num(v, 2) : fmt(v);
   if (!unit) return text;
   return unit === "%" || unit.startsWith("/") ? text + unit : text + " " + unit;
 }
@@ -158,9 +175,10 @@ function telemetryHTML() {
   const yours = folderHTML(YOURS, "Your charts", "Pinned here from any folder", chPinned().map(chById), "var(--c0)", YOURS);
   const folders = d.folders.map(f => [f, d.charts.filter(c => c.folder === f.id)]).filter(([, cs]) => cs.length)
     .map(([f, cs]) => folderHTML(f.id, f.title, f.about, cs, chColour(f.id), f.id)).join("");
-  return `<div class="heading"><h2 class="display">Charts</h2><div class="row ch-controls"><span class="muted" style="font-size:12.5px;">${esc(chNote(d))}</span>
+  return `<div class="heading"><h2 class="display">Charts</h2><div class="row ch-controls">
       <div class="seg" data-seg="chsmooth" aria-label="Smoothing">${chSmoothButtons()}</div>
       <div class="seg" data-seg="span" aria-label="How much of the training the charts show">${chSpanButtons(S.span)}</div></div></div>
+    <div class="ch-note muted">${esc(chNote(d))}</div>
     <div class="ch-folders">${yours}${folders}</div>`;
 }
 // Writes the charts' frame when it changed, then the numbers and lines of every chart on show.
@@ -174,9 +192,10 @@ function fillTelemetry() {
     const c = chById(card.dataset.chartId), pts = chPoints(card.dataset.chartId) || [];
     if (!c) return;
     const last = chLine(pts)[pts.length - 1];  // the line's end: smoothed when the line is
-    card.querySelector("[data-last]").textContent = last ? chValue(last[1], c.unit) : "–";
-    card.querySelector("[data-x0]").textContent = pts.length ? steps(pts[0][0]) : "";
-    card.querySelector("[data-x1]").textContent = pts.length ? steps(last[0]) : "";
+    const say = (part, text) => { const el = card.querySelector(part); if (el.textContent !== text) el.textContent = text; };
+    say("[data-last]", last ? chValue(last[1], c.unit) : "–");
+    say("[data-x0]", pts.length ? steps(pts[0][0]) : "");
+    say("[data-x1]", pts.length ? steps(last[0]) : "");
     const cv = card.querySelector("canvas");
     cv.setAttribute("aria-label", pts.length ? `${c.title} over agent steps, now ${chValue(last[1], c.unit)}. Arrow keys read earlier values, Enter opens it large.` : `${c.title}: no numbers yet`);
     const key = JSON.stringify([pts.length, pts[0], last, chSmooth(), S.theme, (chData().changes || []).length]);
@@ -190,7 +209,11 @@ function fillTelemetry() {
 }
 // Draws these charts: the ones in or near the window now, each other one when it is scrolled near.
 const CH_NEAR = 300;
-const chSeen = new IntersectionObserver(entries => entries.forEach(e => { if (e.isIntersecting) chDrawNow(e.target); }), { rootMargin: CH_NEAR + "px 0px" });
+const chSeen = new IntersectionObserver(entries => {
+  const come = entries.filter(e => e.isIntersecting).map(e => e.target);
+  come.forEach(chDrawNow);
+  if (come.some(cv => chLate.has(cv.dataset.chart))) { clearTimeout(chComing); chComing = setTimeout(loadCharts, 60); }
+}, { rootMargin: CH_NEAR + "px 0px" });
 function chDrawNow(cv) {
   chSeen.unobserve(cv); cv.__waits = false;
   const c = chById(cv.dataset.chart);
@@ -249,7 +272,7 @@ function chLine(pts) {
 }
 function chShort(v, digits, unit) {
   const [by, word] = Math.abs(v) >= 1e9 ? [1e9, "B"] : Math.abs(v) >= 1e6 ? [1e6, "M"] : Math.abs(v) >= 1e3 ? [1e3, "k"] : [1, ""];
-  return (v / by).toLocaleString(undefined, { maximumSignificantDigits: digits }) + word + (unit === "%" ? unit : "");
+  return plus((v / by).toLocaleString(undefined, { maximumSignificantDigits: digits })) + word + (unit === "%" ? unit : "");
 }
 // The two ends of a chart's scale as short as they still differ, without the unit ("63.1k", "60.3k"; "42%").
 function chEnds(hi, lo, unit) {
@@ -304,7 +327,7 @@ function drawSeries(cv, c, mark = null) {
   // A speed or a time that hardly moves looks steady: its scale spans at least a fifth of it. The other charts
   // keep theirs, so a slow change in how the bot learns stays visible, and no share is marked above 100%.
   const least = 0.2 * hi - (hi - lo);
-  if (c.folder === "speed" && c.unit !== "%" && !flat && least > 0) { hi += least / 2; lo -= least / 2; }
+  if (c.folder === "speed" && c.unit !== "%" && !flat && least > 0) { hi += least / 2; lo = lo >= 0 ? Math.max(0, lo - least / 2) : lo - least / 2; }
   const [top, bottom] = chEnds(hi, lo, c.unit);
   if (flat) { const room = Math.max(1, Math.abs(hi) * 0.1); hi += room; lo -= room; }
   const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;

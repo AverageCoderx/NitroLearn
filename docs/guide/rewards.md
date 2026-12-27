@@ -7,20 +7,33 @@ becomes.
 
 The starter bots come with a proven mix, so you do not have to touch rewards for a first bot.
 
+## Teach it something
+
+The quickest way to change what your bot learns. On its page, open **Rewards** and press **Teach it something**: pick what it should learn,
+such as *Go for aerials*, *Flick the ball* or *Make saves*. The rewards for it and games that begin with practice for it are added to
+what the bot has. Nothing is taken away, and nothing changes until you press **Apply**.
+
+Each choice says what the bot should do already and what to look for afterwards. Teach one thing at a time, and give it
+days, not hours: hard tricks stay near 0% of the pay for a long while before the first ones come.
+
+## Show me a play
+
+Every reward has **Show me a play**. It looks through real recorded games and opens one at the moment this reward pays
+most, with the pay under the game and up to five such moments to jump between. If nobody in those games did what
+the reward pays for, it says so: that is a rare move, and your bot will not find it by luck either.
+
 ## The Rewards tab
 
-On a bot's page, the **Rewards** tab lists every reward the bot has. For each one you can:
+The **Rewards** tab lists every reward the bot has. For each one you can:
 - switch it on or off (an off reward stays in the settings for later, but is not paid or measured);
-- change its weight and its own settings;
+- change its weight and its own settings (1.5 and 1,5 are the same);
+- press **More** to read what it pays, when to use it and what to watch out for, see the exact explanation, and write a note;
 - make it **zero-sum** (what one team gains the other loses), with **team spirit** in 2v2 and 3v3 (how much a
-  car shares its teammates' pay);
-- read **See more** (what it pays, when to use it and what to watch out for) and the **Nerd explanation**
-  (its block for the settings file);
-- write a note.
+  car shares its teammates' pay).
 
 **+ Add reward** picks another from the list: the built-in ones, trick moves and many more, each with a line
 on what it pays. [The rewards that come with NitroLearn](../rewards.md) lists them all with where each came
-from. **Load a reward set** adds several at once, with weights chosen for one move.
+from. **More…** beside it loads or saves a reward set (several rewards at once) and makes folders to sort the list.
 
 Changes wait until you press **Apply**. If the bot is training, Apply saves it, stops it and starts it again
 with them; nothing it learned is lost.
@@ -46,7 +59,9 @@ circles next to the ball, juggling it in a corner, never letting a game end. Sig
   fall;
 - games get much longer while the goal's share of the pay falls. The console warns when this happens.
 
-What to do: watch it play (**Watch it play**) to see what it is doing, then lower the weight of the reward it
+What to do: beside the reward under **What each reward pays**, press **What is it doing for this?** The bot plays two minutes
+against itself, and the game opens where that reward paid it most, with a line on what it does then: standing still,
+driving in circles, staying beside a ball that goes nowhere. If that is not what you want, lower the weight of the reward it
 farms, or add a reward that pays for what it should do instead. The [training coach](coach.md) points out
 these signs too.
 
@@ -76,9 +91,17 @@ turn it) and the ball on the field from above and type heights and speeds.
 
 ## What your rewards would pay a pro
 
-Press **Watch it play**, then **Score a real game**, and pick a replay. Every player of that real game is paid
+Press **Watch it play**, open **More**, press **Choose a game…**, and pick a replay. Every player of that real game is paid
 with your bot's rewards, step by step, and it opens with the same reward chart, plus a table of what each reward
 paid each player. **Practice this moment** works here too.
+
+## Rewards you wrote for RLGym or GigaLearn
+In a bot's Rewards tab, **Add reward**, *From code (RLGym, GigaLearn)…*: paste a reward you wrote for RLGym in
+Python or for GigaLearn in C++, or choose its file, and press **Read it**. NitroLearn turns it into a reward it can pay at full speed, with nothing to
+install, and compares it with your code in a few short games. Each reward says whether it pays the same. One that
+cannot come over says which line is in the way and why. The code is read, never run.
+
+A whole bot comes over with all its rewards at once: [from RLGym](rlgym.md), [from GigaLearn](gigalearn.md).
 
 ## Rewards of your own
 

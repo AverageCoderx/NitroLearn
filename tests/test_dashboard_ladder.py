@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
-from browser import open_bot, open_chromium, playwright_or_skip
+from browser import open_bot, open_chromium, open_tool, playwright_or_skip
 from nitro import ladder as ld
-from nitro import update
+from nitro import paused, update
 from nitro.cli import main
 from nitro.dashboard import bots, ladder_page
 from nitro.dashboard.api import Api
@@ -220,8 +220,22 @@ def test_one_heavy_job_at_a_time(tmp_path: Path) -> None:
     runs = api._runs
     # Matches wait for a bot that trains, or is about to.
     train(RunFolder(runs / "mid"))
-    assert "mid is training: stop it first" in api.ladder_page()["blocked"]
-    assert "mid is training" in api.ladder_start(1)["error"]
+    page = api.ladder_page()
+    assert page["blocked"] == "" and page["pauses"] == ["mid"]
+    assert "mid is training: stop it first" in api.ladder_start(1)["error"], "never without being told"
+    asked: list[list[str]] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(api._jobs, "start", lambda _bot, _kind, args, _folder: asked.append(args))
+        assert api.ladder_start(1, True) == {"started": True}
+    assert asked[0][:4] == ["paused", "--runs", str(runs), "mid"] and asked[0][4:6] == ["ladder", "play"]
+    # Stop while it loads is for the program around the matches, which starts the bot again.
+    around = _job(api, *ladder_page.JOB)
+    assert api.ladder_stop() == {"stopped": True} and around.poll() is None
+    assert (runs / "mid" / paused.STOP).exists()
+    (runs / "mid" / paused.STOP).unlink()
+    around.kill()
+    around.wait()
+    api._ladder_waits = []
     (runs / "mid" / bots.RUNNING).unlink()
     starting = _job(api, "mid", "train")
     assert "mid is starting" in api.ladder_start(1)["error"]
@@ -393,7 +407,7 @@ def test_the_page_in_the_window(tmp_path: Path) -> None:
             assert tab.text_content(".ld-card h2") == "1v1 ladder"
             assert tab.locator(".ld-table tbody tr[data-name]").count() == 4
             assert tab.locator(".ld-table .emblem").count() == 3, "each bot with its emblem"
-            assert tab.locator(".ld-rank").all_text_contents() == ["1", "2", "3", ""], (
+            assert tab.locator(".ld-rank").all_text_contents() == ["1 =", "1 =", "3", ""], (
                 "the chaser has no rank"
             )
             shown = tab.inner_text(".ld-card")
@@ -440,8 +454,7 @@ def test_the_page_in_the_window(tmp_path: Path) -> None:
 
             # Its other ways in: the Tools row of a bot's page, and the search box.
             open_bot(tab, "ace")
-            tab.wait_for_selector("[data-tool=ladder]")
-            tab.click("[data-tool=ladder] >> nth=0")
+            open_tool(tab, "ladder")
             tab.wait_for_selector("#ld-page")
             tab.click(".nav [data-go=home]")
             tab.fill("#finder-q", "ladder")

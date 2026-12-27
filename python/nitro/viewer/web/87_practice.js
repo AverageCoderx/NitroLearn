@@ -148,6 +148,7 @@ NV.practice = (() => {
     }
     NV.ui.toggleMenu(false);
     NV.ui.closeCamSettings();
+    NV.clip.close();
     NV.ui.closeHelp();
     el.panel.hidden = false;
     // A live game stops at this moment too; Go live returns to the newest one.

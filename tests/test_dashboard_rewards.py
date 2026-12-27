@@ -15,9 +15,10 @@ import pytest
 from browser import open_bot, open_chromium, playwright_or_skip
 from nitro.config.loader import load_toml, parse_toml
 from nitro.config.schema import NitroConfig, large_networks
-from nitro.dashboard import rewards
+from nitro.dashboard import app, rewards
 from nitro.dashboard.api import Api
 from nitro.dashboard.edits import problems
+from nitro.dashboard.reward_lines import SETTINGS
 from nitro.model import observation_room
 from nitro.runs import RunFolder
 
@@ -184,7 +185,7 @@ def test_how_often_each_reward_fires_whatever_its_weight(tmp_path: Path) -> None
             out.writerow([i * 1000, i, 1000.0, 0.05])
     shown = rewards.shares(old, 60)
     assert shown["rewards"][0]["fire_rate"] is None and shown["rewards"][0]["fires_per_minute"] is None
-    assert "appear once the bot trains with this version" in shown["fires_note"]
+    assert "appears once the bot trains with this version" in shown["fires_note"]
 
 
 def test_reward_changes_wait_for_apply_which_refuses_a_problem(tmp_path: Path) -> None:
@@ -204,7 +205,7 @@ def test_reward_changes_wait_for_apply_which_refuses_a_problem(tmp_path: Path) -
     assert "weight = 75" not in (runs / "r" / "settings.toml").read_text(encoding="utf-8")
     entries[0]["view"]["weight"] = 0.5
     assert not any(e["problems"] for e in api.stage_rewards("r", entries)["rewards"])
-    assert api.apply("r") == {"applied": 2, "restarting": False}
+    assert api.apply("r") == {"applied": 2, "restarting": False, "undo": True}
     config = RunFolder(runs / "r").load_settings()
     assert config.rewards[3].weight == 75 and config.rewards[0].weight == 0.5
     assert not api.rewards("r")["pending"]
@@ -249,9 +250,12 @@ def test_the_new_bot_form_makes_a_bot_not_started_with_the_presets_comments(tmp_
     assert "already" in api.create_bot("w", "2v2_starter", {})["error"]
 
 
-def test_a_new_bot_with_big_networks_gets_fp16_and_small_ones_keep_fp32(tmp_path: Path) -> None:
+def test_a_new_bot_with_big_networks_gets_fp16_and_small_ones_keep_fp32(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """FP16 was about twice as fast for networks with a 1024-by-1024 layer and learned as well, and
     no faster with small ones ([256, 256, 256]); the form picks it for big networks unless it was asked."""
+    monkeypatch.setattr("nitro.dashboard.machine.graphics_card", lambda: True)
     runs = tmp_path / "runs"
     api = Api(ROOT, runs)
     big = api.create_bot("big", "2v2_starter", {"model.policy": "1024, 1024, 1024"})
@@ -273,7 +277,6 @@ def test_a_new_bot_with_big_networks_gets_fp16_and_small_ones_keep_fp32(tmp_path
 
 def test_the_rewards_tab_and_the_new_bot_form_work_in_the_page(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
-    from nitro.dashboard.app import page
 
     runs = tmp_path / "runs"
     folder = RunFolder.create(runs, "shown", PRESET)
@@ -290,7 +293,7 @@ def test_the_rewards_tab_and_the_new_bot_form_work_in_the_page(tmp_path: Path) -
                 "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
             )
             tab.goto("about:blank")
-            tab.set_content(page(api))
+            tab.set_content(app.page(api))
             tab.click(".botcard")
             tab.click("[data-tab=rewards]")
             tab.wait_for_selector("text=What each reward pays")
@@ -322,8 +325,8 @@ def test_the_rewards_tab_and_the_new_bot_form_work_in_the_page(tmp_path: Path) -
             tab.click("[data-brain=custom]")
             tab.fill("#wz-env-tick_skip", "6")
             tab.click("[data-act=wiz-next]")
-            tab.wait_for_selector("#wizard >> text=Nothing is made until you press Make the bot")
-            tab.click("[data-act=wiz-make]")
+            tab.wait_for_selector("#wizard >> text=Nothing is made yet")
+            tab.click("#wz-only")
             tab.wait_for_selector("h1:has-text('from-form')")
             made = RunFolder(runs / "from-form").load_settings()
             assert (made.env.team_size, made.env.tick_skip, made.env.action_delay) == (2, 6, 1)
@@ -334,7 +337,6 @@ def test_the_rewards_tab_and_the_new_bot_form_work_in_the_page(tmp_path: Path) -
 
 def test_the_before_zero_sum_line_in_the_page(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
-    from nitro.dashboard.app import page
 
     settings = tmp_path / "z.toml"
     settings.write_text(
@@ -359,7 +361,7 @@ def test_the_before_zero_sum_line_in_the_page(tmp_path: Path) -> None:
                 "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
             )
             tab.goto("about:blank")
-            tab.set_content(page(api))
+            tab.set_content(app.page(api))
             open_bot(tab)
             tab.click("[data-tab=rewards]")
             tab.wait_for_selector("#rw-aside >> text=Before zero-sum: 75%")
@@ -372,7 +374,6 @@ def test_the_reward_lists_sort_by_how_often_rewards_fire_and_hide_some(tmp_path:
     """Sort by how often each reward triggers; hide continuous rewards or chosen ones, with the shares over
     the rewards shown. View only: settings.toml stays as it was."""
     sync_api = playwright_or_skip()
-    from nitro.dashboard.app import page
 
     settings = tmp_path / "t.toml"
     settings.write_text(
@@ -404,14 +405,14 @@ def test_the_reward_lists_sort_by_how_often_rewards_fire_and_hide_some(tmp_path:
                 "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
             )
             tab.goto("about:blank")
-            tab.set_content(page(api))
+            tab.set_content(app.page(api))
             open_bot(tab)
             tab.click("[data-tab=rewards]")
-            tab.wait_for_selector("#rw-aside >> text=fires 9.0 a minute")  # tick skip 8: 900 a minute
+            tab.wait_for_selector("#rw-aside >> text=paid 9.0 times a minute")  # tick skip 8: 900 a minute
             assert tab.evaluate(shown) == "Goal|Touch ball|Velocity player to ball"
             tab.select_option("#rw-sh-sort", "fires")
             tab.wait_for_function(f"{shown} === 'Velocity player to ball|Touch ball|Goal'")
-            assert "fires 900 a minute (100% of steps)" in tab.inner_text("#rw-aside")
+            assert "pays all the time" in tab.inner_text("#rw-aside")
             tab.check("#rw-sh-cont")
             tab.wait_for_function(f"{shown} === 'Touch ball|Goal'")
             assert "share of shown rewards" in tab.inner_text("#rw-aside")
@@ -432,16 +433,117 @@ def test_the_reward_lists_sort_by_how_often_rewards_fire_and_hide_some(tmp_path:
     assert errors == []
 
 
-def test_a_reward_weight_with_a_decimal_comma_is_refused_not_made_bigger(tmp_path: Path) -> None:
-    """A weight typed as 0,5 was written as 5."""
+def test_a_reward_weight_with_a_decimal_comma_is_read_as_meant(tmp_path: Path) -> None:
+    """A weight typed as 0,5 was written as 5; most of Europe writes it so."""
     runs = tmp_path / "runs"
     RunFolder.create(runs, "r", PRESET)
     api = Api(ROOT, runs)
     entries = [{"from": e["from"], "view": e["view"]} for e in api.rewards("r")["rewards"]]
-    entries[0]["view"]["weight"] = "0,5"
-    staged = api.stage_rewards("r", entries)
-    assert staged["rewards"][0]["problems"], "the weight is named as wrong"
+    for typed, meant in {"0,5": 0.5, "1,5": 1.5, "-0,125": -0.125, "0,500": 0.5, "12,0625": 12.0625}.items():
+        entries[0]["view"]["weight"] = typed
+        assert not api.stage_rewards("r", entries)["rewards"][0]["problems"]
+        assert rewards.data_of(entries[0]["view"])["weight"] == meant
+    entries[0]["view"]["weight"] = "1,5,2"
+    assert api.stage_rewards("r", entries)["rewards"][0]["problems"], "the weight is named as wrong"
     assert "fix these first" in api.apply("r")["error"]
     entries[0]["view"]["weight"] = "1,000"
     assert not api.stage_rewards("r", entries)["rewards"][0]["problems"], "a thousands comma still reads"
     assert rewards.data_of(entries[0]["view"])["weight"] == 1000
+
+
+def test_the_shares_on_the_cards_follow_the_training(tmp_path: Path) -> None:
+    """They were drawn when the tab opened and stayed: none at all on a bot that had just begun."""
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    folder = RunFolder.create(runs, "r", PRESET)
+    api = Api(ROOT, runs)
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page(viewport={"width": 1400, "height": 900})
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+            tab.expose_function("__py", lambda method, args: getattr(api, method)(*args))
+            tab.add_init_script(
+                "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
+            )
+            tab.goto("about:blank")
+            tab.set_content(app.page(api))
+            open_bot(tab, "r")
+            tab.click("[data-tab=rewards]")
+            tab.wait_for_selector("[data-rwkey=goal]")
+            assert tab.locator("[data-rwkey=goal] .sharechip").count() == 0
+            write_metrics(folder, [{"goal": 1.0, "air": 1.0}] * 3)
+            tab.evaluate("refreshShares()")
+            tab.wait_for_selector("[data-rwkey=goal] .sharechip >> text=50%")
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_the_pay_in_words_adds_up_to_the_share(tmp_path: Path) -> None:
+    """ "67%, pays 419.5" stood beside "13%, pays 205.8": what a reward charged was left out."""
+    runs = tmp_path / "runs"
+    make = RunFolder.create(runs, "r", PRESET)
+    api = Api(ROOT, runs)
+    row = {"label": "goal", "fire_rate": 0.5, "fires_per_minute": 900, "raw_per_step": None}
+    errors: list[str] = []
+    with playwright_or_skip().sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = browser.new_page()
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+            tab.expose_function("__py", lambda method, args: getattr(api, method)(*args))
+            tab.add_init_script(
+                "window.__testApi = new Proxy({}, {get: (t, m) => (...a) => window.__py(m, a)});"
+            )
+            tab.goto("about:blank")
+            tab.set_content(app.page(api))
+            for paid, size, words in (
+                (0.2, 0.6, "pays 720 and charges 360 a minute"),
+                (0.1, 0.1, "pays 180 a minute"),
+                (-0.01, 0.01, "charges 18 a minute"),
+                (0.0, 0.1, "one side wins what the other loses, 180 a minute"),
+                (0.0, 0.0, "paid nothing"),
+            ):
+                shown = {**row, "paid_per_step": paid, "size_per_step": size, "paid_per_minute": paid * 1800}
+                assert words in tab.evaluate("r => payWords(r)", shown)
+        finally:
+            browser.close()
+    assert errors == [] and make.settings.is_file()
+
+
+def test_the_long_text_calls_a_setting_as_its_box_is_called() -> None:
+    kind = next(k for k in rewards.catalog() if k["name"] == "strong_touch")
+    assert "min_speed_kph" not in kind["more"] and "Min speed (km/h)" in kind["more"]
+
+
+def test_a_new_reward_begins_with_the_weight_its_text_advises() -> None:
+    kinds = {k["name"]: k for k in rewards.catalog()}
+    assert (kinds["behind_ball"]["begins"], kinds["behind_ball"]["usual"]) == (
+        0.2,
+        "0.1 to 0.5 suits a goal at 150",
+    )
+    assert kinds["velocity_player_to_ball"]["usual"].startswith("the starter mix uses")
+    for name, kind in kinds.items():
+        if found := rewards._ADVICE.search(kind["more"]):
+            low, high = (float(n) for n in found.groups() if n is not None)
+            assert low <= kind["begins"] <= high or not kind["usual"].endswith("at 150"), name
+
+
+def test_a_setting_is_called_the_same_on_the_card_in_a_problem_and_in_the_changes(tmp_path: Path) -> None:
+    RunFolder.create(tmp_path, "g", PRESET.with_name("1v1_starter.toml"))
+    api = Api(ROOT, tmp_path)
+    kinds = {k["name"]: {p["path"]: p["label"] for p in k["params"]} for k in rewards.catalog()}
+    for key in SETTINGS:
+        name, _, path = key.partition(".")
+        assert kinds[name][path] == SETTINGS[key], f"{key} names a setting there is"
+    entries = [{"from": e["from"], "view": e["view"]} for e in api.rewards("g")["rewards"]]
+    goal = next(e["view"] for e in entries if e["view"]["name"] == "goal")
+    goal["params"]["concede_scale"] = "-0.8"
+    api.stage_rewards("g", entries)
+    assert any("a goal against -1 -> -0.8" in line for line in api.bot("g")["reward_changes"])
+    goal["params"]["concede_scale"] = "much"
+    shown = api.stage_rewards("g", entries)["rewards"]
+    said = next(e["problems"] for e in shown if e["view"]["name"] == "goal")
+    assert said[0].startswith(f"{kinds['goal']['concede_scale']}: ")

@@ -1,4 +1,4 @@
-// A bot's tools: the ruled list (beside the Overview's charts and as its own tab), and the dialog of each:
+// A bot's tools: the ruled list (its own tab; the most used beside the Overview's charts), and the dialog of each:
 // what it does, its options, and once started how it goes and what came of it. The tools run on the Python side (nitro/dashboard/tools.py); their output is in the Console tab.
 const TOOL_ICON = (() => {
   const svg = body => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">${body}</svg>`;
@@ -15,6 +15,7 @@ const TOOL_ICON = (() => {
     link: svg('<path d="M10 14a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1"/><path d="M14 10a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l1-1"/>'),
     folder: svg('<path d="M3 6h7l2 3h9v10H3z"/>'),
     play: svg('<path d="M7 4v16l13-8z"/>'),
+    back: svg('<path d="M4 9h10a6 6 0 0 1 0 12H8"/><path d="M8 4 3 9l5 5"/>'),
     pen: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>'),
     bin: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
     out: '<svg class="chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true"><path d="M8 5h11v11"/><path d="M19 5 6 18"/></svg>',
@@ -22,27 +23,31 @@ const TOOL_ICON = (() => {
 })();
 
 // Every tool: one with `form` opens its dialog (TOOL_FORMS); the others `run` at once, in a dialog of their own
-// (`dialog`) or outside the window. `group`: the heading it stands under (TOOL_GROUPS); `needsSave`: it can only
+// (`dialog`) or outside the window. `group`: the heading it stands under (TOOL_GROUPS); `listed: false`: a part of another
+// tool, found by the search and by hints; `needsSave`: it can only
 // say why not until the bot's first save.
 const TOOL_GROUPS = [["good", "How good is it?"], ["rlbot", "Play it in RLBot"], ["new", "Make a new bot from it"], ["files", "Settings and files"], ["bot", "This bot"]];
 const TOOLS = [
-  { id: "eval", group: "good", needsSave: true, icon: "flag", name: "Test against older saves", line: "Is the newest save really better? It plays an earlier one.", form: true, hint: "minutes on a graphics card", keywords: ["eval", "match", "versus", "older", "save", "better", "play against"] },
-  { id: "skills", group: "good", needsSave: true, icon: "bars", name: "Skill check", line: "Nine short drills: touch, landing, boost, shot, save, aerial, kickoff, 50/50, wall read.", form: true, hint: "nine short drills, scored", keywords: ["skills", "drills", "score", "practice", "kickoff", "50/50", "wall"] },
-  { id: "gauntlet", group: "good", needsSave: true, icon: "flag", name: "Report card", line: "Its share of the goals against four scripted players that never change.", form: true, hint: "minutes on a graphics card", keywords: ["gauntlet", "report card", "scripted", "chaser", "goalie", "score"] },
+  { id: "measure", group: "good", needsSave: true, icon: "bars", name: "Is it getting better?", line: "Matches against its earlier saves and scripted players, and nine drills: yes, no or too close.", form: true, hint: "a few minutes", keywords: ["measure", "better", "worse", "progress", "strength", "rating", "skill", "report card"] },
+  { id: "eval", group: "good", needsSave: true, icon: "flag", name: "Test it against another", line: "Its newest save against any older save or another of your bots, and who took more goals.", form: true, hint: "minutes on a graphics card", keywords: ["eval", "match", "versus", "older", "save", "better", "play against"] },
+  { id: "skills", group: "good", needsSave: true, listed: false, icon: "bars", name: "Skill check", line: "Nine short drills: touch, landing, boost, shot, save, aerial, kickoff, 50/50, wall read.", form: true, hint: "nine short drills, scored", keywords: ["skills", "drills", "score", "practice", "kickoff", "50/50", "wall"] },
+  { id: "gauntlet", group: "good", needsSave: true, listed: false, icon: "flag", name: "Report card", line: "Its share of the goals against four scripted players that never change.", form: true, hint: "minutes on a graphics card", keywords: ["gauntlet", "report card", "scripted", "chaser", "goalie", "score"] },
   { id: "ladder", group: "good", icon: "bars", name: "Ladder", line: "Plays your bots against each other and rates them all on one scale.", run: () => goTo("ladder"), hint: "Ladder page", keywords: ["ladder", "rating", "rank", "elo", "table", "league", "versus"] },
   { id: "ab", group: "files", icon: "versus", name: "Compare two settings", line: "Trains fresh bots with each and says if one is clearly better.", form: true, hint: "takes hours", keywords: ["ab", "compare", "settings", "a/b", "speed", "experiment"] },
   { id: "surgery", group: "new", needsSave: true, icon: "grow", name: "Change the network's size", line: "A wider copy of the bot that plays the same and can learn more.", form: true, hint: "makes a wider copy", keywords: ["surgery", "widen", "network", "size", "bigger", "parameters"] },
-  { id: "export", group: "rlbot", needsSave: true, icon: "rocket", name: "Make RLBot bot", line: "A folder RLBot can play in a real match on this PC.", form: true, hint: "takes a few seconds", keywords: ["export", "rlbot", "match", "bot folder"] },
+  { id: "match", group: "rlbot", needsSave: true, icon: "play", name: "Play against it", line: "In Rocket League, with one press: you against it, or it against another bot.", form: true, hint: "opens Rocket League", keywords: ["play", "match", "rocket league", "rlbot", "against", "versus", "real game", "1v1", "psyonix", "all-star"] },
+  { id: "export", group: "rlbot", needsSave: true, icon: "rocket", name: "Make RLBot bot", line: "Its folder for RLBot, to play it from RLBot's own window or to give it to a friend.", form: true, hint: "takes a few seconds", keywords: ["export", "rlbot", "match", "bot folder"] },
   { id: "settings", group: "files", icon: "check", name: "Check a settings file", line: "Finds mistakes in a settings file and says how big its networks are.", form: true, hint: "takes a few seconds", keywords: ["check", "check-settings", "settings", "mistakes", "validate", "toml"] },
   { id: "multimodel", group: "new", icon: "folder", name: "Multi-model bot", line: "Make one bot of several of your bots: a selector picks which drives, moment by moment.", run: () => openMultiModel(), hint: "New bot", keywords: ["multi", "model", "selector", "combine", "switch"] },
   { id: "copy", group: "new", icon: "copy", name: "New bot from this one", line: "The same settings, from scratch or from what this one learned.", dialog: true, run: () => copyModal(), hint: "New bot", keywords: ["copy", "clone", "new bot", "transfer"] },
-  { id: "pack", group: "files", icon: "box", name: "Pack for another computer", line: "One file with the bot, to carry on training elsewhere.", form: true, hint: "one file to take along", keywords: ["pack", "move", "cloud", "another computer", "zip"] },
+  { id: "pack", group: "files", icon: "box", name: "Pack into one file", line: "For your other PC or a friend: the bot trains on there.", form: true, hint: "one file to take along", keywords: ["pack", "move", "cloud", "another computer", "zip"] },
   { id: "report", group: "good", icon: "chart", name: "Progress report", line: "A page with every chart of its training, in your browser.", run: () => ACTIONS.report(), hint: "Opens in the browser", keywords: ["report", "charts", "progress"] },
   { id: "wandb", group: "good", icon: "link", name: "W&B charts", line: "Its page on Weights & Biases, in your browser.", show: b => !!b.wandb, run: () => ACTIONS.wandb(), hint: "Opens in the browser", keywords: ["wandb", "weights", "biases"] },
+  { id: "saves", group: "bot", icon: "back", name: "Go back to an earlier save", line: "Undo training that made it worse. What comes after the save is set aside, never deleted.", dialog: true, show: b => b.saves > 0, run: () => openSaves(), hint: "The Saves list on its Overview", keywords: ["go back", "back", "undo", "rollback", "revert", "restore", "earlier", "older", "save", "saves", "put back", "set aside"] },
   { id: "folder", group: "files", icon: "folder", name: "Open its folder", line: "Its saves, settings and logs on this PC.", run: () => ACTIONS.folder(), hint: "Opens the folder", keywords: ["folder", "files", "saves", "logs"] },
   { id: "rlbot", group: "rlbot", icon: "play", name: "Open RLBot", line: "Starts RLBot, to play the bot in a real match.", run: () => openRLBot(), hint: "Starts RLBot", keywords: ["rlbot", "match", "play"] },
   { id: "rename", group: "bot", icon: "pen", name: "Rename this bot", line: "Gives the bot another name; everything it learned stays.", dialog: true, run: () => renameModal(), hint: "Rename", keywords: ["rename", "name", "call"] },
-  { id: "delete", group: "bot", icon: "bin", name: "Delete this bot", line: "Removes the bot and all its saves from this PC. Other bots are not touched.", dialog: true, run: () => deleteModal(), hint: "Delete", keywords: ["delete", "remove", "trash", "bin"] },
+  { id: "delete", group: "bot", icon: "bin", name: "Delete this bot", line: "Moves the bot with all its saves to Deleted bots, from where it can be put back.", dialog: true, run: () => deleteModal(), hint: "Delete", keywords: ["delete", "remove", "trash", "bin"] },
 ];
 function toolKey(bot, id) { return bot + "/" + id; }
 // By bot and tool: how its newest run goes (tool_state), whether its end was looked at, and whether it is
@@ -50,7 +55,9 @@ function toolKey(bot, id) { return bot + "/" + id; }
 S.toolStates = {}; S.toolSeen = {}; S.toolFollowed = {};
 
 // ---------- the list ----------
-function toolsHTML() {
+// `few`: beside the Overview's charts, only the most used ones and those that run or have a result to look at.
+const TOOLS_FEW = ["match", "measure", "eval", "copy", "pack"];
+function toolsHTML(few = false) {
   const b = S.data, jobs = (S.tools && S.tools.jobs) || {};
   const row = x => {
     const job = jobs[x.id], seen = S.toolSeen[toolKey(b.name, x.id)];
@@ -60,7 +67,11 @@ function toolsHTML() {
   };
   const heavy = S.tools && S.tools.heavy;
   const waits = heavy && heavy.bot !== b.name ? `<div class="banner" data-heavy>${esc(heavy.bot)} is busy with ${esc(heavy.what)}. The tools that need the graphics card wait until it is done.</div>` : "";
-  const shown = TOOLS.filter(x => (!x.show || x.show(b)));
+  const shown = TOOLS.filter(x => x.listed !== false && (!x.show || x.show(b)));
+  if (few) {
+    const busy = x => jobs[x.id] && (jobs[x.id].state === "running" || (!S.toolSeen[toolKey(b.name, x.id)] && jobs[x.id].state !== "stopped"));
+    return `<div class="heading"><h2 class="display">Tools</h2><button type="button" class="btn small ghost" id="ov-all-tools" data-tab="tools">All ${shown.length} tools</button></div>${waits}<div class="tools">${shown.filter(x => TOOLS_FEW.includes(x.id) || busy(x)).map(row).join("")}</div>`;
+  }
   const groups = TOOL_GROUPS.map(([g, title]) => `<h3 class="cap tools-group">${title}</h3><div class="tools">${shown.filter(x => x.group === g).map(row).join("")}</div>`).join("");
   return `<div class="heading"><h2 class="display">Tools</h2></div>${waits}${groups}`;
 }
@@ -68,7 +79,7 @@ TAB_VIEWS.tools = box => { box.innerHTML = `<div class="tools-page" id="tools-pa
 TAB_REFRESH.tools = () => { put($("#tools-page"), toolsHTML()); };
 function redrawTools() {
   if (S.view !== "bot" || !S.data) return;
-  if ($("#ov-tools")) put($("#ov-tools"), toolsHTML());
+  if ($("#ov-tools")) put($("#ov-tools"), toolsHTML(true));
   if ($("#tools-page")) put($("#tools-page"), toolsHTML());
 }
 function openTool(id) {
@@ -99,6 +110,8 @@ setTimeout(() => {
 // An option's field: its change sets S.tool.options[key] (setOpt) and asks anew whether it can start.
 function optSeg(key, pairs) {
   const now = S.tool.options[key];
+  // A pick arrives as text: the option gets the pair's own value, a number where it is one.
+  SEGS["opt-" + key] = text => setOpt(key, (pairs.find(([v]) => String(v) === text) || [text])[0]);
   return `<div class="seg" data-seg="opt-${key}">${pairs.map(([v, label]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${String(v) === String(now)}">${esc(label)}</button>`).join("")}</div>`;
 }
 function optSelect(key, pairs, label) {
@@ -108,8 +121,15 @@ function optSelect(key, pairs, label) {
   return `<select class="field" id="opt-${key}" data-opt="${key}" aria-label="${esc(label)}">${body}</select>`;
 }
 function optCheck(key, text) { return `<label class="check"><input type="checkbox" id="opt-${key}" data-opt="${key}" ${S.tool.options[key] ? "checked" : ""}><span>${text}</span></label>`; }
+function optFolder(key, placeholder, label) { return `<div class="row pick">${optText(key, placeholder, label)}<button type="button" class="btn small" id="choose-${key}" data-act="tool-choose" data-key="${key}">Choose…</button></div>`; }
 function optText(key, placeholder, label) { return `<input class="field" type="text" autocomplete="off" id="opt-${key}" data-opt="${key}" value="${esc(S.tool.options[key] || "")}" placeholder="${esc(placeholder)}" aria-label="${esc(label)}">`; }
 function optRow(label, field, help) { return `<div class="opt"><div class="k">${esc(label)}</div><div class="v">${field}${help ? `<div class="h">${help}</div>` : ""}</div></div>`; }
+// The bots a match cannot be played against, with why: five of them by name.
+function cannotPlayHTML() {
+  const list = (S.toolChoices || {}).cannot || [], more = list.length - 5;
+  if (!list.length) return "";
+  return `<span data-cannot-play>${list.length} ${list.length === 1 ? "bot" : "bots"} cannot play it: ${list.slice(0, 5).map(c => `${esc(c.name)} (${esc(c.why)})`).join(", ")}${more > 0 ? ` and ${more} more` : ""}.</span>`;
+}
 function savesOf(bot) {
   if (bot === S.tool.bot) return (S.tools && S.tools.saves) || [];
   const other = ((S.toolChoices || {}).bots || []).find(o => o.value === bot);
@@ -125,39 +145,60 @@ function fileGroups(withBroken) {
 
 // Each tool's dialog: its title, the options it starts with, what it does in plain words (`about`), its
 // options' fields (`fields`), what its start button says, and how its result reads (`result`).
+// A save as people know it: "80.1M steps, 20 min ago".
+function saveName(s, bot) {
+  const at = (!bot || (S.tool && bot === S.tool.bot)) && ((S.tools || {}).saves_at || {})[s];
+  return `${steps(s)} steps${at ? ", " + ago(at) : ""}`;
+}
+function aboutMore(text) { return `<details class="tool-details"><summary>More</summary>${text}</details>`; }
 const SLOW_TOOL = "<p>Minutes on a graphics card, much longer without one. Each drill or match shows here as it ends.</p>";
+// A match's answer: who took more of the goals, and how sure that is.
+function matchHTML(r) {
+  const strip = r.share == null ? "" : `<div class="share-scale" role="img" aria-label="Its share of the goals is ${r.share}%, between ${r.low}% and ${r.high}% allowing for luck"><span class="range" style="left:${r.low}%;width:${Math.max(1, r.high - r.low)}%;"></span><span class="half"></span><span class="at" style="left:${r.share}%;"></span></div><div class="share-ends"><span>0%</span><span>half the goals</span><span>100%</span></div>`;
+  const figs = `<div class="figs"><div><dt>Scored</dt><dd>${whole(r.scored)}</dd></div><div><dt>Let in</dt><dd>${whole(r.let_in)}</dd></div><div><dt>No goal</dt><dd>${whole(r.no_goal)}</dd></div>${r.share == null ? "" : `<div><dt>Share of the goals</dt><dd>${r.share}%</dd></div>`}</div>`;
+  return `<h3 class="verdict" data-winner="${esc(r.winner)}">${esc(r.headline)}</h3><p class="muted">${esc(r.first[0].toUpperCase() + r.first.slice(1))} against ${esc(r.second)}.</p>${figs}${strip}${r.lines.map(l => `<p>${esc(l)}</p>`).join("")}`;
+}
 const TOOL_FORMS = {
+  measure: {
+    title: b => `Is ${b.name} getting better?`,
+    go: "Measure it",
+    defaults: () => ({}),
+    about: b => `<p><b>${esc(b.name)}</b>'s newest save plays against its own earlier saves and four scripted players, then does nine short drills. The answer is yes, no, or too close to tell, and stays on its Overview.</p>
+      <p class="muted">${(S.tools || {}).measure_took ? `It took ${duration(S.tools.measure_took) === "0 min" ? "under a minute" : duration(S.tools.measure_took)} the last time on this PC.` : "The first time shows how long it takes on this PC: one to a few minutes for most bots."}</p>
+      ${aboutMore("<p>The matches start from kick-offs. The scripted players never change, so they show how far it has come. The drills: touch, landing, boost, shot, save, aerial, kick-off, 50/50, wall.</p><p>A small copy of each measured save is kept, so next week's bot can still play today's. Measuring twice without training plays other games, which makes the answer surer.</p>")}`,
+    fields: () => "",
+    result: r => !r ? noResultHTML() : r.measured ? `<h3 class="verdict">${esc(r.verdict.headline)}</h3><p>${esc(r.verdict.text)}</p>${drillsTable(r.drills)}<p class="muted">The chart is on its Overview.</p>` : `<h3 class="verdict">${esc(r.headline)}</h3><p>It trains alone on the field, so it plays no matches.</p>${drillsTable(r.drills)}`,
+  },
   eval: {
-    title: b => `Test ${b.name} against older saves`,
+    title: b => `Test ${b.name} against another`,
     go: "Play the match",
     needs: "choices",
     defaults: () => ({ opponent: "", save: 0, points: 512, as_bot: false }),
-    about: b => `<p>Plays <b>${esc(b.name)}</b>'s newest save against an earlier save, or against another bot, many short games at once. Each side plays both colours from the same starts, so a lucky kickoff side cannot decide it.</p><p>It counts the goals and says who took more, by how much, and whether that could be luck. A point with no goal ends by itself. Nothing is changed in any bot.</p>`,
+    about: b => `<p><b>${esc(b.name)}</b>'s newest save plays many short games against the one you pick, and you see who took more of the goals and whether that could be luck.</p>${matchesPlayedHTML((S.tools || {}).played || [])}
+      ${aboutMore("<p>Each side plays both colours from the same starts, so a lucky kickoff side cannot decide it. A point with no goal ends by itself. Nothing is changed in any bot.</p>")}`,
     fields: b => {
       const o = S.tool.options, other = o.opponent && o.opponent !== b.name ? o.opponent : "";
       const all = savesOf(other || b.name), saves = other ? all : all.slice(1);
-      const first = other ? [0, `Its newest save (${whole(all[0])} steps)`] : [0, saves.length ? `Its oldest save (${whole(saves[saves.length - 1])} steps)` : "It has no earlier save yet"];
-      const rest = (other ? all.slice(1) : saves.slice(0, -1)).map(s => [s, `Save at ${whole(s)} steps`]);
-      return optRow("Against", optSelect("opponent", [["", `An earlier save of ${b.name}`], ...(((S.toolChoices || {}).bots || []).map(x => [x.value, `Another bot: ${x.label}`]))], "Against"))
+      const first = other ? [0, `Its newest save (${saveName(all[0], other || b.name)})`] : [0, saves.length ? `Its oldest save (${saveName(saves[saves.length - 1], b.name)})` : "It has no earlier save yet"];
+      const rest = (other ? all.slice(1) : saves.slice(0, -1)).map(s => [s, `Save at ${saveName(s, other || b.name)}`]);
+      return optRow("Against", optSelect("opponent", [["", `An earlier save of ${b.name}`], ...(((S.toolChoices || {}).bots || []).map(x => [x.value, `Another bot: ${x.label}`]))], "Against"), cannotPlayHTML())
         + optRow("Which save", optSelect("save", [first, ...rest], "Which save"))
-        + optRow("Points", optSeg("points", [[128, "128"], [512, "512"], [2048, "2,048"]]), `Each way round, so ${whole(2 * Number(o.points))} in all. More points make the answer surer and take longer.`)
+        + optRow("Points", optSeg("points", [[128, "128"], [512, "512"], [2048, "2,048"]]), `Each way round, so ${whole(2 * Number(o.points))} in all. ${evalTimeWords(b, 2 * Number(o.points))}`)
         + optRow("How they play", optCheck("as_bot", "As the RLBot bot does: always the likeliest action, one way round only"), "Left off, both pick as they do in training, with some randomness.");
     },
     result: r => {
       if (!r) return noResultHTML();
-      const strip = r.share == null ? "" : `<div class="share" role="img" aria-label="Its share of the goals is ${r.share}%, between ${r.low}% and ${r.high}% allowing for luck"><span class="range" style="left:${r.low}%;width:${Math.max(1, r.high - r.low)}%;"></span><span class="half"></span><span class="at" style="left:${r.share}%;"></span></div><div class="share-ends"><span>0%</span><span>half the goals</span><span>100%</span></div>`;
-      const figs = `<div class="figs"><div><dt>Scored</dt><dd>${whole(r.scored)}</dd></div><div><dt>Let in</dt><dd>${whole(r.let_in)}</dd></div><div><dt>No goal</dt><dd>${whole(r.no_goal)}</dd></div>${r.share == null ? "" : `<div><dt>Share of the goals</dt><dd>${r.share}%</dd></div>`}</div>`;
-      return `<h3 class="verdict" data-winner="${esc(r.winner)}">${esc(r.headline)}</h3>${figs}${strip}${r.lines.map(l => `<p>${esc(l)}</p>`).join("")}${detailsHTML(r.reading, "eval-reading")}`;
+      return matchHTML(r) + detailsHTML(r.reading, "eval-reading");
     },
   },
   skills: {
     title: b => `Skill check of ${b.name}`,
     go: "Run the drills",
     defaults: () => ({ save: 0, situations: 512, as_bot: false }),
-    about: b => `<p>Puts a save of <b>${esc(b.name)}</b> through nine short drills: touch a ball at rest, land on its wheels, collect boost, score in an empty net, save a shot, touch a ball in the air, win a kickoff, win a 50/50, reach a ball off a side wall. In the kickoff and the 50/50 a scripted player goes for the ball too; in the others nobody is in the way. A bot that trained without opponents skips those two.</p><p>Each score is set against a bar. For the first six it is what a fresh bot trained on that drill alone reaches; for the last three it is what a simple scripted player reaches. It says whether a skill is there, not how good the bot is. The scores are also added to <span class="mono">skills.csv</span> in the bot's folder.</p>${SLOW_TOOL}`,
+    about: b => `<p>Puts a save of <b>${esc(b.name)}</b> through nine short drills and sets each score against a bar. It says whether a skill is there, not how good the bot is.</p>${SLOW_TOOL}${aboutMore(`<p>Puts a save of <b>${esc(b.name)}</b> through nine short drills: touch a ball at rest, land on its wheels, collect boost, score in an empty net, save a shot, touch a ball in the air, win a kickoff, win a 50/50, reach a ball off a side wall. In the kickoff and the 50/50 a scripted player goes for the ball too; in the others nobody is in the way. A bot that trained without opponents skips those two.</p><p>Each score is set against a bar. For the first six it is what a fresh bot trained on that drill alone reaches; for the last three it is what a simple scripted player reaches. The scores are also added to <span class="mono">skills.csv</span> in the bot's folder.</p>`)}`,
     fields: b => {
       const saves = savesOf(b.name);
-      return optRow("Which save", optSelect("save", [[0, saves.length ? `Its newest save (${whole(saves[0])} steps)` : "It has no save yet"], ...saves.slice(1).map(s => [s, `Save at ${whole(s)} steps`])], "Which save"))
+      return optRow("Which save", optSelect("save", [[0, saves.length ? `Its newest save (${saveName(saves[0], b.name)})` : "It has no save yet"], ...saves.slice(1).map(s => [s, `Save at ${saveName(s, b.name)}`])], "Which save"))
         + optRow("Situations", optSeg("situations", [[128, "128"], [512, "512"], [2048, "2,048"]]), "For each drill. More make the scores steadier and take longer.")
         + optRow("How it plays", optCheck("as_bot", "As the RLBot bot does: always its likeliest action"), "Left off, it picks as it does in training, with some randomness.");
     },
@@ -253,7 +294,7 @@ const TOOL_FORMS = {
     about: b => {
       const made = S.tools && S.tools.rlbot;
       return `<p>Turns <b>${esc(b.name)}</b>'s newest save${b.newest_save != null ? ` (${whole(b.newest_save)} steps)` : ""} into a folder RLBot can play in a real match: the trained policy, the bot program that plays it and a short README. It takes a few seconds.</p>
-        ${made && !rlbotMade(S.tools) ? "<p>Its folder is there, but the bot program is missing, so it cannot play yet. Make it again.</p>" : made ? `<p>Its RLBot bot is already made${made.steps != null ? `, from the save at ${whole(made.steps)} steps` : ""}. Making it again puts the newest save in; its car design is kept.</p><p>To play it:</p>${rlbotStepsHTML(made.name, made.folder)}<div class="row"><button type="button" class="btn small" data-act="tool-folder">Open folder</button></div>` : ""}`;
+        ${made && !rlbotMade(S.tools) ? `<div class="banner bad">${esc(made.problem || "Its folder is there, but the bot program is missing, so it cannot play yet.")} Making it again puts that right.</div>` : made ? `<p>Its RLBot bot is already made${made.steps != null ? `, from the save at ${whole(made.steps)} steps` : ""}. Making it again puts the newest save in; its car design is kept.</p><p><b>Play against it</b>, on the bot's page, does all of this by itself. From RLBot's own window:</p>${rlbotStepsHTML(made.name, made.folder)}<div class="row"><button type="button" class="btn small" data-act="tool-folder">Open folder</button></div>` : ""}`;
     },
     load: b => call("loadout_choices", b.name),
     fields: b => optRow("Name RLBot shows", optText("bot_name", b.name, "Name RLBot shows"), "Up to 40 characters. Left as the bot's own name unless you change it.") + carHTML(),
@@ -261,29 +302,32 @@ const TOOL_FORMS = {
       if (!r || !r.written) return noResultHTML();
       return `<h3 class="verdict">${r.program ? "The RLBot bot is ready." : "It cannot play yet."}</h3>
         ${r.program ? rlbotStepsHTML(st.shown, r.folder) : troubleHTML({ why: r.missing, details: r.details, actions: r.actions }, { key: "export" })}
-        <div class="row"><button type="button" class="btn small strong" data-act="tool-folder">Open folder</button>${r.program ? '<button type="button" class="btn small" data-go="rlbot">Open RLBot</button>' : ""}</div>`;
+        <div class="row"><button type="button" class="btn small strong" data-act="tool-folder">Open folder</button>${r.program ? '<button type="button" class="btn small" data-act="match">Play against it</button>' : ""}</div>`;
     },
   },
   pack: {
-    title: b => `Pack ${b.name} for another computer`,
+    title: b => `Pack ${b.name} into one file`,
     go: "Pack it",
-    defaults: () => ({ all_saves: false, meshes: false }),
-    about: b => `<p>Puts <b>${esc(b.name)}</b> into one file in the <span class="mono">packs</span> folder: its settings, its newest save and what it needs to carry on training on another computer. There, on NitroLearn's Bots page, <b>Add a packed bot…</b> adds it; to bring it back, pack it there and add it here the same way.</p><p class="muted">The logs of what ran on this PC stay here: they name its folders.</p>`,
-    fields: () => optRow("Saves", optCheck("all_saves", "Every save, not only the newest (a bigger file)"))
-      + optRow("Arena", optCheck("meshes", "Include the arena files (collision meshes)"), "Left out, the other computer uses its own, which NitroLearn's installer downloads. They are Rocket League's game files: include them only for your own computers, and never share a pack that has them."),
+    anew: true,  // a pack looked at already is not today's bot: opened again, it asks again
+    defaults: () => ({ who: "mine", all_saves: false, meshes: false }),
+    about: b => `<p>One file with <b>${esc(b.name)}</b>: its settings, its newest save and all it needs to train on, on your other PC or a friend's. There, open NitroLearn and press Add a packed bot on the Bots page. A friend who only wants to play against it, without NitroLearn, needs <button type="button" class="more" data-tool="export">Make RLBot bot</button> instead.</p><p class="muted">The logs of what ran on this PC stay here, and the file names none of your folders.</p>`,
+    fields: () => optRow("Who is it for?", optSeg("who", [["mine", "My other PC"], ["others", "Someone else"]]),
+      S.tool.options.who === "others" ? "Your notes and the arena files stay here. Its rewards and settings go along." : "Your notes go along too.")
+      + optRow("Saves", optCheck("all_saves", "Every save, not only the newest (a bigger file)"))
+      + (S.tool.options.who === "others" ? "" : optRow("Arena", optCheck("meshes", "Include the arena files"), "Left out, the other PC gets its own. They are Rocket League's game files: for your own PCs only.")),
     result: r => {
       if (!r) return noResultHTML();
-      return `<h3 class="verdict">Packed.</h3><div class="row"><span class="mono path">${esc(r.file)}</span></div>${(r.notes || []).map(n => `<p class="muted">${esc(n)}</p>`).join("")}<p>Copy this file to the other computer. There, on NitroLearn's Bots page, press <b>Add a packed bot…</b> and pick it.</p><div class="row"><button type="button" class="btn small strong" data-act="tool-folder">Open the packs folder</button><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(r.file)}">Copy file path</button></div>`;
+      return `<h3 class="verdict">Packed${r.bytes ? `: ${gigabytes(Math.max(r.bytes, 1e6))}` : ""}.</h3><div class="row"><span class="mono path">${esc(r.file)}</span></div>${(r.notes || []).map(n => `<p class="muted">${esc(n)}</p>`).join("")}<p>Take this file to the other PC, or send it. There, on NitroLearn's Bots page, press <b>Add a packed bot</b> and pick it.</p><div class="row"><button type="button" class="btn small strong" data-act="tool-folder">Open the packs folder</button><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(r.file)}">Copy file path</button></div>`;
     },
   },
 };
 // How to play the bot in RLBot, step by step; `folder` with a button that copies it.
 function rlbotStepsHTML(name, folder) {
-  return `<ol class="plain"><li>Open RLBot.</li><li>Add this folder as a bot folder. The bot shows as <b>${esc(name)}</b>.<div class="row"><span class="mono path">${esc(folder)}</span><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(folder)}">Copy folder path</button></div><span class="muted">RLBot's folder picker may not show hidden folders such as AppData: copy the path and paste it there.</span></li><li>Put it in a match and start, with Rocket League running.</li></ol>`;
+  return `<ol class="plain"><li>Open RLBot.</li><li>Add this folder as a bot folder. The bot shows as <b>${esc(name)}</b>.<div class="row"><span class="mono path">${esc(folder)}</span><button type="button" class="btn small" data-act="tool-copy-path" data-path="${esc(folder)}">Copy folder path</button></div><span class="muted">RLBot's folder picker may not show hidden folders such as AppData: copy the path and paste it there.</span></li><li>Put it in a match and start. RLBot opens Rocket League itself: close it first if it is open.</li></ol>`;
 }
 function noResultHTML() { return '<p>It ended without a result this page can read. The Console tab has everything it said.</p>'; }
 // Which options change what the form offers (it is drawn anew).
-const TOOL_REDRAWS = ["opponent", "on", "widen", "points", "seeds", "repeats", "new_name"];
+const TOOL_REDRAWS = ["opponent", "on", "widen", "points", "seeds", "repeats", "new_name", "versus", "size", "launcher", "who"];
 
 // ---------- the dialog ----------
 // S.tool: the open tool's id, bot, options, and what Python said of them (ready, blocked, error); `view` is
@@ -305,7 +349,8 @@ function toolModal(id) {
       if (id === "ab" && !S.tool.options.b) S.tool.options.b = (choices.files.find(f => !f.broken && f.id !== S.tool.options.a) || {}).id || "";
     }
     if (!state.error && state.state !== "none") {
-      S.toolStates[key] = state; S.tool.view = "run";
+      S.toolStates[key] = state;
+      if (state.state === "running" || !(S.tool.fresh || (form.anew && S.toolSeen[key]))) S.tool.view = "run";
       if (state.state === "running") followTool(b.name, id);
     }
     drawTool(); askCommand();
@@ -325,17 +370,19 @@ function drawTool() {
       if (S.toolNote && S.toolNote.bot === t.bot && S.toolNote.kind === t.id) { S.toolNote = null; updateHead(); }
       redrawTools();
     }
-    foot = `<button type="button" class="btn" data-close="1">Close</button>${ended ? `<button type="button" class="btn" data-act="tool-again">${st.state === "stopped" && t.id === "ab" ? "Carry it on or change it" : "Run it again"}</button>` : ["export", "pack", "surgery", "settings"].includes(t.id) ? "" : '<button type="button" class="btn danger" data-act="tool-stop">Stop it</button>'}`;
+    foot = `<button type="button" class="btn" data-close="1">Close</button>${ended ? `<button type="button" class="btn" data-act="tool-again">${st.state === "stopped" && t.id === "ab" ? "Carry it on or change it" : form.again || "Run it again"}</button>` : ["export", "pack", "surgery", "settings"].includes(t.id) ? "" : `<button type="button" class="btn danger" data-act="tool-stop">${esc(form.stopWord || "Stop it")}</button>`}`;
   } else {
     const cannot = t.error || t.blocked;
     body = `<div class="tool-about">${form.about(b)}</div><div class="opts">${form.fields(b)}</div>
+      ${t.pauses && !cannot ? `<div class="banner" id="tool-pauses" role="status"><b>${esc(b.name)} is training.</b> It saves and stops for this, and carries on by itself afterwards.</div>` : ""}
       ${cannot ? `<div class="banner ${t.error ? "bad" : "warn"}" id="tool-cannot" role="status">${esc(tidy(cannot))}</div>` : ""}`;
-    foot = `<button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" data-act="tool-go" ${cannot || !t.ready ? "disabled" : ""}>${esc(form.go)}</button>`;
+    foot = `<button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" data-act="tool-go" ${cannot || !t.ready ? "disabled" : ""}>${t.pauses && !cannot ? "Pause it and " + esc(form.go.toLowerCase()) : esc(form.go)}</button>`;
   }
   keepFocus(() => put($("#tool-body"), body));
   put($("#tool-foot"), foot);
 }
 function toolRunHTML(form, st) {
+  if (form.run) return form.run(st);  // it shows its own running, stopped and failed
   const took = duration(st.seconds) === "0 min" ? Math.max(1, Math.round(st.seconds)) + " s" : duration(st.seconds);
   if (st.state === "running") {
     const p = st.progress;
@@ -352,14 +399,16 @@ function toolRunHTML(form, st) {
   }
   return `<div class="tool-result" id="tool-result">${form.result(st.result, st)}</div><p class="muted">Took ${took}.</p>`;
 }
+// Its options as asked for, the name of a bot it makes as a bot's name is written.
+function toolOptions(t) { return Object.assign({}, t.options, t.options.new_name && { new_name: unspaced(t.options.new_name) }); }
 // Whether the tool can start with the options now, and why not (asked after each change).
 async function askCommand() {
   const t = S.tool;
   if (!t || t.view !== "form") return;
   const seq = ++t.seq;
-  const out = await call("tool_command", t.bot, t.id, t.options);
+  const out = await call("tool_command", t.bot, t.id, toolOptions(t));
   if (S.tool !== t || t.seq !== seq) return;
-  t.error = out.error || ""; t.blocked = out.blocked || "";
+  t.error = out.error || ""; t.blocked = out.blocked || ""; t.pauses = !!out.pauses;
   t.ready = !out.error;
   drawTool();
 }
@@ -378,7 +427,6 @@ on("change", el => {
 on("input", el => {
   if (el.dataset && el.dataset.opt && S.tool && el.type === "text") { S.tool.options[el.dataset.opt] = el.value; if (TOOL_REDRAWS.includes(el.dataset.opt)) drawTool(); askCommand(); }
 });
-["points", "situations", "widen", "seeds", "repeats"].forEach(key => { SEGS["opt-" + key] = value => setOpt(key, Number(value)); });
 
 // Follows a tool's run until it ends: the open dialog shows it; with the dialog closed, a note on the bot's
 // page and a toast say it is done.
@@ -386,14 +434,15 @@ async function followTool(bot, id) {
   const key = toolKey(bot, id);
   if (S.toolFollowed[key]) return;
   S.toolFollowed[key] = true;
+  const since = performance.now();
   try {
     for (;;) {
-      const st = await call("tool_state", bot, id);
+      const asked = performance.now(), st = await call("tool_state", bot, id), took = performance.now() - asked;
       if (st.error || st.state === "none") return;
       S.toolStates[key] = st;
       if (toolOpen(bot, id)) drawTool();
       if (st.state !== "running") return toolEnded(bot, id, st);
-      await new Promise(r => setTimeout(r, 2000));
+      await lookAgain(since, took);
     }
   } finally { delete S.toolFollowed[key]; }
 }
@@ -411,11 +460,15 @@ async function toolEnded(bot, id, st) {
     toast(bad ? `${name} of ${bot} did not work: the reason is on its page.` : `${name} of ${bot} is done.`, bad);
   }
   await loadHome();
-  if (S.view === "bot" && S.bot === bot) { await refreshBot(); updateHead(); redrawTools(); }
+  if (S.view !== "bot" || S.bot !== bot) return;
+  await refreshBot(); updateHead(); redrawTools();
+  if (toolOpen(bot, id)) drawTool();  // its result may show what the page only knows now
+  if (S.measured) S.measured.key = "";
+  if (S.tab === "overview") { loadMeasured(); loadCoach(); if (S.lately) S.lately.key = ""; loadLately(); }  // what it measured, also under its open dialog
 }
 ACTIONS["tool-go"] = async () => {
   const t = S.tool, key = toolKey(t.bot, t.id);
-  const out = await call("tool_start", t.bot, t.id, t.options);
+  const out = await call("tool_start", t.bot, t.id, Object.assign(toolOptions(t), t.pauses && { pause: true }));
   if (S.tool !== t) return;
   if (out.error) { t.error = out.error; if (out.actions || out.details) toast(out, true); return drawTool(); }
   S.toolSeen[key] = true;
@@ -427,6 +480,12 @@ ACTIONS["tool-go"] = async () => {
 };
 ACTIONS["tool-again"] = async () => { S.tool.view = "form"; S.tool.error = ""; drawTool(); return askCommand(); };
 ACTIONS["tool-stop"] = async () => { const out = await call("tool_stop", S.tool.bot, S.tool.id); if (out.error) toast(out, true); return; };
+ACTIONS["tool-choose"] = async el => {
+  const t = S.tool, out = await call("choose_replay_folder");
+  if (out.error) return toast(out, true);
+  if (out.folder && S.tool === t) setOpt(el.dataset.key, out.folder);
+};
+ACTIONS["tool-more"] = () => { S.tool.more = !S.tool.more; drawTool(); };
 ACTIONS["tool-copy-path"] = async el => toast(await copyText(el.dataset.path) ? "Copied: " + el.dataset.path : "Copying is not allowed here: select the path and press Ctrl+C.", false);
 ACTIONS["tool-made"] = async el => { closeModal(); await loadHome(); return openBot(el.dataset.made); };
 ACTIONS["tool-folder"] = async () => {

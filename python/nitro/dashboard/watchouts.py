@@ -5,11 +5,33 @@ Warnings only: nothing here stops or changes the bot, or goes back to a save."""
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, TypeVar
 
-from nitro import decline, ending, farming, pc_notices
+from nitro import decline, ending, farming, pc_notices, pc_state, strength
 from nitro.dashboard import bots, describe
 from nitro.runs import RunFolder
+
+T = TypeVar("T")
+_READ: dict[
+    Path, tuple[tuple[int, int, int], Any]
+] = {}  # a file of a bot -> (it as it was read, what it says)
+
+
+def _once(file: Path, read: Callable[[], T]) -> T:
+    """What `read` makes of `file`, worked out again only when the file changed: a long run's checks are
+    thousands of lines, and an open page asks every 5 seconds. Not to be changed by who gets it."""
+    try:
+        stat = file.stat()
+        mark = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return read()
+    known = _READ.get(file)
+    if known is None or known[0] != mark:
+        known = _READ[file] = (mark, read())
+    found: T = known[1]
+    return found
 
 
 def view(folder: RunFolder) -> list[dict[str, str]]:
@@ -25,10 +47,9 @@ def view(folder: RunFolder) -> list[dict[str, str]]:
         }
         for kind, one in ending.mishaps(folder.root).items()
     ]
-    if (held := _held_back(folder)) is not None:
-        out.append(held)
-    saves = {int(p.name) for p in folder.complete_checkpoints()}
-    if (rated := decline.rating_drop(folder.root)) is not None:
+    out += [said for said in (_on_battery(folder), _held_back(folder)) if said is not None]
+    saves = {int(p.name) for p in bots.saves_of(folder)}
+    if (rated := _once(folder.root / strength.FILE, lambda: decline.rating_drop(folder.root))) is not None:
         now, best = rated.now, rated.best
         said = (
             f"Its strength rating against its own anchors was {now.value:.0f} at {_steps(now)}; its best was "
@@ -64,6 +85,22 @@ _PC = {
 }
 
 
+def _on_battery(folder: RunFolder) -> dict[str, str] | None:
+    """A laptop without its charger while the bot trains: slower, and it goes to sleep in the middle."""
+    power = pc_state.power()
+    if not power.on_battery or bots.running(folder) is None:
+        return None
+    left = f" ({power.percent}% left)" if power.percent is not None else ""
+    return {
+        "id": f"battery:{time.time() // 86400:.0f}",  # closed for today, not for good
+        "kind": "battery",
+        "title": "This PC runs on its battery",
+        "text": f"Training empties it fast{left}, most laptops are slower without the charger, and when the "
+        "PC goes to sleep the bot stops learning.",
+        "advice": "Plug in the charger.",
+    }
+
+
 def _held_back(folder: RunFolder) -> dict[str, str] | None:
     """The newest warning about this PC from the training going on now."""
     kept = pc_notices.read(folder.root)
@@ -91,7 +128,7 @@ def _farming(found: dict[str, Any]) -> dict[str, str]:
         ),
         "advice": (
             "Watch it play. If it plays for those rewards and not for goals, lower their weight (Rewards "
-            "tab), or carry on from a save made before."
+            "tab), or go back to a save made before (Saves, beside the charts)."
         ),
     }
 
@@ -101,11 +138,13 @@ def _steps(check: decline.Check) -> str:
 
 
 def _worse(what: str, drop: decline.Drop, said: str, saves: set[int]) -> dict[str, str]:
-    kept = "is still there" if drop.best.steps in saves else "is no longer kept"
+    there = drop.best.steps in saves
+    kept = "is still there" if there else "is no longer kept"
     return {
         "id": f"{what}:{drop.best.steps}:{drop.now.steps}",
         "kind": "worse",
         "title": "It plays worse than it did",
         "text": f"{said} That is more than luck explains. The save it was best at {kept}.",
-        "advice": f"See what changed after {_steps(drop.best)}: the charts' dashed lines mark your changes.",
+        "advice": f"See what changed after {_steps(drop.best)}: the charts' dashed lines mark your changes."
+        + (" You can go back to it (Saves, beside the charts)." if there else ""),
     }

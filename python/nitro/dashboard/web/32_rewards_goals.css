@@ -1,0 +1,7 @@
+.teach-amount { gap: 12px; align-items: center; flex-wrap: wrap; }
+.teach { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; padding: 12px 4px; border-bottom: 1px solid var(--rule); }
+.teach-what { display: flex; flex-direction: column; gap: 3px; }
+.teach-what > .tag { align-self: flex-start; }
+.teach .about { font-size: 13px; color: var(--dim); }
+.teach-go { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+@media (max-width: 700px) { .teach { grid-template-columns: minmax(0, 1fr); } .teach-go { flex-direction: row; align-items: center; } }

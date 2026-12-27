@@ -33,7 +33,17 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from nitro import __version__, ending, pc_notices, rebuild, tracking
+from nitro import (
+    __version__,
+    ending,
+    goback,
+    measured,
+    pc_notices,
+    rebuild,
+    rlbot_match,
+    timeline,
+    tracking,
+)
 from nitro.config.loader import ConfigError, parse_toml
 from nitro.config.rewards import Custom, custom_kinds
 from nitro.config.schema import NitroConfig
@@ -48,8 +58,10 @@ FORMAT = 1
 SUFFIX = ".nitropack.zip"
 MANIFEST = "pack.json"
 SETTINGS_FILES = "settings-files"  # in an unpacked run folder: the files its settings read
+NOTES = "notes.json"  # what its owner wrote about the bot
 REPLACED = ".replaced"  # in the runs folder: runs an unpack with `replace` set aside
 RUST = Path("my-settings") / "rust"  # where an unpack puts the source of the bot's own Rust rewards
+KEPT = "settings_kept.jsonl"  # nitro.dashboard.settings_kept.FILE: the bot's earlier settings files
 WANDB = "wandb_run.json"  # nitro.tracking.STATE_FILE: which W&B run the bot reports to
 # Not packed: what belongs to this computer only (a live window's page holds the arena's meshes, which
 # travel in a pack only when asked for; kept recordings of games are for watching here; "cards" holds a run
@@ -67,14 +79,19 @@ _SKIPPED = {
     "cards",
     "wandb",
     "emblem.json",
+    goback.FOLDER,
     "watched.json",
+    "tool_running.json",
     ending.FILE,
     ending.MISHAPS,
     pc_notices.FILE,
+    *rlbot_match.FILES,
+    timeline.FILE,
     *_LOGS,
     *KEEPER_FILES,
 }  # emblem.json: nitro.dashboard.livery.AUTO, the emblem picked among the bots here (another computer picks
-# its own); watched.json: nitro.dashboard.watching.WATCHED, when one was watched here
+# its own); watched.json: nitro.dashboard.watching.WATCHED, when one was watched here;
+# tool_running.json: nitro.dashboard.tools.LEFT
 # The note on a pack whose settings' defaults are not all this NitroLearn's.
 OTHER_CODE = (
     "the pack was made by a different version of NitroLearn: some settings' defaults may differ here. "
@@ -326,12 +343,19 @@ def _files_of(folder: Path) -> list[Path]:
 
 
 def pack(
-    run: Path, out: Path | None = None, all_saves: bool = False, meshes: bool = False
+    run: Path,
+    out: Path | None = None,
+    all_saves: bool = False,
+    meshes: bool = False,
+    for_others: bool = False,
 ) -> tuple[Path, list[str]]:
     """Packs the run folder `run` into one zip (default: `<name>-<date-time>.nitropack.zip` in the current
     folder; an existing file is never replaced), with the arena meshes only when `meshes` is on; returns
-    its path and notes on what it did not carry."""
+    its path and notes on what it did not carry. `for_others`: one to give away, without your notes
+    and never with the arena files, which are Rocket League's."""
     from nitro.dashboard.bots import running
+
+    meshes = meshes and not for_others
 
     folder = RunFolder(run)
     if not folder.info.is_file():
@@ -339,6 +363,8 @@ def pack(
     if running(folder) is not None:
         raise PackError(f"{run.name} is training: stop it first, so the pack holds its newest save")
     info = json.loads(folder.info.read_text(encoding="utf-8"))
+    if cut_short := goback.unfinished(run):
+        raise PackError(f"{cut_short}: finish it first (the Saves list on {run.name}'s page, or start it)")
     saves = folder.complete_checkpoints()
     config = folder.load_settings()
     if not saves and config.start_from.source:
@@ -365,6 +391,10 @@ def pack(
         left = len(saves) - len(kept)
         how = "" if in_window() else " (--all-saves packs every save)"
         notes.append(f"{left} older save{'s' if left != 1 else ''} left out{how}")
+    if aside := goback.stretches(run):
+        size = _size(_files_of(run / goback.FOLDER))
+        what = "1 stretch" if len(aside) == 1 else f"{len(aside)} stretches"
+        notes.append(f"{what} of training set aside by going back ({size}) left out: it stays here")
     if offline := len(tracking.offline_runs(run)):
         sessions = (
             "1 W&B session kept offline stays"
@@ -398,6 +428,8 @@ def pack(
         "meshes": bool(arena_files),
         "notes": here.value(notes),
     }
+    if for_others and (run / NOTES).is_file():
+        notes.append("your notes are left out")
     partial = out.with_name(out.name + ".partial")
     spare = out.with_name(out.name + ".save")  # a save written anew without this computer's folders
     try:
@@ -406,6 +438,8 @@ def pack(
                 inside = path.relative_to(run)
                 name = f"run/{inside.as_posix()}"
                 if inside.parts[0] in _SKIPPED or path.name.endswith(".partial"):
+                    continue
+                if for_others and inside.as_posix() in (NOTES, measured.FILE):  # it names your other bots
                     continue
                 if _plain(inside.as_posix()) is None:  # every unpack would refuse the pack
                     notes.append(f"{inside.as_posix()} left out: a name with : or \\ cannot travel")
@@ -421,6 +455,8 @@ def pack(
                     spare.unlink(missing_ok=True)
                 elif path.suffix == ".toml":
                     zipped.writestr(name, _carried_settings(path.read_text(encoding="utf-8-sig"), here))
+                elif inside == Path(KEPT):
+                    zipped.writestr(name, _carried_states(path, here))
                 elif path.suffix in _TEXTS:
                     zipped.writestr(name, _carried_text(path.read_bytes(), path.suffix, here))
                 else:
@@ -516,6 +552,18 @@ def _carried_text(data: bytes, suffix: str, here: _Here) -> bytes:
     return data if carried is text else carried.encode("utf-8")
 
 
+def _carried_states(path: Path, here: _Here) -> str:
+    """The bot's earlier settings files (`KEPT`), each as `_carried_settings` gives the one it has now; one
+    that cannot be read, or carried, is left out."""
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        with contextlib.suppress(ValueError, TypeError, KeyError):  # a PackError is a ValueError
+            state = json.loads(line)
+            text = _carried_settings(state.pop("text"), here)
+            lines.append(json.dumps(here.value(state) | {"text": text}, separators=(",", ":")) + "\n")
+    return "".join(lines)
+
+
 def _carried_settings(text: str, here: _Here) -> str:
     """The bot's settings file with every full path in its tables (the meshes, the replays copied once)
     as `here.path` gives it, wherever the file names it, and any other folder of this computer `here`
@@ -561,6 +609,7 @@ class Unpacked:
     folder: Path
     notes: list[str]
     rust: list[Path]  # the bot's own Rust rewards added here: build them in before it trains
+    replaced: Path | None = None  # with `replace`: where the bot that was here is kept
 
 
 # What a damaged zip raises: also a part that says it is packed another way, or encrypted (RuntimeError).
@@ -641,12 +690,15 @@ def unpack(
     replace: bool = False,
     project: Path | None = None,
     meshes: Path | None = None,
+    shipped: bool = False,
 ) -> Unpacked:
     """Unpacks `archive` into the runs folder `runs` as bot `name` (default: its own name). `project` is
     NitroLearn's folder (its my-settings); `meshes` the collision meshes the bot uses here
-    (default: the project's)."""
+    (default: the project's). `shipped`: the pack came with this NitroLearn, so its version is not
+    compared."""
     from nitro.dashboard.bots import running
 
+    aside: Path | None = None
     project = project or ROOT
     meshes = meshes or project / "collision_meshes"
     with _open(archive) as zipped:
@@ -656,7 +708,7 @@ def unpack(
                 f"{archive.name} was packed by another version of NitroLearn. Update NitroLearn on both "
                 "computers, then pack it again"
             )
-        if _version(found["nitro_version"]) > _version(__version__):
+        if not shipped and _version(found["nitro_version"]) > _version(__version__):
             raise PackError(
                 f"This bot was packed with NitroLearn {found['nitro_version']}, newer than this one "
                 f"({__version__}). {UPDATE_FIRST}"
@@ -724,7 +776,7 @@ def unpack(
         rust, more = _add_rust(zipped, found["rust"], project, target / "rust")
         notes += more
     notes += _replay_folders_gone(target)
-    return Unpacked(target, notes, rust)
+    return Unpacked(target, notes, rust, aside)
 
 
 def _same_code(zipped: zipfile.ZipFile, found: dict[str, Any]) -> list[str]:

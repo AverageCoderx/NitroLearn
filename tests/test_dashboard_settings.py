@@ -149,14 +149,18 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
 
             # Basics first, by plain titles, the name in the file under each.
             tab.wait_for_selector("[data-setgroup=basics][aria-current=true]")
-            assert tab.locator("#set-groups .set-group .t").all_text_contents() == [
-                group.title for group in layout.GROUPS
-            ]
-            assert tab.locator("#set-main .setting").count() == len(layout.BASICS)
-            assert tab.text_content("[data-setgroup=basics] .n") == str(len(layout.BASICS))
+            basic = {place.group for place in layout.SETTINGS.values() if place.level == "basic"} | {"basics"}
+            assert tab.locator("#set-groups .set-group:not(.page) .t").all_text_contents() == [
+                group.title for group in layout.GROUPS if group.id in basic
+            ], "a group that would be empty is not listed"
+            count = len(layout.BASICS) - 1  # the share of games against past versions: self-play is off
+            assert tab.locator("#set-main .setting").count() == count
+            assert tab.locator("[data-item='selfplay.past_share']").count() == 0
+            assert tab.text_content("[data-setgroup=basics] .n") == str(count)
             row = "[data-item='env.num_arenas']"
             assert tab.text_content(f"{row} .name").startswith("Games played at once")
             assert tab.text_content(f"{row} .path") == "env.num_arenas"
+            assert not tab.is_visible(f"{row} .path"), "the file's name is for Show advanced"
             assert tab.locator("#f-env-num_arenas").input_value() == "64"
 
             # Basic hides the advanced rows; the switch shows them and is remembered.
@@ -195,7 +199,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             tab.fill("#settings-search", "for keeping options open")
             tab.wait_for_selector("[data-item='ppo.entropy']")
             tab.fill("#settings-search", "no such setting anywhere")
-            tab.wait_for_selector("#set-main >> text=No setting matches that search.")
+            tab.wait_for_selector("#set-main >> text=No setting matches")
             tab.click("[data-setgroup=games]")
             assert tab.input_value("#settings-search") == "", "picking a group ends the search"
             tab.wait_for_selector("[data-item='env.team_size']")
@@ -215,6 +219,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
 
             # The automatic nerd explanation of a number, with its line in the file and the two commands.
             row = "[data-item='ppo.policy_lr']"
+            tab.click(f"{row} [data-help]")
             tab.click(f"{row} [data-nerd]")
             facts = tab.text_content(f"{row} .nerd .facts")
             for said in (
@@ -235,6 +240,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
 
             # A written text (guide.NERD) shows above the facts, its fenced lines as a block to copy.
             row = "[data-item='ppo.value_lr']"
+            tab.click(f"{row} [data-help]")
             tab.click(f"{row} [data-nerd]")
             assert "Why it matters: the step size of the optimizer." in tab.text_content(f"{row} .nerd-text")
             assert "Keep it small." in tab.text_content(f"{row} .nerd-text")
@@ -247,12 +253,14 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             # A choice, and a setting that is fixed once the bot has a save.
             tab.click("[data-setgroup=network]")
             row = "[data-item='model.init']"
+            tab.click(f"{row} [data-help]")
             tab.click(f"{row} [data-nerd]")
             assert "One of its choices" in tab.text_content(f"{row} .facts")
             assert "orthogonal, pytorch" in tab.text_content(f"{row} .facts")
             assert tab.text_content(f"{row} .nerd pre >> nth=0") == '[model]\ninit = "orthogonal"'
             row = "[data-item='model.policy']"
             assert tab.text_content(f"{row} .tag").strip() == "Fixed" and tab.is_disabled("#f-model-policy")
+            tab.click(f"{row} [data-help]")
             tab.click(f"{row} [data-nerd]")
             assert "Fixed: this bot has a save" in tab.text_content(f"{row} .facts")
             assert "A list of numbers" in tab.text_content(f"{row} .facts")
@@ -262,6 +270,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             tab.click("[data-setgroup=network]")
             assert tab.text_content(f"{row} .tag").strip() == "Fixed once it has a save"
             assert not tab.is_disabled("#f-model-policy")
+            tab.click(f"{row} [data-help]")
             tab.click(f"{row} [data-nerd]")
             assert "Until the bot's first save" in tab.text_content(f"{row} .facts")
             # Self-play does not fit this bot's two games: switching it on is refused, saying what to change.
@@ -314,9 +323,11 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             tab.click(f"{row} [data-undo]")
             tab.wait_for_selector(f"{row}:not(.changed)")
             assert "ppo.policy_lr" not in api.bot("shown")["pending"]
-            tab.click(f"{row} [data-noteopen]")
+            if tab.locator(f"{row} textarea").count() == 0:
+                tab.click(f"{row} [data-help]")
             tab.fill(f"{row} textarea", "halve it later")
-            tab.click(f"{row} [data-savenote]")
+            tab.wait_for_selector(f"{row} .note-state:text-is('Saved')")  # by itself
+            tab.click(f"{row} [data-help]")
             tab.wait_for_selector(f"{row} .notetext >> text=halve it later")
             assert api.bot("shown")["notes"]["setting:ppo.policy_lr"] == "halve it later"
             tab.fill("#f-env-num_arenas", "128")
@@ -342,6 +353,7 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             tab.click("[data-tab=rewards]")
             tab.wait_for_selector("[data-reward='1']")
             card = "[data-reward='0']"
+            tab.click(f"{card} [data-rwabout]")
             tab.click(f"{card} [data-rwnerd]")
             assert "Pays 1 on a touch." in tab.text_content(f"{card} .nerd-text")
             assert "touch_ball, in a [[rewards]] block" in tab.text_content(f"{card} .facts")
@@ -351,8 +363,9 @@ def test_the_settings_tab_in_the_page(tmp_path: Path, monkeypatch: pytest.Monkey
             )
             assert tab.locator(f"{card} .nerd pre").count() == 1, "the file's block, and no command"
             card = "[data-reward='1']"
+            tab.click(f"{card} [data-rwabout]")
             tab.click(f"{card} [data-rwnerd]")
-            assert tab.locator(f"{card} .nerd-text").count() == 0, "no written text: the facts alone"
+            assert "hitting the ball hard" in tab.text_content(f"{card} .nerd-text"), "the reward's own text"
             facts = tab.text_content(f"{card} .facts")
             assert "min_speed_kph" in facts and "default 20.0" in facts and "0 or more" in facts
             assert tab.text_content(f"{card} .nerd pre >> nth=0") == (
@@ -653,8 +666,9 @@ def test_the_about_block_and_the_resources_sections_in_the_page(tmp_path: Path) 
             titles = tab.locator("#main .set-nav .set-group .t").all_text_contents()
             assert titles == [
                 *(
-                    "Converted replays",
+                    "Teach a bot with replays",
                     "Download replays",
+                    "Converted replays",
                     "Settings files",
                     "Reward sets",
                     "Your Rust files",

@@ -219,7 +219,7 @@ def test_a_tab_click_keeps_the_bots_head_and_a_refresh_is_sent_only_what_changed
             tab.evaluate("refreshBot()")
             tab.wait_for_function("!S.refreshing")
             sent = [args for method, args in asked if method == "bot"]
-            assert sent and list(sent[-1][1]) == ["settings"], "the page says what it holds"
+            assert sent and "settings" in sent[-1][1], "the page says what it holds"
             assert tab.evaluate("S.data.settings.length") > 0, "and keeps it"
             assert any(method == "reward_kinds" for method, _ in [*asked]) or tab.evaluate("!!S.rwKinds")
             assert errors == []

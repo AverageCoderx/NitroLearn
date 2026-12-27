@@ -12,7 +12,7 @@
 //! ahead; `--meshes` (a folder of collision meshes) lets the bot predict the ball itself when RLBot sends
 //! none. Without either it coasts and says so.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 
@@ -25,6 +25,20 @@ use rlbot::flat::{
     BallPrediction, ControllableInfo, FieldInfo, GamePacket, MatchConfiguration, PlayerInput,
 };
 use rlbot::util::{AgentEnvironment, PacketQueue};
+
+/// Prints a line, and keeps it in the bot's folder (`nitro_bot::said`).
+macro_rules! say {
+    ($($text:tt)*) => {
+        nitro_bot::said::say(&format!($($text)*))
+    };
+}
+
+/// The same for what went wrong.
+macro_rules! complain {
+    ($($text:tt)*) => {
+        nitro_bot::said::complain(&format!($($text)*))
+    };
+}
 
 struct Settings {
     policy: PathBuf,
@@ -91,8 +105,8 @@ impl BotAgent for Agent {
             bot
         });
         match &bot {
-            Ok(_) => println!("nitro_bot: car {} ready.", controllable.index),
-            Err(problem) => println!(
+            Ok(_) => say!("nitro_bot: car {} ready.", controllable.index),
+            Err(problem) => say!(
                 "nitro_bot: car {} cannot play: {problem}",
                 controllable.index
             ),
@@ -125,13 +139,16 @@ impl Drop for Agent {
     fn drop(&mut self) {
         if let Some(bot) = &self.bot {
             let stats = bot.rhythm_stats();
-            println!(
+            say!(
                 "nitro_bot: car {}: {} decisions, {} late (dropped packets), {} missed.",
-                self.index, stats.decisions, stats.late, stats.missed
+                self.index,
+                stats.decisions,
+                stats.late,
+                stats.missed
             );
             let times = bot.decision_times();
             if times.decisions > 0 {
-                println!(
+                say!(
                     "nitro_bot: car {}: deciding took {:.1} ms on average, {:.1} ms at most; {} of {} slower \
                      than the {:.1} ms the action delay leaves (those acted late); {} packets waited for a \
                      decision; {} decisions shared a pass with another car.",
@@ -211,14 +228,44 @@ fn parse_args() -> Result<Settings, String> {
     })
 }
 
+/// rlbot 0.6.0 panics "channel recv failed" in a bot's thread when RLBot closes the connection without a
+/// disconnect signal: teardown only. Say so in one line; every other panic keeps the default report.
+fn is_rlbot_teardown(message: Option<&str>, file: &str) -> bool {
+    let file = file.replace('\\', "/");
+    message == Some("channel recv failed")
+        && (file.contains("rlbot") || file.ends_with("agents/bot.rs"))
+}
+
+fn quiet_rlbot_teardown() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        let file = info.location().map_or("", |at| at.file());
+        if is_rlbot_teardown(message, file) {
+            complain!("nitro_bot: RLBot closed the connection; this bot stops.");
+        } else {
+            nitro_bot::said::note(&format!("nitro_bot: stopped by a fault: {info}"));
+            default(info);
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    if AgentEnvironment::from_env().agent_id.is_some() {
+        nitro_bot::said::keep(Path::new(nitro_bot::said::FILE)); // RLBot runs it from the bot's folder
+    }
+    quiet_rlbot_teardown();
     let settings = match parse_args() {
         Ok(settings) => settings,
         Err(problem) => {
             if !problem.is_empty() {
-                eprintln!("nitro_bot: {problem}");
+                complain!("nitro_bot: {problem}");
             }
-            eprintln!(
+            complain!(
                 "usage: nitro_bot <policy.nwt> [--sample] [--seed N] [--latency T] [--trained-size-only] \
                  [--threads N] [--no-decider] [--meshes <folder>]"
             );
@@ -229,12 +276,12 @@ fn main() -> ExitCode {
     let policy = match Policy::load(&settings.policy) {
         Ok(policy) => policy,
         Err(err) => {
-            eprintln!("nitro_bot: {err}");
+            complain!("nitro_bot: {err}");
             return ExitCode::FAILURE;
         }
     };
     let header = policy.header();
-    println!(
+    say!(
         "nitro_bot: policy from run '{}' ({} agent steps, {}v{}, tick skip {}, action delay {}; controls \
          sent {} tick(s) early for the game's input latency, see --latency).",
         header.run,
@@ -246,13 +293,13 @@ fn main() -> ExitCode {
         settings.latency
     );
     if policy.reads_any_cars() {
-        println!(
+        say!(
             "nitro_bot: an attention network: it plays any number of cars a side (its skill is measured \
              only at the sizes it trained at)."
         );
     }
     if policy.is_selector() {
-        println!(
+        say!(
             "nitro_bot: a multi-model bot over {}.",
             policy.specialists().join(", ")
         );
@@ -261,11 +308,11 @@ fn main() -> ExitCode {
     let wants_prediction = nitro_bot::wants_ball_prediction(&policy);
     if wants_prediction {
         if header.game.ball_prediction.is_empty() {
-            println!(
+            say!(
                 "nitro_bot: a model was trained with ball prediction: reading RLBot's prediction."
             );
         } else {
-            println!(
+            say!(
                 "nitro_bot: trained with ball prediction: reading RLBot's prediction at {:?} s.",
                 header.game.ball_prediction
             );
@@ -277,19 +324,19 @@ fn main() -> ExitCode {
             Ok(report) if report.is_complete() => {
                 meshes_loaded = true;
                 if wants_prediction {
-                    println!(
+                    say!(
                         "nitro_bot: collision meshes loaded: the bot predicts the ball itself when RLBot's \
                          prediction is missing."
                     );
                 }
             }
-            Ok(report) => println!(
+            Ok(report) => say!(
                 "nitro_bot: only {}/{} soccar collision meshes in {}; not predicting the ball itself.",
                 report.soccar_recognized,
                 nitro_core::meshes::SOCCAR_MESH_COUNT,
                 folder.display()
             ),
-            Err(err) => println!("nitro_bot: --meshes: {err}; not predicting the ball itself."),
+            Err(err) => say!("nitro_bot: --meshes: {err}; not predicting the ball itself."),
         }
     }
     MESHES_LOADED.set(meshes_loaded).expect("set once");
@@ -312,17 +359,40 @@ fn main() -> ExitCode {
     let connection = match RLBotConnection::new(&server_addr) {
         Ok(connection) => connection,
         Err(err) => {
-            eprintln!("nitro_bot: cannot connect to RLBot at {server_addr}: {err}");
+            complain!("nitro_bot: cannot connect to RLBot at {server_addr}: {err}");
             return ExitCode::FAILURE;
         }
     };
-    println!("nitro_bot: connected to RLBot at {server_addr} as '{agent_id}'.");
+    say!("nitro_bot: connected to RLBot at {server_addr} as '{agent_id}'.");
     let outcome = run_bot_agents::<Agent>(agent_id, wants_prediction, false, connection);
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("nitro_bot: stopped with an error: {err}");
+            complain!("nitro_bot: stopped with an error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_rlbot_teardown;
+
+    #[test]
+    fn only_rlbots_channel_closed_panic_is_quieted() {
+        let unix = "/root/.cargo/registry/src/index.crates.io-x/rlbot-0.6.0/src/agents/bot.rs";
+        let windows = r"D:\cargo\registry\src\index.crates.io-x\rlbot-0.6.0\src\agents\bot.rs";
+        assert!(is_rlbot_teardown(Some("channel recv failed"), unix));
+        assert!(is_rlbot_teardown(Some("channel recv failed"), windows));
+        assert!(is_rlbot_teardown(
+            Some("channel recv failed"),
+            "src/agents/bot.rs"
+        ));
+        assert!(!is_rlbot_teardown(Some("Couldn't send outgoing"), unix));
+        assert!(!is_rlbot_teardown(None, unix));
+        assert!(!is_rlbot_teardown(
+            Some("channel recv failed"),
+            "crates/nitro_bot/src/main.rs"
+        ));
     }
 }

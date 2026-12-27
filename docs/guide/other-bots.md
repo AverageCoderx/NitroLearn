@@ -14,7 +14,7 @@ of the statistics, and every goal there counts as a game won or lost against it.
 self-play. Both are off by default.
 
 How much this helps is not measured: it depends on the bots. Compare your bot's play with and without it
-(Tools, **Test against older saves**) before keeping it.
+(Tools, **Test it against another**) before keeping it.
 
 ## An RLBot bot
 

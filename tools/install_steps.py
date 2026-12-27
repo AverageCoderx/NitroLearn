@@ -102,7 +102,10 @@ PROGRESS = [False]  # --progress: a line per step for the setup wizard's checkli
 
 def step(key: str, state: str) -> None:
     """With --progress, `@@nitro <key> <state>` (start, done or fail) for the setup wizard; its keys:
-    pc, torch, core, rust, meshes, recordings, check, shortcuts, rlbot (install.ps1 adds python)."""
+    pc, torch, core, rust, meshes, recordings, check, shortcuts, rlbot (install.ps1 adds python); and once
+    `open <start_menu, desktop or folder>`, for its last page (`opens_from`)."""
+    if state == "start":
+        stop_if_asked()
     if PROGRESS[0]:
         print(f"@@nitro {key} {state}", flush=True)
 
@@ -118,6 +121,42 @@ class Stop(Exception):
     def __init__(self, text: str, detail: str = "") -> None:
         super().__init__(text)
         self.detail = detail
+
+
+# The setup wizard's Cancel button makes this file: the running step ends and setup stops. install.ps1 looks
+# for it too.
+STOP_FILE = Path(".tmp") / "stop-setup"
+LOOK_SECONDS = 0.5  # how often a running step looks for it
+STOPPED = (
+    "You stopped setup. What was downloaded is kept: to carry on, run the installer again into the same "
+    "folder. Any bots you have are safe."
+)
+
+
+def stop_if_asked() -> None:
+    """Ends setup when the wizard's Cancel was pressed (only the wizard has one)."""
+    if PROGRESS[0] and (ROOT / STOP_FILE).exists():
+        raise Stop(STOPPED)
+
+
+def pause_for(seconds: float) -> None:
+    """Waits, but not for someone who wants to stop."""
+    if not PROGRESS[0]:
+        return time.sleep(seconds)
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        stop_if_asked()
+        time.sleep(min(left, LOOK_SECONDS))
+
+
+def end_program(process: subprocess.Popen[bytes]) -> None:
+    """Ends a program and what it started."""
+    if WINDOWS:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            words = ["taskkill", "/T", "/F", "/PID", str(process.pid)]
+            subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    process.kill()
+    process.wait()
 
 
 def detail(text: str) -> None:
@@ -277,13 +316,20 @@ def run_output(
     start = time.monotonic()
     deadline = None if minutes is None else start + minutes * 60
     free_before = free_gb(ROOT) if heartbeat else None
-    timed_out = False
+    timed_out, said = False, 0.0
     every = WIZARD_HEARTBEAT_SECONDS if PROGRESS[0] else HEARTBEAT_SECONDS
     while True:
         wait: float | None = every if heartbeat else None
         if deadline is not None:
             left = max(0.0, deadline - time.monotonic())
             wait = left if wait is None else min(wait, left)
+        if PROGRESS[0]:
+            wait = LOOK_SECONDS if wait is None else min(wait, LOOK_SECONDS)
+            try:
+                stop_if_asked()
+            except Stop:
+                end_program(process)
+                raise
         try:
             code = process.wait(timeout=wait)
             break
@@ -293,8 +339,9 @@ def run_output(
                 process.wait()
                 code, timed_out = TIMED_OUT, True
                 break
-            if heartbeat and time.monotonic() - heard[0] >= every:
-                seconds = time.monotonic() - start
+            if heartbeat and time.monotonic() - max(heard[0], said) >= every:
+                said = time.monotonic()
+                seconds = said - start
                 note(still_going(heartbeat, seconds, free_before, free_gb(ROOT), writes_gb))
     reader.join(timeout=10)
     return Ran(code, tuple(kept), timed_out)
@@ -498,7 +545,7 @@ def attempt(
             f"{what}: {found.reason}. Trying again in {pause} seconds (try {number + 1} of {tries}); what "
             "was downloaded in full is kept."
         )
-        time.sleep(pause)
+        pause_for(pause)
     raise AssertionError("unreachable")
 
 
@@ -879,8 +926,16 @@ def fetch(url: str, attempts: int = 4) -> bytes:
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(url, timeout=300) as answer:
-                data: bytes = answer.read()
-                return data
+                if not PROGRESS[0]:
+                    whole: bytes = answer.read()
+                    return whole
+                data = bytearray()
+                while chunk := answer.read(1 << 18):
+                    data += chunk
+                    stop_if_asked()
+                if answer.length:  # read in pieces, a connection that closes early is no error by itself
+                    raise http.client.IncompleteRead(bytes(data), answer.length)
+                return bytes(data)
         except urllib.error.HTTPError as err:
             if err.code == 404 or attempt == attempts - 1:
                 raise
@@ -892,7 +947,7 @@ def fetch(url: str, attempts: int = 4) -> bytes:
                 raise ConnectionError(
                     f"the connection closed before the download finished ({err!r})"
                 ) from None
-        time.sleep(2 * (attempt + 1))
+        pause_for(2 * (attempt + 1))
     raise AssertionError("unreachable")
 
 
@@ -2391,24 +2446,11 @@ def nitro_command(*args: str) -> int:
         return 1
 
 
-def after_install(
-    root: Path,
-    no_launch: bool,
-    done: Done,
-    rlbot_switch: bool = False,
-    run_script: Callable[..., int] = powershell,
-    nitro: Callable[..., int] = nitro_command,
-) -> None:
-    """Windows, once NitroLearn is installed (also when the final check found something to fix, which the
-    window's Check this PC shows with its buttons): the
-    shortcuts as chosen (tools/app_shortcuts.ps1 makes or removes them, only when that changed), RLBot v5
-    with its own installer when chosen and not installed (`nitro install-rlbot`), then, with a person at
-    the console and unless `no_launch`, the dashboard opens as its in-folder shortcut does. Off Windows,
-    --rlbot only says where to get RLBot."""
+def make_shortcuts(root: Path, done: Done, run_script: Callable[..., int] = powershell) -> None:
+    """Windows, once NitroLearn is installed: the shortcuts as chosen (tools/app_shortcuts.ps1 makes or
+    removes them, only when that changed)."""
     found, choices = done.found, done.choices
     if not found.windows:
-        if rlbot_switch:
-            note(f"RLBot v5's installer is for Windows: see {RLBOT_SITE} for this system.")
         return
     wanted = (choices["start_menu"], choices["desktop"])
     step("shortcuts", "start")
@@ -2422,6 +2464,42 @@ def after_install(
                 "NitroLearn's folder opens it too."
             )
     step("shortcuts", shortcuts)
+
+
+def opens_from(root: Path) -> str:
+    """Where this NitroLearn can be opened from, by the shortcuts that are really there (one may not have been
+    chosen, or could not be made): start_menu, desktop, or folder, which has its own."""
+    start, desktop = shortcuts_made(root)
+    return "start_menu" if start else "desktop" if desktop else "folder"
+
+
+def how_to_start(root: Path) -> str:
+    if not WINDOWS:
+        return "run ./nitro.sh dashboard (./nitro.sh --help lists every command)"
+    folder = 'double-click "Open the dashboard" in the Shortcuts folder'
+    shortcut = {"start_menu": "from the Start menu", "desktop": "with its shortcut on the desktop"}
+    where = opens_from(root)
+    return f"open NitroLearn {shortcut[where]}, or {folder}" if where in shortcut else f"{folder} of {root}"
+
+
+def after_install(
+    root: Path,
+    no_launch: bool,
+    done: Done,
+    rlbot_switch: bool = False,
+    run_script: Callable[..., int] = powershell,
+    nitro: Callable[..., int] = nitro_command,
+) -> None:
+    """Windows, once NitroLearn is installed (also when the final check found something to fix, which the
+    window's Check this PC shows with its buttons) and its shortcuts are made: RLBot v5
+    with its own installer when chosen and not installed (`nitro install-rlbot`), then, with a person at
+    the console and unless `no_launch`, the dashboard opens as its in-folder shortcut does. Off Windows,
+    --rlbot only says where to get RLBot."""
+    found, choices = done.found, done.choices
+    if not found.windows:
+        if rlbot_switch:
+            note(f"RLBot v5's installer is for Windows: see {RLBOT_SITE} for this system.")
+        return
     if choices["rlbot"] and not found.has.get("rlbot"):
         step("rlbot", "start")
         say("RLBot v5")
@@ -2473,7 +2551,7 @@ def logged(root: Path, by_hand: bool) -> Iterator[None]:
         return
     log.write(f"\n---- installer, {time.strftime('%Y-%m-%d %H:%M')} ----\n")
     screen = sys.stdout
-    sys.stdout = Logged(screen, log)  # type: ignore[assignment]
+    sys.stdout = Logged(screen, log)
     try:
         yield
     finally:
@@ -2525,11 +2603,9 @@ def install(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> i
             detail(stop.detail)
         print(f"\nSETUP STOPPED: {stop}", flush=True)
         return 1
-    start = (
-        'open NitroLearn from the Start menu, or double-click "Open the dashboard" in the Shortcuts folder'
-        if WINDOWS
-        else "run ./nitro.sh dashboard (./nitro.sh --help lists every command)"
-    )
+    make_shortcuts(ROOT, done)
+    start = how_to_start(ROOT)
+    step("open", opens_from(ROOT))
     if done.code == 0:
         print(f"\nNitroLearn is installed. To start: {start}.", flush=True)
         after_install(ROOT, args.no_launch, done, args.rlbot)

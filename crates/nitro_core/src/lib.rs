@@ -15,6 +15,7 @@ pub mod extras;
 #[cfg(test)]
 mod gigalearn_rewards;
 pub mod lessons;
+pub mod match_client;
 pub mod mawkzy_starts;
 pub mod mechanics;
 pub mod meshes;

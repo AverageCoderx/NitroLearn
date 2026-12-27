@@ -1,0 +1,17 @@
+/* "Is it getting better?" on a bot's Overview. */
+.ms-note { margin: 6px 0 0; font-size: 13px; }
+#ov-measure .card > .ms-note:last-child { min-height: 2.9em; }
+.ms-answer { margin-top: 10px; padding: 10px 14px; border-left: 4px solid var(--rule2); }
+.ms-answer.good { border-left-color: var(--good); }
+.ms-answer.bad { border-left-color: var(--bad); }
+.ms-answer b { font-size: 18px; }
+.ms-answer p { margin: 3px 0 0; font-size: 14px; }
+.ms-fig { margin: 14px 0 6px; }
+.ms-fig canvas { display: block; width: 100%; height: 200px; }
+.ms-fig figcaption, .ms-more { font-size: 12.5px; margin-top: 6px; }
+.ms-drills { margin-top: 12px; }
+.ms-has { color: var(--good); font-weight: 800; }
+.ms-change.good { color: var(--good-text, var(--good)); font-weight: 700; }
+.ms-change.bad { color: var(--bad-text); font-weight: 700; }
+.ms-more summary { cursor: pointer; font-size: 13.5px; font-weight: 700; }
+.ms-more ul { margin: 6px 0 0 18px; padding: 0; font-size: 13.5px; }

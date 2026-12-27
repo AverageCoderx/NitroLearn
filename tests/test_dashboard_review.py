@@ -11,7 +11,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -45,7 +44,9 @@ def test_the_graphics_card_is_read_without_loading_pytorch(tmp_path: Path) -> No
     assert machine.torch_cuda(built) is False
     assert machine.torch_cuda(tmp_path / "missing.py") is None
     facts = machine.facts()
-    assert set(facts) == {"graphics_card", "windows"} and facts["windows"] == (sys.platform == "win32")
+    assert set(facts) == {"graphics_card", "card_gb", "windows", "clock24"} and facts["windows"] == (
+        sys.platform == "win32"
+    )
 
 
 def test_stop_and_save_shows_it_is_stopping_until_the_trainer_ends(tmp_path: Path) -> None:
@@ -113,8 +114,8 @@ def test_before_its_first_round_a_training_bot_says_it_waits_for_its_numbers(
             tab.wait_for_selector("#bothead h1:has-text('fresh')")
             fact = tab.text_content("#bothead .fact")
             assert (
-                fact
-                == "Waiting for its first round of training (it can take several minutes on the processor)"
+                fact == "Waiting for its first round of training "
+                "(on the processor up to a minute, longer with a big brain)"
             )
             speed = tab.locator("#bothead .figures div:has(dt:text-is('Speed')) dd")
             assert speed.text_content() == "\u2013", "the speed of an earlier session is not this one's"
@@ -227,7 +228,7 @@ def test_the_wizard_marks_what_is_made_for_a_graphics_card(tmp_path: Path, no_ca
             tab.evaluate("newBotWizard()")
             tab.wait_for_selector("#wz-no-card")
             assert "no graphics card" in tab.text_content("#wz-no-card")
-            assert "pick a 1v1 bot with the Small brain" in tab.text_content("#wz-no-card")
+            assert "1v1 bot with the Small brain suits it best" in tab.text_content("#wz-no-card")
             gco = tab.locator("[data-kind='preset:gco_1v1_starter']")
             assert "Slow on this PC" in gco.text_content()
             assert "Slow without" not in tab.text_content("[data-kind='preset:1v1_starter']")
@@ -236,6 +237,7 @@ def test_the_wizard_marks_what_is_made_for_a_graphics_card(tmp_path: Path, no_ca
             tab.wait_for_selector("#wz-brain-large")
             assert "Slow on this PC" in tab.text_content("#wz-brain-large")
             assert "Slow without" not in tab.text_content("#wz-brain-small")
+            assert tab.get_attribute("#wz-brain-small", "aria-pressed") == "true", "chosen for its owner"
             assert tab.locator("#wz-no-card").count() == 1
         finally:
             browser.close()
@@ -253,12 +255,7 @@ def test_packing_leaves_the_game_files_out_and_points_to_the_garage(tmp_path: Pa
     assert "--no-meshes" in api.tool_command("racer", "pack", {})["command"]
     assert "--no-meshes" not in api.tool_command("racer", "pack", {"meshes": True})["command"]
     archive, _ = pack.pack(runs / "racer", tmp_path / "racer.nitropack.zip")
-    asked = api.unpack_bot
-
-    def unpack_bot(path: str = "", replace: bool = False, new_name: str = "") -> dict[str, Any]:
-        return asked(path or str(archive), replace, new_name)  # the file the dialog would give
-
-    api.unpack_bot = unpack_bot  # type: ignore[method-assign]
+    api.choose_pack = lambda: {"path": str(archive)}  # type: ignore[method-assign]
     sync_api = playwright_or_skip()
     errors: list[str] = []
     with sync_api.sync_playwright() as p:
@@ -272,7 +269,7 @@ def test_packing_leaves_the_game_files_out_and_points_to_the_garage(tmp_path: Pa
             assert not tab.is_checked("#opt-meshes"), "the arena files are game files: left out"
             about = tab.text_content("#tool-body")
             assert "Add a packed bot" in about and "nitro unpack" not in about
-            assert "never share a pack that has them" in about
+            assert "for your own PCs only" in about
             tab.click("#tool-foot [data-close]")
             tab.click("#tools-page [data-tool=export]")
             tab.wait_for_selector("#tool-body [data-act=tool-copy-path]")
@@ -368,7 +365,7 @@ def test_only_the_overview_has_the_whole_head_and_the_other_tabs_one_steady_row(
                 assert not tab.locator("#bothead .figures, #bothead .botstep, #bothead .board").count()
                 row = tab.locator("#bothead").bounding_box()["height"]
                 assert row <= 64 < whole / 2, (width, row, whole)
-                for part in (".emblem", "h1", ".tag", ".fact", "#bh-start", "#bh-watch", "#bh-export"):
+                for part in (".emblem", "h1", ".tag", ".fact", "#bh-start", "#bh-watch", "#bh-match"):
                     assert tab.is_visible(f"#bothead {part}"), part
                 assert tab.is_visible("#bothead .nextline") == (width > 1100), "only where it has room"
                 assert not tab.locator("#bothead .nextline .btn").count(), "its button is in the row already"
@@ -436,9 +433,9 @@ def test_settings_read_plainly_first_with_the_full_text_behind_nerd_explanation(
     from nitro.dashboard import starts
 
     kickoff = next(k for k in starts.catalog() if k["name"] == "kickoff")
-    assert [p["label"] for p in kickoff["params"]] == ["Random shift (units)"]
+    assert [p["label"] for p in kickoff["params"]] == ["Cars off their spot, up to (units)"]
     shot = next(k for k in starts.catalog() if k["name"] == "shot")
-    assert "Min distance (units)" in [p["label"] for p in shot["params"]]
+    assert "Nearest (units)" in [p["label"] for p in shot["params"]]
 
     runs = tmp_path / "runs"
     make_bot(runs, "racer", saves=1)
@@ -456,6 +453,7 @@ def test_settings_read_plainly_first_with_the_full_text_behind_nerd_explanation(
             row = tab.locator("[data-item='ppo.policy_lr']")
             row.wait_for()
             assert row.locator(".help").text_content() == layout.PLAIN["ppo.policy_lr"]
+            row.locator("[data-help]").click()
             row.locator("[data-nerd]").click()
             assert "Measured: 4.5e-4" in row.locator("[data-full-help]").text_content()
 
@@ -600,7 +598,7 @@ def test_a_bot_can_be_renamed_and_deleted_without_touching_another(tmp_path: Pat
             open_bot(tab, "speedy")
             tab.click(".tabs [data-tab=tools]")
             tab.click("#tools-page [data-tool=rename]")
-            tab.fill("#rn-name", "bad/name")
+            tab.fill("#rn-name", "other")
             tab.click(".modal [data-act=rename-go]")
             tab.wait_for_selector("#rn-error .err")
             running(RunFolder(runs / "speedy"), time.time())
@@ -617,13 +615,7 @@ def test_a_bot_can_be_renamed_and_deleted_without_touching_another(tmp_path: Pat
             tab.wait_for_selector("#bothead h1:has-text('zoomer')")
             tab.click("#tools-page [data-tool=delete]")
             sure = tab.text_content(".modal")
-            assert (
-                "Delete zoomer?" in sure and "No other bot is touched" in sure and "cannot be undone" in sure
-            )
-            assert tab.locator("#del-go").is_disabled(), "the name is typed first"
-            tab.fill("#del-name", "zoome")
-            assert tab.locator("#del-go").is_disabled()
-            tab.fill("#del-name", "zoomer")
+            assert "Delete zoomer?" in sure and "No other bot is touched" in sure and "put it back" in sure
             tab.click("#del-go")
             tab.wait_for_selector("#main [data-bot=other]")
         finally:

@@ -42,10 +42,13 @@ def trial_settings(folder: RunFolder, rewards_file: Path | None) -> str:
         return text
     from nitro.dashboard import rewards as editor
 
-    views, listed = editor.read(rewards_file.read_text(encoding="utf-8-sig"))
+    given = rewards_file.read_text(encoding="utf-8-sig")
+    views, listed = editor.read(given)
+    if not listed and given == text:  # the bot's own settings, which list none: the usual ones pay
+        return text
     if not listed:
         try:
-            tomllib.loads(rewards_file.read_text(encoding="utf-8-sig"))
+            tomllib.loads(given)
         except tomllib.TOMLDecodeError as err:
             raise CheckError(f"The settings file has a mistake: fix that first ({err})") from None
         raise CheckError("There are no rewards to try yet: add one first")

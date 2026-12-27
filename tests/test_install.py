@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -983,6 +985,7 @@ def _finish(
     found = _found(windows=windows, person=person, has=has or {})
     every = dict.fromkeys(steps.PARTS, False) | choices
     done = steps.Done(0, found, every)
+    steps.make_shortcuts(tmp_path, done, run_script)
     steps.after_install(tmp_path, no_launch, done, rlbot_switch, run_script, nitro)
     return ran, commands
 
@@ -1171,7 +1174,8 @@ def test_a_failed_final_check_still_makes_the_shortcuts_and_rlbot(
     """The final check finding a problem skips nothing: the shortcuts and RLBot chosen are made and NitroLearn
     opens, where Check this PC has the buttons. The installer ends with its own code for "installed, but"."""
     choices = dict.fromkeys(steps.PARTS, False) | {"start_menu": True, "rlbot": True}
-    finished: list[tuple[bool, Any]] = []
+    finished: list[Any] = []
+    monkeypatch.setattr(steps, "make_shortcuts", lambda root, done: finished.append("shortcuts"))
     for doctor in (0, 1):
         monkeypatch.setattr(
             steps,
@@ -1188,12 +1192,48 @@ def test_a_failed_final_check_still_makes_the_shortcuts_and_rlbot(
         monkeypatch.setattr(os, "chdir", lambda path: None)
         code = steps.main(["--uv", "uv"])
         assert code == (0 if doctor == 0 else steps.CHECK_FAILED)
-    assert finished == [(False, 0), (False, 1)], "NitroLearn opens both times"
+    assert finished == ["shortcuts", (False, 0), "shortcuts", (False, 1)], "NitroLearn opens both times"
     out = capsys.readouterr().out
     assert "NitroLearn is installed, but its final check" in out, "the setup wizard reads this line"
     assert '"Check this PC" at the top' in out and "nitro doctor" not in out and "fix:" not in out
     cmd = (PROJECT / "Install NitroLearn.cmd").read_text(encoding="utf-8")
     assert f'"%CODE%"=="{steps.CHECK_FAILED}"' in cmd, "the window says what really happened"
+
+
+@pytest.mark.parametrize("made", ["start_menu", "desktop", "folder"])
+def test_setup_ends_by_naming_what_really_opens_nitrolearn(
+    made: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The shortcuts that are there after the install, not the ones asked for (a shortcut of that name can
+    open another NitroLearn and stay), in the log's last words and for the wizard's last page."""
+    (tmp_path / ".tools").mkdir()
+    choices = dict.fromkeys(steps.PARTS, False) | {"start_menu": True, "desktop": True}
+
+    def shortcuts(root: Path, done: Any) -> None:
+        link = tmp_path / f"{made}.lnk"
+        link.touch()
+        record = {"shortcuts": [str(link)], "desktop": str(link) if made == "desktop" else None}
+        if made != "folder":
+            (tmp_path / steps.SHORTCUTS_RECORD).write_text(json.dumps(record), encoding="utf-8")
+
+    monkeypatch.setattr(steps, "ROOT", tmp_path)
+    monkeypatch.setattr(steps, "WINDOWS", True)
+    monkeypatch.setattr(steps, "make_shortcuts", shortcuts)
+    monkeypatch.setattr(steps, "after_install", lambda *args: None)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(os, "chdir", lambda path: None)
+    for code in (0, 1):
+        done = steps.Done(code, _found(), choices)
+        monkeypatch.setattr(steps, "setup", lambda args, releases, person, done=done: done)
+        monkeypatch.setattr(steps, "PROGRESS", [True])
+        steps.install(steps.parse(["--uv", "uv", "--progress"]), env={})
+        out = capsys.readouterr().out
+        assert f"@@nitro open {made}\n" in out
+        last = out.strip().splitlines()[-1]
+        assert ("Start menu" in last) == (made == "start_menu")
+        assert ("on the desktop" in last) == (made == "desktop")
+        assert '"Open the dashboard" in the Shortcuts folder' in last
+        assert (str(tmp_path) in last) == (made == "folder"), "with no shortcut, where the folder is"
 
 
 def test_a_run_again_after_an_unfinished_install_keeps_its_choices() -> None:
@@ -1250,7 +1290,7 @@ def test_every_uv_call_has_the_folder_settings_and_the_system_certificates() -> 
         "Invoke-Uv 15 'Installing Python' @('python', 'install', $PythonVersion)",
         "Invoke-Uv 10 'Setting up Python' @('venv', '--seed', '--python', $PythonVersion, '.venv')",
     ]
-    assert "RedirectStandardInput = $true" in ps1 and "WaitForExit($Minutes * 60 * 1000)" in ps1
+    assert "RedirectStandardInput = $true" in ps1 and "AddMinutes($Minutes)" in ps1
     assert re.findall(r'^\s+(?:limited \d+ "[^"]+" )?"\$uv" (\w+)', sh, re.MULTILINE) == ["python", "venv"]
     assert re.findall(r'limited (\d+) "[^"]+" "\$uv"', sh) == ["15", "10"]
     said = re.search(r"^\$DownloadHint = '(.*)'$", ps1, re.MULTILINE)
@@ -1746,6 +1786,72 @@ def _fake_uv(
     monkeypatch.setattr(steps.time, "sleep", waits.append)
     monkeypatch.setattr(steps, "installed_version", lambda name: None)
     return uv, waits
+
+
+@pytest.fixture
+def wizard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Run by the setup wizard, in a folder of its own: the file its Cancel button makes."""
+    monkeypatch.setattr(steps, "ROOT", tmp_path)
+    monkeypatch.setattr(steps, "PROGRESS", [True])
+    monkeypatch.setattr(steps, "LOOK_SECONDS", 0.05)
+    file: Path = tmp_path / steps.STOP_FILE
+    file.parent.mkdir()
+    return file
+
+
+def test_cancel_in_the_wizard_ends_the_running_step_at_once(wizard: Path) -> None:
+    running = [sys.executable, "-c", "import time; print('on it', flush=True); time.sleep(60)"]
+    threading.Timer(1.0, lambda: wizard.write_text("stop")).start()
+    began = time.monotonic()
+    with pytest.raises(steps.Stop, match="What was downloaded is kept"):
+        steps.run_output(running, minutes=5, heartbeat="It")
+    assert time.monotonic() - began < 20
+    with pytest.raises(steps.Stop):
+        steps.step("core", "start")  # nor does another step begin
+    with pytest.raises(steps.Stop):
+        steps.pause_for(60)  # nor does it wait for the internet to come back
+    wizard.unlink()
+    steps.step("core", "start")
+    assert steps.run_output([sys.executable, "-c", "print('done')"]).lines == ("done",)
+
+
+def test_nothing_looks_for_cancel_outside_the_wizard(wizard: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(steps, "PROGRESS", [False])
+    wizard.write_text("stop")
+    steps.step("core", "start")
+    assert steps.run_output([sys.executable, "-c", "print('done')"]).code == 0
+
+
+def test_a_step_that_goes_on_says_so_once_in_a_while(
+    wizard: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Looking for Cancel twice a second must not say it twice a second."""
+    monkeypatch.setattr(steps, "WIZARD_HEARTBEAT_SECONDS", 0.5)
+    steps.run_output([sys.executable, "-c", "import time; time.sleep(1.8)"], heartbeat="PyTorch")
+    assert 1 <= capsys.readouterr().out.count("PyTorch: still going") <= 3
+
+
+def test_the_wizards_downloads_notice_cancel_and_a_connection_that_closes_early(
+    wizard: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Answer(io.BytesIO):
+        length = 0
+
+        def __enter__(self) -> Answer:
+            return self
+
+        def __exit__(self, *args: object) -> None: ...
+
+    whole, short = Answer(b"x" * 600_000), Answer(b"x" * 10)
+    short.length = 599_990
+    answers = [short, whole]
+    monkeypatch.setattr(steps.urllib.request, "urlopen", lambda url, timeout: answers.pop(0))
+    monkeypatch.setattr(steps, "pause_for", lambda seconds: None)
+    assert steps.fetch("https://example.com/a") == b"x" * 600_000, "the short one is tried again"
+    wizard.write_text("stop")
+    answers = [Answer(b"x" * 600_000)]
+    with pytest.raises(steps.Stop):
+        steps.fetch("https://example.com/a")
 
 
 def test_a_download_cut_off_is_tried_again(

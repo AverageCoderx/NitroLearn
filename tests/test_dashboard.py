@@ -166,7 +166,7 @@ def test_changes_wait_for_apply_and_refuse_what_the_bot_cannot_take(tmp_path: Pa
     assert api.unstage("saved", "ppo.policy_lr") == {"pending": {}}
     api.stage("saved", "ppo.policy_lr", "0.0002")
     api.stage("saved", "run.deterministic", True)
-    assert api.apply("saved") == {"applied": 2, "restarting": False}
+    assert api.apply("saved") == {"applied": 2, "restarting": False, "undo": True}
     after = folder.settings.read_text(encoding="utf-8")
     assert "policy_lr = 0.0002  # the learning rate" in after, "the line's own comment stays"
     assert "# saves come from Stop, not the clock" in after
@@ -255,10 +255,10 @@ def test_one_bot_with_damaged_files_never_hides_the_others(
     (runs / "list" / "run.json").write_text("[]", encoding="utf-8")
     summary = bots.summary
 
-    def fails_for_odd(folder: RunFolder) -> dict[str, Any]:
+    def fails_for_odd(folder: RunFolder, changed: float | None = None) -> dict[str, Any]:
         if folder.root.name == "odd":
             raise TypeError("odd")
-        return summary(folder)
+        return summary(folder, changed)
 
     monkeypatch.setattr(bots, "summary", fails_for_odd)
     for marker in ("[]", '{"pid": null}', '{"pid": "x"}', "7"):
@@ -413,7 +413,7 @@ def test_a_bot_is_started_stopped_with_a_save_and_restarted_by_apply(tmp_path: P
         wait_for(lambda: bots.running(folder) is not None, 120, "the second start")
         wait_for(lambda: bots.newest(folder).get("agent_steps", 0) > saved_steps, 180, "training on")
         assert api.stage("live", "ppo.policy_lr", "0.0002") == {"pending": {"ppo.policy_lr": 0.0002}}
-        assert api.apply("live") == {"applied": 1, "restarting": True}
+        assert api.apply("live").items() >= {"applied": 1, "restarting": True}.items()
         first_pid = json.loads((folder.root / bots.RUNNING).read_text())["pid"]
         wait_for(
             lambda: (info := bots.running(folder)) is not None and info["pid"] != first_pid,
@@ -429,13 +429,84 @@ def test_a_bot_is_started_stopped_with_a_save_and_restarted_by_apply(tmp_path: P
         wait_for(lambda: bots.newest(folder).get("iteration", 0) >= 1, 180, "training after the restart")
         starts = read_console(folder.root, 0)[0].count("$ nitro resume")
         assert api.stage("live", "ppo.policy_lr", "0.0003")["pending"]
-        assert api.apply("live") == {"applied": 1, "restarting": True}
+        assert api.apply("live").items() >= {"applied": 1, "restarting": True}.items()
         assert api.stop("live") == {"stopping": True}
         wait_for(lambda: bots.running(folder) is None, 180, "the stop")
         time.sleep(6)
         assert bots.running(folder) is None
         assert read_console(folder.root, 0)[0].count("$ nitro resume") == starts, "not started again"
         assert api.home()["bots"][0]["status"] == "stopped" and "applying" not in api.home()["bots"][0]
+    finally:
+        if bots.running(folder) is not None:
+            api.stop("live")
+            wait_for(lambda: bots.running(folder) is None, 180, "the last stop")
+
+
+@NEEDS_MESHES
+def test_another_brain_before_the_first_save_begins_the_bot_anew(tmp_path: Path) -> None:
+    """It was saved with the old network and could not start again with the new settings."""
+    folder = make_bot(tmp_path / "runs", "young")
+    api = Api(ROOT, tmp_path / "runs")
+
+    def trains() -> bool:
+        return folder.metrics.is_file() and bots.newest(folder).get("iteration", 0) >= 2
+
+    try:
+        api.start("young")
+        wait_for(trains, 180, "iterations")
+        assert api.stage("young", "model.policy", "24")["pending"]
+        first_pid = json.loads((folder.root / bots.RUNNING).read_text())["pid"]
+        assert api.apply("young")["restarting"]
+        wait_for(
+            lambda: (info := bots.running(folder)) is not None and info["pid"] != first_pid,
+            300,
+            "the start with the other brain",
+        )
+        assert not folder.complete_checkpoints(), "no save that fits no settings"
+        assert "it begins again from the start" in read_console(folder.root, 0)[0]
+        wait_for(trains, 180, "training from the start")
+        api.stage("young", "model.value", "24")
+        api.stop("young")
+        wait_for(lambda: bots.running(folder) is None, 180, "the stop")
+        save = folder.load_latest()
+        assert save is not None and folder.load_settings(save).model.policy == (24,)
+        assert "has made its first save since" in api.apply("young")["error"], "the late change is refused"
+    finally:
+        if bots.running(folder) is not None:
+            api.stop("young")
+            wait_for(lambda: bots.running(folder) is None, 180, "the last stop")
+
+
+@NEEDS_MESHES
+@pytest.mark.parametrize("auto_restart", [False, True])
+def test_stop_while_a_bot_is_starting_is_not_refused_and_it_does_not_train(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_restart: bool
+) -> None:
+    """The page shows Stop while a trainer loads; pressed then, it said the bot was not training, and the bot
+    trained on."""
+    for folder_of_start_ups in ("XDG_CONFIG_HOME", "APPDATA"):  # never this computer's own
+        monkeypatch.setenv(folder_of_start_ups, str(tmp_path / "start-ups"))
+    runs = tmp_path / "runs"
+    folder = make_bot(
+        runs, "live", TINY.replace("[run]\n", f"[run]\nauto_restart = {str(auto_restart).lower()}\n")
+    )
+    api = Api(ROOT, runs)
+    try:
+        assert api.start("live") == {"started": True}
+        assert api.home()["bots"][0]["status"] == "starting"
+        assert api.stop("live") == {"stopping": True}
+        assert api.home()["bots"][0]["stopping"] is True
+        job = api._jobs.get("live", "train")
+        assert job is not None
+        wait_for(lambda: job.done, 120, "the start to end")
+        assert job.code == 0 and not folder.complete_checkpoints() and bots.running(folder) is None
+        assert "it did not train" in read_console(folder.root, 0)[0]
+        shown = api.home()["bots"][0]
+        assert shown["status"] in ("new", "stopped") and "stopping" not in shown
+        assert not (folder.root / bots.STOP_REQUEST).exists(), "the next start is not stopped by it"
+        (folder.root / bots.STOP_REQUEST).write_text("stop 0123\n", encoding="utf-8")  # an older start's
+        assert api.start("live") == {"started": True}
+        wait_for(lambda: bots.running(folder) is not None, 120, "the next start trains")
     finally:
         if bots.running(folder) is not None:
             api.stop("live")
@@ -474,8 +545,8 @@ def test_the_page_runs_on_the_python_side_with_no_errors(tmp_path: Path) -> None
             tab.wait_for_selector("text=is not a whole number")
             tab.click("[data-act=apply]")
             tab.click("[data-act=apply-go]")
-            tab.click("#pending [data-act=forget-refused]")  # the refused one stays named until it is cleared
-            tab.wait_for_selector("#pending", state="hidden")
+            tab.wait_for_selector("#pending", state="hidden")  # the refused one was named in the dialog
+            assert tab.input_value("#f-env-tick_skip") != "abc", "its box shows the value the bot has"
             assert RunFolder(runs / "shown").load_settings().ppo.policy_lr == 0.0002
         finally:
             browser.close()

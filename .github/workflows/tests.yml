@@ -128,4 +128,6 @@ jobs:
       - name: Tests (shard ${{ matrix.shard }} of 4)
         run: |
           files=$(ls tests/test_*.py | awk -v shard=${{ matrix.shard }} 'NR % 4 == shard % 4')
-          python -m pytest -q -rfEs -p no:cacheprovider $files
+          # A test that stands still for 15 minutes ends the shard, and the log shows where it stood.
+          python -m pytest -q -rfEs -p no:cacheprovider \
+            -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true $files

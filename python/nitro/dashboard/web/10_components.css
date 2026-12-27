@@ -201,7 +201,10 @@ input[type="checkbox"]:not(.sw):disabled { opacity: 0.45; cursor: default; }
 .toast::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--yellow); }
 .toast.bad::before { background: var(--bad); }
 .toast .btn { margin-left: 14px; color: var(--yellow); background: none; }
-body.has-pending #toasts { bottom: 92px; }
+body:has(.wiz-nav) #toasts { bottom: 96px; } /* off the new-bot pages' own bar */
+body.has-pending #toasts { bottom: calc(var(--bar, 72px) + 20px); } /* --bar: 10_shell.js */
+/* One without a button lets a click through to what it stands on. */
+.toast:not(:has(button, details)) { pointer-events: none; }
 /* ---------- Windows contrast themes ---------- */
 /* Such a theme drops every background: edges and marks are drawn so buttons, switches and what is chosen show. */
 @media (forced-colors: active) {

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from browser import open_bot, open_chromium, playwright_or_skip
+from browser import open_bot, open_chromium, open_practice, playwright_or_skip
 from nitro.config.loader import parse_toml
 from nitro.config.schema import NitroConfig
 from nitro.dashboard import describe, guide, reward_guide
@@ -59,10 +59,11 @@ def test_the_explanations_in_the_page(tmp_path: Path) -> None:
             box = tab.wait_for_selector("[data-item='ppo.discount_half_life'] .guide")
             assert "What it does:" in box.inner_text() and "Watch out for:" in box.inner_text()
             tab.click("[data-tab=rewards]")
+            tab.click("[data-act=rw-tools]")
             tab.click("[data-act=rw-guide]")
             assert "Team spirit" in tab.inner_text(".modal")
             tab.click("[data-close]")
-            tab.click("[data-tab=starts]")
+            open_practice(tab, "starts")
             tab.click("[data-act=st-guide]")
             assert "Weight (share of games)" in tab.inner_text(".modal")
             tab.click("[data-close]")

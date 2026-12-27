@@ -165,6 +165,14 @@ function Fail([string]$Text, [string]$Detail = '') {
 # Said whenever a download fails or stalls (tools\install_steps.py says the same).
 $DownloadHint = 'Check the internet connection. An antivirus or a work or school network can also block downloads like these: allow NitroLearn''s folder in your antivirus, then run the installer again. What was already downloaded is kept.'
 
+# The setup wizard's Cancel button makes this file (tools\install_steps.py looks for it too).
+$StopFile = Join-Path $PSScriptRoot '.tmp\stop-setup'
+function Test-Stop {
+    if ($Progress -and (Test-Path -LiteralPath $StopFile)) {
+        Fail 'You stopped setup. What was downloaded is kept: to carry on, run the installer again into the same folder. Any bots you have are safe.'
+    }
+}
+
 function Get-FreeGB {
     # Free space on this folder's drive in GB, or -1 when Windows cannot say (a network folder).
     try { return (New-Object System.IO.DriveInfo ([IO.Path]::GetPathRoot($PSScriptRoot))).AvailableFreeSpace / 1GB } catch { return -1 }
@@ -231,7 +239,12 @@ function Invoke-Uv([int]$Minutes, [string]$What, [string[]]$Arguments) {
     $process = [System.Diagnostics.Process]::Start($start)
     $process.StandardInput.Close()
     $said = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($Minutes * 60 * 1000)) {
+    $until = [DateTime]::UtcNow.AddMinutes($Minutes)
+    while (-not $process.WaitForExit(500)) {
+        if ($Progress -and (Test-Path -LiteralPath $StopFile)) { try { $process.Kill() } catch {}; Test-Stop }
+        if ([DateTime]::UtcNow -ge $until) { break }
+    }
+    if (-not $process.HasExited) {
         try { $process.Kill() } catch {}
         Fail "$What took too long, so it was stopped. $(Get-FailureHint)" "$What was stopped after $Minutes minutes without finishing"
     }
@@ -328,6 +341,7 @@ function Get-Pinned([string]$Name, [string]$Sha256, [string]$File, [string]$Orig
     }
     foreach ($from in @(($ReleaseUrl + $Name), $Original)) {
         if (-not $from) { continue }
+        Test-Stop
         try {
             Save-Download $from $File
         } catch {

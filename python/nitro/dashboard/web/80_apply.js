@@ -2,16 +2,21 @@
 function changeLines() {
   const p = S.view === "bot" && S.data ? S.data.pending || {} : {};
   const lines = Object.keys(p).map(k => { const item = settingItem(k); const words = v => (item ? showValue(item, v) : show(v)) || "not set"; return { path: k, text: words(p[k]), old: item ? words(item.value) : "" }; });
-  ((S.view === "bot" && S.data && S.data.reward_changes) || []).forEach(line => lines.push({ path: "", text: line }));
-  ((S.view === "bot" && S.data && S.data.start_changes) || []).forEach(line => lines.push({ path: "", text: line, start: true }));
+  ((S.view === "bot" && S.data && S.data.reward_changes) || []).forEach(line => lines.push({ path: "", text: namedLine(line) }));
+  ((S.view === "bot" && S.data && S.data.start_changes) || []).forEach(line => lines.push({ path: "", text: namedLine(line, true), start: true }));
   ((S.view === "bot" && S.data && S.data.lesson_changes) || []).forEach(line => lines.push({ path: "", text: line, lesson: true }));
   return lines;
+}
+// "mawkzy: added, ..." with the reward's or start's name as its card has it.
+function namedLine(line, start) {
+  const at = line.indexOf(":"), name = line.slice(0, at), k = start && ((S.startTitles || {})[name]);
+  return at > 0 && /^\w+$/.test(name) ? (k || wordsOf(name)) + line.slice(at) : line;
 }
 // A changed setting by its plain title, as the Settings tab names it.
 function changeName(path) { const item = settingItem(path); return item ? settingName(item) : path; }
 function changeKind(l) { return l.start ? "Start" : l.lesson ? "Lesson" : "Reward"; }
 // A changed setting in the lists: its name, then the value it has and the one it gets.
-function changeSettingHTML(l) { return `<span class="p"><b>${esc(changeName(l.path))}</b><span class="mono k">${esc(l.path)}</span></span><span class="mono v">${l.old ? `<span class="old">${esc(l.old)}</span> → ` : ""}<b>${esc(l.text)}</b></span>`; }
+function changeSettingHTML(l) { return `<span class="p"><b>${esc(changeName(l.path))}</b><span class="mono k codename">${esc(l.path)}</span></span><span class="mono v">${l.old ? `<span class="old">${esc(l.old)}</span> → ` : ""}<b>${esc(l.text)}</b></span>`; }
 // The values shown in red on their rows, which no Apply takes: "" without any.
 function refusedHTML() {
   const paths = S.view === "bot" && S.data ? Object.keys(S.errors).filter(settingItem) : [];
@@ -44,22 +49,30 @@ function renderPending() {
   const running = S.data.status === "training" || S.data.status === "copying";
   const row = l => l.path
     ? `<div class="change">${changeSettingHTML(l)}<button type="button" class="iconbtn" data-undo="${esc(l.path)}" title="Undo this change" aria-label="Undo ${esc(changeName(l.path))}">${ICON.reset}</button></div>`
-    : `<div class="change"><span class="words"><b>${changeKind(l)}</b> · ${esc(l.text)}</span><button type="button" class="btn small link" data-tab="${l.start ? "starts" : l.lesson ? "lessons" : "rewards"}">${l.start ? "Starts tab" : l.lesson ? "Lessons tab" : "Rewards tab"}</button></div>`;
+    : `<div class="change"><span class="words"><b>${changeKind(l)}</b> · ${esc(l.text)}</span><button type="button" class="btn small link" data-tab="${l.start ? "starts" : l.lesson ? "lessons" : "rewards"}">${l.start ? "Practice, Starts" : l.lesson ? "Lessons tab" : "Rewards tab"}</button></div>`;
   put(box, `<div class="row"><b class="display count">${lines.length} ${lines.length === 1 ? "change" : "changes"} waiting</b><span class="what cap" title="${running ? "Apply saves the bot, then carries on training with them (it takes about as long as a save)." : "Apply writes them into the bot's settings; they are used from its next start."}">${esc(changeWords(lines))}</span>
-    <button type="button" class="btn small ghost" data-act="review" aria-expanded="${!!S.showChanges}">${S.showChanges ? "Hide the list" : "Review"}</button><button type="button" class="btn small" data-act="discard">Discard</button><button type="button" class="btn primary" data-act="apply">${running ? "Apply and restart" : "Apply"}</button></div>${refused}
+    <button type="button" class="btn small ghost" data-act="review" aria-expanded="${!!S.showChanges}">${S.showChanges ? "Hide the list" : "Review"}</button><button type="button" class="btn small" data-act="discard">Discard</button><button type="button" class="btn primary" data-act="apply" title="Ctrl+S">${running ? "Apply and restart" : "Apply"}</button></div>${refused}
     ${S.showChanges ? `<div class="list">${lines.map(row).join("")}</div>` : ""}`);
 }
 
-function applyModal() {
+// A bot that trains but has no save yet can still get another brain or other eyes: from the start.
+function applyBeginsAnew(lines) {
+  const b = S.data;
+  return b.status === "training" && !b.saves && lines.some(l => l.path && (settingItem(l.path) || {}).applies === "saves");
+}
+// `start`: Start was pressed with changes waiting, so it starts once they are written.
+function applyModal(start = false) {
   const lines = changeLines();
   const running = S.data.status === "training" || S.data.status === "copying";
   const problems = S.rw && S.rw.bot === S.bot && (S.rw.rewards || []).some(e => (e.problems || []).length);
   modal(`<h2 class="display">Apply ${lines.length} ${lines.length === 1 ? "change" : "changes"}?</h2>
-    <div>${running ? `<b>${esc(S.data.name)} is training.</b> It will save, stop and start again with the changes. Nothing it learned is lost.` : `They are written into ${esc(S.data.name)}'s settings and used from its next start.`}</div>
+    <div>${start ? `${lines.length === 1 ? "It is" : "They are"} written into ${esc(S.data.name)}'s settings, then it trains with ${lines.length === 1 ? "it" : "them"}.` : applyBeginsAnew(lines) ? `<b>${esc(S.data.name)} is training.</b> It will stop and start again with the changes.` : running ? `<b>${esc(S.data.name)} is training.</b> It will save, stop and start again with the changes. Nothing it learned is lost.` : `They are written into ${esc(S.data.name)}'s settings and used from its next start.`}</div>
     ${problems ? '<div class="banner bad">A reward still has a problem (marked in red in the Rewards tab): Apply will refuse until it is fixed.</div>' : ""}
+    ${!start && applyBeginsAnew(lines) ? `<div class="banner warn" data-anew><span>This changes what ${esc(S.data.name)}'s network is. It has no save yet, so it <b>begins again from the start</b> with the change${S.data.agent_steps ? `; its ${steps(S.data.agent_steps)} steps so far do not count` : ""}.</span></div>` : ""}
     ${refusedHTML()}
     <div class="apply-list">${lines.map(l => `<div>${l.path ? changeSettingHTML(l) + cautionHTML(l.path) : `<span class="words"><b>${changeKind(l)}</b> · ${esc(l.text)}</span>`}</div>`).join("")}</div>
-    <div class="foot"><button type="button" class="btn" data-close="1">Not yet</button><button type="button" class="btn primary" data-act="apply-go">${running ? "Apply and restart" : "Apply"}</button></div>`);
+    ${lines.length > 5 ? '<div class="muted small">With many changes at once you cannot tell later which one helped. Settings, Changes you made takes them back.</div>' : ""}
+    <div class="foot"><button type="button" class="btn" data-close="1">Not yet</button><button type="button" class="btn primary" data-act="apply-go" ${start ? 'data-start="1"' : ""}>${start ? "Apply and start" : running ? "Apply and restart" : "Apply"}</button></div>`);
 }
 
 // ---------- actions ----------
@@ -83,17 +96,31 @@ async function stageNow(path, value) {
   const bot = S.bot, epoch = S.discards;
   const out = await call("stage", bot, path, value);
   if (S.bot !== bot || S.discards !== epoch) return;  // another bot, or Discard pressed meanwhile
+  S.also = { ...(S.also || {}), [path]: out.error && Object.keys(out.also || {}).length ? out.also : null };
   if (out.error) { S.errors[path] = out.error; S.typed[path] = value; } else { delete S.errors[path]; delete S.typed[path]; }
   if (out.pending) S.data.pending = out.pending;
   if (!out.error) S.data.cautions = out.cautions || {};
-  rerenderSetting(path);
+  rerenderSetting(path); redrawSetPage("~want");
   stagedElsewhere(path);
 }
 
+// The refused change to `path` with the settings it needs, all at once.
+async function stageTogether(path) {
+  const bot = S.bot, also = (S.also || {})[path] || {}, epoch = S.discards;
+  const out = await checking(call("stage_together", bot, { ...also, [path]: S.typed[path] }));
+  if (S.bot !== bot || S.discards !== epoch) return;
+  if (out.error) { S.errors[path] = out.error; S.also[path] = null; return rerenderSetting(path); }
+  S.data.pending = out.pending; S.data.cautions = out.cautions || {};
+  for (const p of [path, ...Object.keys(also)]) { delete S.errors[p]; delete S.typed[p]; stagedElsewhere(p); }
+  if (S.view === "bot" && S.tab === "settings") keepFocus(renderSettingsParts);
+}
+
 async function unstageNow(path) {
-  const out = await call("unstage", S.bot, path);
+  const bot = S.bot, out = await call("unstage", bot, path);
+  if (S.bot !== bot || !S.data) return;  // another page meanwhile
+  if (out.error) return toast(out, true);
   S.data.pending = out.pending || {}; S.data.cautions = out.cautions || {}; delete S.errors[path]; delete S.typed[path];
-  rerenderSetting(path);
+  rerenderSetting(path); redrawSetPage("~want");
   stagedElsewhere(path);
 }
 
@@ -113,22 +140,62 @@ async function overChanges(dialog) {
   if (S.view === "bot" && S.bot === bot && S.data && changeLines().length) dialog();
 }
 ACTIONS.discard = () => overChanges(discardModal);
-ACTIONS["discard-go"] = async () => { closeModal(); S.discards++; rwSeq++; stSeq++; lsSeq++; const out = await call("discard", S.bot); S.data.pending = out.pending || {}; S.data.reward_changes = []; S.data.start_changes = []; S.data.lesson_changes = []; S.errors = {}; S.typed = {}; S.rw = null; S.st = null; S.ls = null; S.rm = null; return render(); };
+ACTIONS["discard-go"] = async () => { closeModal(); dropOldUndo(true); S.discards++; rwSeq++; stSeq++; lsSeq++; const bot = S.bot, out = await call("discard", bot); if (S.bot !== bot || !S.data) return; if (out.error) return toast(out, true); S.data.pending = out.pending || {}; S.data.reward_changes = []; S.data.start_changes = []; S.data.lesson_changes = []; S.errors = {}; S.typed = {}; S.rw = null; S.st = null; S.ls = null; S.rm = null; return keepPlace(render); };
 ACTIONS["forget-refused"] = async () => {
   const paths = Object.keys(S.errors);
   S.errors = {}; S.typed = {};
   for (const path of paths) { rerenderSetting(path); stagedElsewhere(path); }  // the rows alone: the page stays where it is
 };
-ACTIONS.apply = () => overChanges(applyModal);
-ACTIONS["apply-go"] = async () => {
+ACTIONS.apply = () => overChanges(() => applyModal());
+// Draws the page again at the place it was read: its lists come a moment later, and until then it is held as long.
+function keepPlace(draw) {
+  const at = window.scrollY, body = document.body, until = Date.now() + 3000;
+  body.style.minHeight = body.scrollHeight + "px";
+  draw(); window.scrollTo(0, at);
+  const free = () => {
+    const main = $("#main");
+    if (Date.now() < until && main && main.scrollHeight < at + window.innerHeight * 0.8) return setTimeout(free, 100);
+    body.style.minHeight = "";
+  };
+  setTimeout(free, 300);
+}
+ACTIONS["apply-go"] = async el => {
   await rwChain;  // an edit still on its way
-  const out = await call("apply", S.bot); closeModal();
+  const bot = S.bot, out = await call("apply", bot); closeModal();
   if (out.error && /\brewards\[\d+\]/.test(out.error) && await showRewardProblem()) return;
   if (out.error) return toast(out, true);
-  toast(out.restarting ? "Applied. " + S.bot + " is saving and will start again with the changes." : "Applied " + out.applied + " " + (out.applied === 1 ? "change" : "changes") + ".");
+  // What was refused is not in the file: its box shows the value the bot has again.
+  if (S.bot === bot) { S.errors = {}; S.typed = {}; S.made = null; }
+  dropOldUndo(true);  // of the changes that are in the file now
+  const undo = out.undo ? () => undoApply(bot) : out.back ? () => takeBack(bot, out.back) : null;
+  toast(out.restarting ? "Applied. " + bot + " is saving and will start again with the changes." : `Applied ${out.applied} ${out.applied === 1 ? "change" : "changes"} to ${bot}.`, false, undo && { label: "Undo", run: undo });
   if (out.switched) toast(out.switched);
-  const data = await call("bot", S.bot); if (!data.error) S.data = data; S.rw = null; S.st = null; S.ls = null; S.rm = null; return render();
+  if (out.restarting) followState(bot);
+  if (S.bot !== bot) return;
+  const data = await askBot(bot);
+  if (S.bot !== bot) return;
+  if (!data.error) S.data = data; S.rw = null; S.st = null; S.ls = null; S.rm = null; keepPlace(render); focusField();
+  if (el && el.dataset.start && !out.restarting) return ACTIONS.start();
 };
+// Takes the last Apply of a training bot back: the settings before it wait for Apply, which restarts it.
+async function takeBack(bot, id) {
+  if (S.view !== "bot" || S.bot !== bot) await openBot(bot);
+  await tookOver(bot, await call("settings_take", bot, "state:" + id));
+  return ACTIONS.apply();
+}
+// Takes the last Apply of a stopped bot back.
+async function undoApply(bot) {
+  const out = await call("undo_apply", bot);
+  if (out.error) return toast(out, true);
+  S.made = null;
+  toast(`${bot} has the settings it had before.`);
+  if (S.view !== "bot" || S.bot !== bot) return;
+  const data = await askBot(bot);
+  if (S.bot !== bot) return;
+  if (!data.error) S.data = data;
+  S.rw = null; S.st = null; S.ls = null; S.rm = null;
+  return keepPlace(render);
+}
 on("click", t => {
   if (t.dataset.undo) return unstage(t.dataset.undo);
   if (t.dataset.openset) { closeModal(); return openSetting(t.dataset.openset); }

@@ -26,15 +26,19 @@ document.addEventListener("mousedown", () => { mouseHeld = true; }, true);
 for (const kind of ["mouseup", "dragend", "contextmenu"]) document.addEventListener(kind, letGo, true);
 document.addEventListener("mousemove", e => { if (!e.buttons) letGo(); }, true);  // let go outside the window
 window.addEventListener("blur", letGo);
+const ASKED = new Set();  // the calls not answered yet, each { method, args, since }: 16_waiting.js says so
 async function call(method, ...args) {
   await ready();
+  const asked = { method, args, since: performance.now() };
+  ASKED.add(asked);
   try {
     const out = await bridge()[method](...args);
+    ASKED.delete(asked);
     if (mouseHeld && !S.resting) await new Promise(r => released.push(r));
     return out || {};
   } catch (err) {
     return { error: "NitroLearn did not answer. Try again; if it happens again, close NitroLearn and open it again", details: String(err && err.message || err) };
-  }
+  } finally { ASKED.delete(asked); }
 }
 
 // An answer leaves out the parts the page said it holds and that have not changed (their digests sent back,
@@ -42,6 +46,19 @@ async function call(method, ...args) {
 function withHeld(out, held) {
   if (out && !out.error && held) for (const part of out.same || []) out[part] = held[part];
   return out;
+}
+
+// Runs `run` every `ms` milliseconds, never a second time while its last answer is still on its way (a slow
+// disk): they would pile up. An answer that has not come after two minutes is no longer waited for. While
+// something fills the window over the page (the match viewer sets S.resting) the page asks for nothing.
+function every(ms, run) {
+  let since = 0;
+  return setInterval(async () => {
+    const now = performance.now();
+    if (S.resting || (since && now - since < 120000)) return;
+    since = now;
+    try { await run(); } finally { if (since === now) since = 0; }
+  }, ms);
 }
 
 // ---------- small helpers ----------
@@ -72,7 +89,8 @@ function steps(n) {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
   return String(Math.round(n));
 }
-const num = (v, d = 0) => v == null ? "–" : Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const plus = text => /[1-9]/.test(text) ? text : text.replace("-", "");  // no "-0"
+const num = (v, d = 0) => v == null ? "–" : plus(Number(v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
 function ago(t) {
   if (!t) return "never";
   const s = Math.max(0, Date.now() / 1000 - t);
@@ -81,10 +99,21 @@ function ago(t) {
   if (s < 86400 * 2) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " days ago";
 }
-// A past moment as "2 h ago (Dec 21, 23:01)".
+// The clock as Windows is set (12 or 24 hours; `clock24` is unknown elsewhere: as the browser's language has it).
+function clock(at) {
+  const h24 = ((S.home || BOOT || {}).machine || {}).clock24;
+  return at.toLocaleTimeString("en-US", Object.assign({ hour: "numeric", minute: "2-digit" }, h24 == null ? {} : { hourCycle: h24 ? "h23" : "h12" }));
+}
+const dayOf = at => at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+// A text of Python's with its full dates and times ("2026-12-25 16:05:46") as the page writes them.
+function saidTimes(text) {
+  return String(text).replace(/\b(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)(:\d\d)?\b/g, (all, day, time) => { const at = new Date(`${day}T${time}`); return isNaN(at) ? all : `${dayOf(at)}, ${clock(at)}`; })
+    .replace(/\b(at|about) ([01]\d|2[0-3]):([0-5]\d)\b(?!:)/g, (all, word, h, m) => `${word} ${clock(new Date(2000, 0, 1, h, m))}`);
+}
+// A past moment as "2 h ago (Dec 21, 11:01 PM)".
 function agoAt(t) {
   const at = new Date(t * 1000);
-  return `${ago(t)} (${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`;
+  return `${ago(t)} (${dayOf(at)}, ${clock(at)})`;
 }
 function duration(s) {
   s = Math.max(0, Math.round(s || 0));
@@ -106,7 +135,7 @@ function statusWord(b) {
 // Whether training on this PC runs on the processor alone (no graphics card it can use); false when unknown.
 function noCard() { const m = S.home && S.home.machine; return !!m && m.graphics_card === false; }
 // A bot training whose first round of training since its start has not ended: its numbers are not in yet.
-function firstRoundWord() { return "Waiting for its first round of training" + (noCard() ? " (it can take several minutes on the processor)" : ""); }
+function firstRoundWord() { return "Waiting for its first round of training" + (noCard() ? " (on the processor up to a minute, longer with a big brain)" : ""); }
 // What a bot that was asked to stop does until its trainer has ended.
 const STOPPING = "Stopping – saving after this step";
 function copiedOnly(b) { return b.copied_replays && b.saves && !b.agent_steps && !b.copy_so_far; }
@@ -144,7 +173,7 @@ function fmt(v) {
   if (a >= 1000) return num(v, 0);
   if (a >= 10) return num(v, 1);
   if (a >= 0.1) return num(v, 3);
-  return Number(v).toPrecision(3);
+  return plus(Number(v).toPrecision(3));
 }
 
 function allSections(list) { return list.flatMap(s => [s, ...allSections(s.sections || [])]); }

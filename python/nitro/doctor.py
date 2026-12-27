@@ -104,12 +104,16 @@ def runs_on(arch_list: Sequence[str], major: int, minor: int) -> bool:
     return False
 
 
+NO_CARD = "No NVIDIA graphics card found"  # nothing to fix: the page says it as a note, not as a warning
+
+
 def gpu_result(facts: GpuFacts) -> CheckResult:
     reinstall = INSTALLER + " That picks the learning engine for this card."
     # Training works on the processor too (far slower), so a missing card is a warning, not a failure.
     cpu_only = (
-        "NitroLearn trains on NVIDIA cards only; AMD and Intel cards are not used. Bots still train here on "
-        "the processor, many times slower. "
+        "NitroLearn trains on NVIDIA cards only; AMD and Intel cards are not used. Bots train here on the "
+        "processor instead: many times slower, but a small 1v1 bot still learns to go for the ball within "
+        "minutes. "
     )
     if facts.torch_cuda is None:
         return CheckResult(
@@ -124,7 +128,7 @@ def gpu_result(facts: GpuFacts) -> CheckResult:
         return CheckResult(
             GPU,
             Status.WARN,
-            "No NVIDIA graphics card found",
+            NO_CARD,
             cpu_only + "If this PC has an NVIDIA card: update its driver and restart, then " + CHECK_AGAIN,
             actions=(DRIVERS,),
         )
@@ -479,6 +483,14 @@ def temp_space_result(folder: Path, free_gb: float) -> CheckResult:
     return CheckResult("Temp folder", Status.OK, detail)
 
 
+def disk_results(here: Path, temp: Path) -> list[CheckResult]:
+    """The room on the disk NitroLearn is on and, when it is another one, on that of the temporary files."""
+    results = [disk_result(here, shutil.disk_usage(here).free / 1024**3)]
+    if here.stat().st_dev != temp.stat().st_dev:
+        results.append(temp_space_result(temp, shutil.disk_usage(temp).free / 1024**3))
+    return results
+
+
 def torch_result(err: BaseException, vc_found: bool) -> CheckResult:
     """PyTorch itself could not be loaded."""
     fix = "Install the Visual C++ runtime first (see its check)." if not vc_found else INSTALLER
@@ -512,10 +524,7 @@ def run_checks(meshes: Path, package_version: str) -> list[CheckResult]:
         local = os.environ.get("LOCALAPPDATA")
         programs = Path(local) if local else None
         results.append(rlbot_result(look_for_rlbot([Path.cwd() / "runs", PROJECT / "runs"], programs)))
-    here = Path.cwd()
-    results.append(disk_result(here, shutil.disk_usage(here).free / 1024**3))
-    temp = Path(tempfile.gettempdir())
-    results.append(temp_space_result(temp, shutil.disk_usage(temp).free / 1024**3))
+    results += disk_results(Path.cwd(), Path(tempfile.gettempdir()))
     return results
 
 

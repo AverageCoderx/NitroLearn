@@ -96,8 +96,8 @@ def test_it_becomes_a_bot_of_the_users_own_with_its_networks(
 ) -> None:
     api = Api(ROOT, tmp_path / "runs")
     shown = api.home()["ready_bot"]
-    assert shown["name"] == ready_bot.NAME and not shown["added"]
-    said = " ".join(shown["about"])
+    assert shown["name"] == ready_bot.NAME and not shown["bot"]
+    said = " ".join(ready_bot.about())
     assert "97% of the goals against a scripted ball chaser and 90%" in said and "real players" in said
     assert api.add_ready_bot() == {"unpacked": ready_bot.NAME, "notes": [], "rust": []}
     state = RunFolder(tmp_path / "runs" / ready_bot.NAME).load_latest()
@@ -108,17 +108,39 @@ def test_it_becomes_a_bot_of_the_users_own_with_its_networks(
     assert bot["start"]["chip"] == f"Started from {ready_bot.STARTED_FROM}"
 
 
+def test_training_on_never_pushes_out_the_save_it_came_with(
+    tmp_path: Path, ours: dict[str, torch.Tensor]
+) -> None:
+    card = json.loads(ready_bot.CARD.read_text(encoding="utf-8")) | {"steps": 1000}
+    ready_bot.CARD.write_text(json.dumps(card), encoding="utf-8")
+    api, runs = Api(ROOT, tmp_path / "runs"), tmp_path / "runs"
+    api.add_ready_bot()
+    folder = RunFolder(runs / ready_bot.NAME)
+    first = folder.checkpoints / f"{1000:012d}"
+    assert RunFolder.kept_words(first) == "as it came with NitroLearn"
+    later = [folder.checkpoints / f"{steps:012d}" for steps in range(2000, 12000, 1000)]
+    assert first not in RunFolder._surplus([first, *later], 5, 0) and later[0] in RunFolder._surplus(
+        [first, *later], 5, 0
+    )
+    folder.keep_save(1000, None)
+    ready_bot.keep_original(folder)
+    assert RunFolder.kept_words(first) is not None, "one added by an earlier NitroLearn, at its next start"
+    other = make_bot(runs, "mine", saves=1)
+    ready_bot.keep_original(other)
+    assert RunFolder.kept_words(other.checkpoints / f"{1000:012d}") is None, "nobody else's bot is touched"
+
+
 def test_its_button_goes_while_it_is_in_the_garage_whatever_it_is_called(
     tmp_path: Path, ours: dict[str, torch.Tensor]
 ) -> None:
     api = Api(ROOT, tmp_path / "runs")
     make_bot(tmp_path / "runs", "another")
     api.add_ready_bot()
-    assert api.home()["ready_bot"]["added"]
+    assert api.home()["ready_bot"]["bot"] == ready_bot.NAME
     assert api.rename_bot(ready_bot.NAME, "sparring") == {"renamed": "sparring"}
-    assert api.home()["ready_bot"]["added"]
+    assert api.home()["ready_bot"]["bot"] == "sparring"
     assert "error" not in api.delete_bot("sparring")
-    assert not api.home()["ready_bot"]["added"], "deleted: it can be added again"
+    assert api.home()["ready_bot"]["bot"] == "", "deleted: it can be added again"
 
 
 def test_a_bot_of_its_name_is_never_overwritten(tmp_path: Path, ours: dict[str, torch.Tensor]) -> None:
@@ -131,7 +153,7 @@ def test_a_bot_of_its_name_is_never_overwritten(tmp_path: Path, ours: dict[str, 
     assert added["unpacked"] == asked["free"] and mine.settings.read_text(encoding="utf-8") == text
     replaced = api.unpack_bot(asked["path"], True)
     assert replaced["unpacked"] == ready_bot.NAME, "under its own name, not the pack's"
-    kept = list((runs / pack.REPLACED).iterdir())
+    kept = list((runs / ".deleted").iterdir())
     assert len(kept) == 1 and (kept[0] / "settings.toml").read_text(encoding="utf-8") == text
 
 
@@ -189,7 +211,7 @@ def test_a_damaged_file_adds_nothing(tmp_path: Path, ours: dict[str, torch.Tenso
     else:
         ready_bot.FILE.write_bytes(data if how == "changed" else data[: len(data) // 2])
     api = Api(ROOT, tmp_path / "runs")
-    assert api.home()["ready_bot"]["added"] is False, "the button stays, and says what is wrong"
+    assert api.home()["ready_bot"]["bot"] == "", "the button stays, and says what is wrong"
     assert "update NitroLearn" in api.add_ready_bot()["error"]
     assert not [p for p in (tmp_path / "runs").glob("*") if p.name != ".dashboard"]
 
@@ -207,7 +229,7 @@ def test_no_damage_to_the_file_takes_the_garage_page_down(
         data[at] ^= 0x21
         ready_bot.FILE.write_bytes(data)
         shown = ready_bot.view(tmp_path / "runs")
-        assert shown is not None and shown["added"] is False, at
+        assert shown is not None and shown["bot"] == "", at
     ready_bot.FILE.write_bytes(whole[:-1] + bytes([whole[-1] ^ 0x21]))
     assert "update NitroLearn" in Api(ROOT, tmp_path / "runs").add_ready_bot()["error"]
 
@@ -306,26 +328,55 @@ def test_the_pages_buttons_add_it_and_then_go(
                     make_bot(runs, "mine")
                 tab = opened(browser, api, errors)
                 assert tab.locator("#g-ready").count() == 1, place
-                tab.click("#g-ready")
-                assert ready_bot.TITLE in tab.text_content(".modal h2")
-                assert "online matches against real players" in tab.text_content(".modal")
-                assert not (runs / ready_bot.NAME).exists(), "nothing before Add it"
-                tab.click("#ready-add")
-                tab.wait_for_selector("[role=tab]")
+                # The viewer itself is tested in test_dashboard_watch.py: here, that it is asked to play live.
+                tab.evaluate("window.shown = []; watchShow = (bot, what) => { shown.push([bot, what]); }; 0")
+                tab.dblclick("#g-ready")
+                tab.wait_for_function("shown.length")
+                assert tab.evaluate("shown") == [[ready_bot.NAME, {"live": {"size": 1, "follow": True}}]], (
+                    "one press: added, opened and playing"
+                )
                 assert (runs / ready_bot.NAME / "run.json").is_file()
-                assert f"Added {ready_bot.NAME}." in tab.text_content("body")
+                assert "real players" in api.bot(ready_bot.NAME)["notes"]["bot"]
                 tab.click(".nav [data-go=home]")
                 tab.wait_for_selector(f"#bay-{ready_bot.NAME}")
                 assert tab.locator("#g-ready").count() == 0, f"{place}: gone once it is there"
-                assert tab.evaluate("COMMANDS.find(c => c.id === 'ready-bot').when()") is False
+                assert tab.evaluate("COMMANDS.find(c => c.id === 'ready-bot').when()") is True
+                if place == "welcome":
+                    assert tab.text_content("#setup-next") == "Make your own bot", (
+                        "it does not count as theirs"
+                    )
                 tab.close()
+
+            runs = tmp_path / "trained on" / "runs"
+            runs.mkdir(parents=True)
+            card = json.loads(ready_bot.CARD.read_text(encoding="utf-8"))
+            ready_bot.CARD.write_text(json.dumps(card | {"steps": 1000}), encoding="utf-8")
+            api = quiet(Api(ROOT, runs))
+            api.add_ready_bot()
+            saves = RunFolder(runs / ready_bot.NAME).checkpoints
+            tab = opened(browser, api, errors)
+            tab.click(f"#main [data-bot={ready_bot.NAME}] >> nth=0")
+            tab.wait_for_function("S.tools")
+            assert tab.locator("[data-act=ready-back]").count() == 0, "as it came"
+            started: list[str] = []
+            api.start = lambda name: started.append(name) or {"started": True}  # type: ignore[method-assign, func-returns-value]
+            tab.evaluate("S.home.ready_bot.steps = 1000; ACTIONS.start()")
+            assert "gets worse" in tab.text_content(".modal") and not started, "asked first"
+            tab.click("[data-act=ready-train]")
+            tab.wait_for_selector(".toast >> text=Starting")
+            assert started == [ready_bot.NAME]
+            shutil.copytree(saves / f"{1000:012d}", saves / f"{2000:012d}")
+            tab.evaluate("refreshBot()")
+            tab.click("[data-act=ready-back] >> nth=0")
+            tab.wait_for_selector(".modal h2 >> text=Go back to")
+            assert "1.0K steps" in tab.text_content(".modal h2")
+            tab.close()
 
             runs = tmp_path / "taken" / "runs"
             runs.mkdir(parents=True)
             make_bot(runs, ready_bot.NAME)
             tab = opened(browser, quiet(Api(ROOT, runs)), errors)
             tab.evaluate("COMMANDS.find(c => c.id === 'ready-bot').run()")
-            tab.click("#ready-add")
             tab.wait_for_selector("#up-name")
             assert "already a bot called" in tab.text_content(".modal h2")
             tab.click("[data-act=unpack-rename]")
@@ -382,7 +433,8 @@ def test_the_bot_that_ships_trains_on_and_becomes_an_rlbot_bot(tmp_path: Path) -
 
 
 def test_the_handbook_tells_of_it_once_it_is_there_and_not_before() -> None:
-    told = "ready-trained bot" in (ROOT / "docs" / "guide" / "first-bot.md").read_text(encoding="utf-8")
+    page = (ROOT / "docs" / "guide" / "first-bot.md").read_text(encoding="utf-8")
+    told = "A bot that is already trained" in page
     assert told == ready_bot.FILE.is_file(), "the bot's file and the pages about it go in together"
 
 

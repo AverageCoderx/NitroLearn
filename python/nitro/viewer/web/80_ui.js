@@ -6,9 +6,8 @@
 NV.ui = (() => {
   const SPEEDS = [0.25, 0.5, 1, 2, 4];
   const QUALITIES = [["auto", "Auto"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["ultra", "Ultra"]];
-  // One letter per mechanics mark, in the order of the mark bits.
-  const MECHANICS = [["A", "Aerial touch"], ["D", "Dribble"], ["F", "Flick"], ["DT", "Double tap"],
-    ["R", "Flip reset"], ["S", "Shot on goal"], ["SV", "Save"], ["X", "Demolition"]];
+  // The moves the game marks, in the order of the mark bits.
+  const MECHANICS = ["Aerial touch", "Dribble", "Flick", "Double tap", "Flip reset", "Shot", "Save", "Demolition"];
   const DEFAULTS = { tags: true, tagSpeed: false, thinking: true, attention: true, hitboxes: false, minimap: false };
   const KMH = 0.036;
   const IDLE_SECONDS = 3.5;
@@ -27,7 +26,7 @@ NV.ui = (() => {
   const size = { w: 0, h: 0, compact: false };
   const timeline = { from: 0, to: 1, w: 0, dirty: true, drag: false, resume: false, frames: -1, wait: 0 };
   const values = { seen: 0, lo: Infinity, hi: -Infinity };
-  const lines = { group: null, looks: [], talk: [] };
+  const lines = { group: null, looks: [], talk: [], h: 1 };
   const marks = { lists: [], read: 0 };
   const shown = { playing: null, speed: null, score: [-1, -1], clock: "", live: null, now: "", total: "", quality: "" };
   const v = new THREE.Vector3(), v2 = new THREE.Vector3(), side = new THREE.Vector3(), look = new THREE.Vector3();
@@ -77,7 +76,9 @@ NV.ui = (() => {
   // To a little before the next goal (step 1) or the one before (step -1). Going back again soon after a
   // jump goes one goal further, instead of to the same one.
   function seekGoal(step) {
-    const starts = rec.goals.map((goal) => Math.max(0, goal.frame / rec.fps - GOAL_LEAD));
+    const starts = rec.plays.length
+      ? rec.plays.map((play) => play.from / rec.fps)
+      : rec.goals.map((goal) => Math.max(0, goal.frame / rec.fps - GOAL_LEAD));
     const again = GOAL_AGAIN * Math.max(1, player.speed);
     const to = step > 0 ? starts.find((t) => t > player.t + 0.05) : starts.filter((t) => t < player.t - again).pop();
     if (to === undefined) return;
@@ -120,7 +121,9 @@ NV.ui = (() => {
   // ---------- the top: score, clock, title, live ----------
 
   function buildTop() {
-    setText(el.title, rec.title);
+    setText(el.title, rec.shownTitle);
+    if (rec.names) [el.nameBlue, el.nameOrange].forEach((name, team) => setText(name, rec.names[team]));
+    buildPlays();
     setText(el.subtitle, rec.short || rec.subtitle);
     if (rec.short) el.subtitle.dataset.tip = rec.subtitle;
     el.subtitle.hidden = !rec.subtitle;
@@ -128,7 +131,7 @@ NV.ui = (() => {
     el.liveBadge.hidden = !rec.live;
     el.goLive.addEventListener("click", goLive, { signal: NV.ending.signal });
     NV.on("title", ({ title }) => {
-      setText(el.title, title || "");
+      setText(el.title, title ? rec.shownTitle : "");
       el.titleRow.hidden = !title && !rec.subtitle && el.liveBadge.hidden;
     });
     NV.on("live-ended", liveEnded);
@@ -241,7 +244,10 @@ NV.ui = (() => {
       el.play.classList.toggle("nv-playing", playing);
       el.play.setAttribute("aria-label", playing ? "Pause" : "Play");
     }
-    if (el.goalNext.hidden === rec.goals.length > 0) el.goalNext.hidden = el.goalBefore.hidden = !rec.goals.length;
+    if (el.goalNext.hidden === rec.goals.length + rec.plays.length > 0) {
+      el.goalNext.hidden = el.goalBefore.hidden = !(rec.goals.length + rec.plays.length);
+    }
+    showPlay(Math.floor(player.t * rec.fps + 1e-6));
     if (player.speed !== shown.speed) {
       shown.speed = player.speed;
       for (const button of el.speeds.children) {
@@ -430,6 +436,46 @@ NV.ui = (() => {
     }
   }
 
+  // ---------- best plays ----------
+
+  // The name of the play on, which opens the list of all of them.
+  function buildPlays() {
+    if (!rec.plays.length) return;
+    el.playNow.hidden = false;
+    for (const [button, text] of [[el.goalBefore, "The play before"], [el.goalNext, "The next play"]]) {
+      button.dataset.tip = text;
+      button.setAttribute("aria-label", text);
+    }
+    el.playNow.addEventListener("click", () => togglePlays(el.plays.hidden), { signal: NV.ending.signal });
+    rec.plays.forEach((play, index) => {
+      const line = make("button", "nv-menu-action", `${index + 1}. ${play.name}`);
+      line.type = "button";
+      if (play.new) line.append(make("span", "nv-mark", "First time"));
+      line.addEventListener("click", () => {
+        togglePlays(false);
+        player.seek(play.from / rec.fps);
+        setPlaying(true);
+      }, { signal: NV.ending.signal });
+      el.plays.append(line);
+    });
+  }
+  function togglePlays(on) {
+    el.plays.hidden = !on;
+    el.playNow.setAttribute("aria-expanded", String(on));
+  }
+  let playShown = -2;
+  function showPlay(frame) {
+    if (!rec.plays.length) return;
+    const now = rec.playAt(frame);
+    if (now === playShown) return;
+    playShown = now;
+    const play = rec.plays[now];
+    setText(el.playNow, play ? `${now + 1} of ${rec.plays.length} \u00b7 ${play.name}` : "Best plays");
+    [...el.plays.children].forEach((line, index) => line.setAttribute("aria-current", String(index === now)));
+    // Each play is filmed from behind the car that made it, in the cameras that ride along.
+    if (play && play.car !== NV.cams.car) NV.cams.follow(play.car);
+  }
+
   // ---------- the cars' cards ----------
 
   function buildCars() {
@@ -437,7 +483,8 @@ NV.ui = (() => {
     for (let car = 0; car < rec.cars; car++) {
       const team = rec.teams[car] ? 1 : 0;
       const number = ++counts[team];
-      names.push(`${NV.TEAMS[team].name} ${number}`);
+      const alone = rec.names && rec.teams.filter((other) => !!other === !!team).length === 1;
+      names.push(alone ? rec.names[team] : `${rec.names ? rec.names[team] : NV.TEAMS[team].name} ${number}`);
       const root = make("div", "nv-card");
       root.style.setProperty("--nv-team", teamCss(team));
       const head = make("button", "nv-card-head");
@@ -475,7 +522,6 @@ NV.ui = (() => {
       el.tags.appendChild(tag);
       tags.push({ root: tag, boost: tagBoost, speed: tagSpeed, fill: tagFill, on: false });
     }
-    setText(el.helpLetters, MECHANICS.map(([letter, name]) => `${letter} ${name.toLowerCase()}`).join(", "));
   }
 
   // The mechanics marks of every car, read once from the recording (and again as a live game grows):
@@ -526,8 +572,7 @@ NV.ui = (() => {
       if (letters !== card.letters) {
         card.letters = letters;
         card.marks.replaceChildren(...letters.split(",").filter(Boolean).map((k) => {
-          const badge = make("span", "nv-mark", MECHANICS[k][0]);
-          badge.dataset.tip = MECHANICS[k][1];
+          const badge = make("span", "nv-mark", MECHANICS[k]);
           return badge;
         }));
       }
@@ -715,7 +760,7 @@ NV.ui = (() => {
     side.crossVectors(look, v);
     if (side.lengthSq() < 1e-8) return false;
     side.normalize();
-    const metresPerPixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, size.h);
+    const metresPerPixel = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, lines.h);
     for (let end = 0; end < 2; end++) {
       const p = ends[end];
       p.y += height;
@@ -729,7 +774,9 @@ NV.ui = (() => {
     return true;
   }
 
-  function updateLines(world) {
+  // `h`: how high the picture is, in the pixels the strips' widths are given in.
+  function updateLines(world, h) {
+    lines.h = h;
     const index = NV.cams.car, attention = rec.attention;
     let looksUsed = 0, talkUsed = 0;
     const me = index >= 0 ? world.cars[index] : null;
@@ -927,6 +974,7 @@ NV.ui = (() => {
       toggleMenu(false);
       closeCamSettings();
       closePractice();
+      NV.clip.close();
       offerControls();
     } else el.show.hidden = true;
     measure();
@@ -975,6 +1023,7 @@ NV.ui = (() => {
   function openCamSettings() {
     toggleMenu(false);
     closePractice();
+    NV.clip.close();
     showCamSettings();
     el.camPanel.hidden = false;
     el.camGear.setAttribute("aria-expanded", "true");
@@ -1044,7 +1093,7 @@ NV.ui = (() => {
     const frame = host.getBoundingClientRect(), box = target.getBoundingClientRect();
     const w = el.tip.offsetWidth, h = el.tip.offsetHeight;
     let x = box.left - frame.left + box.width / 2 - w / 2, y = box.top - frame.top - h - 8;
-    if (target.closest(".nv-menu, .nv-camset")) {
+    if (target.closest(".nv-menu, .nv-camset, .nv-clip")) {
       x = box.left - frame.left - w - 10;
       y = box.top - frame.top + box.height / 2 - h / 2;
       if (x < 6) {
@@ -1123,10 +1172,18 @@ NV.ui = (() => {
     if (key === "Tab") return onTab(event);
     // A field keeps its keys, but Escape still closes the viewer's own panel it sits in.
     if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && !(key === "Escape" && inside)) return;
+    if (NV.clip.saving) {
+      // A clip is being made: Escape gives it up, its Cancel button answers to the keyboard, nothing else acts.
+      if (key === "Escape") NV.clip.cancel();
+      if (!NV.clip.keepsKey(key)) event.preventDefault();
+      return;
+    }
     activeAt = 0;
+    if (key === "Escape" && !el.plays.hidden) return togglePlays(false);
     if (key === "Escape") {
       if (!el.help.hidden) closeHelp();
       else if (!el.camPanel.hidden) closeCamSettings();
+      else if (NV.clip.close()) host.focus({ preventScroll: true });
       else if (!el.menu.hidden) toggleMenu(false);
       else if (NV.practice.isOpen) closePractice();
       else if (canClose()) close();
@@ -1155,6 +1212,7 @@ NV.ui = (() => {
     else if (key === "f") fullScreen();
     else if (key === "l") goLive();
     else if (key === "r") NV.rewards.choose();
+    else if (key === "c") NV.clip.toggle();
     else if (!NV.cams.key(event.code, true)) return;
     event.preventDefault();
   }
@@ -1179,7 +1237,7 @@ NV.ui = (() => {
     }, { signal: NV.ending.signal });
     host.addEventListener("pointermove", (event) => {
       activeAt = 0;
-      overControl = !!event.target.closest(".nv-bar, .nv-tools, .nv-menu, .nv-camset, .nv-card, .nv-hint, .nv-show");
+      overControl = !!event.target.closest(".nv-bar, .nv-tools, .nv-menu, .nv-camset, .nv-clip, .nv-card, .nv-hint, .nv-show");
       if (host.classList.contains("nv-hidden")) offerControls();
     }, { signal: NV.ending.signal });
     host.addEventListener("pointerleave", () => {
@@ -1191,7 +1249,7 @@ NV.ui = (() => {
   function updateFading(dt) {
     const active = document.activeElement, now = performance.now();
     const busy = !(player.playing || player.atLive) || overControl || timeline.drag || !el.menu.hidden || !el.help.hidden
-      || !el.camPanel.hidden || !el.hint.hidden || NV.practice.isOpen
+      || !el.camPanel.hidden || NV.clip.isOpen || !el.hint.hidden || NV.practice.isOpen
       || (host.contains(active) && active !== host && active.matches(":focus-visible"));
     if (busy || !activeAt) activeAt = now;
     host.classList.toggle("nv-idle", now - activeAt > IDLE_SECONDS * 1000);
@@ -1212,6 +1270,20 @@ NV.ui = (() => {
     host.style.setProperty("--nv-bar", `${safe.bottom}px`);
   }
 
+  // What does not fit beside the score makes room: first the tools' names, then the logo, and the score takes
+  // its place. Measured, as the tools differ (the dashboard's Close button) and the clock grows.
+  let topChanged = false;
+  function fitTop() {
+    topChanged = false;
+    const score = host.querySelector(".nv-score"), tools = host.querySelector(".nv-tools");
+    if (!tools.offsetWidth) return; // the controls are hidden
+    const steps = ["nv-tight", "nv-aside"];
+    host.classList.remove(...steps);
+    for (const step of steps) {
+      if (score.getBoundingClientRect().right + 12 > tools.getBoundingClientRect().left) host.classList.add(step);
+    }
+  }
+
   function layout({ w, h }) {
     size.w = w;
     size.h = h;
@@ -1221,10 +1293,10 @@ NV.ui = (() => {
     size.compact = w < 620;
     host.classList.toggle("nv-mid", w < 1080);
     host.classList.toggle("nv-nologo", w < 960);
-    host.classList.toggle("nv-tight", w < 1000);
     host.classList.toggle("nv-narrow", w < 800);
     host.classList.toggle("nv-compact", size.compact);
     host.classList.toggle("nv-low", h < 520);
+    fitTop();
     placeThinking();
     measure();
     timeline.dirty = true;
@@ -1255,10 +1327,17 @@ NV.ui = (() => {
     NV.on("resize", layout);
     const watch = new ResizeObserver(measure);
     for (const node of [el.bar, el.top, el.dock, el.teamBlue]) watch.observe(node);
-    NV.atStop(() => watch.disconnect());
+    // In the next frame: changing a watched size right here is an error to the browser, and to the page's guard.
+    const beside = new ResizeObserver(() => (topChanged = true));
+    for (const name of [".nv-score", ".nv-tools"]) beside.observe(host.querySelector(name));
+    NV.atStop(() => {
+      watch.disconnect();
+      beside.disconnect();
+    });
   }
 
   function update(world, dt) {
+    if (topChanged) fitTop();
     updateTop(world);
     updateBar();
     updateTimeline(dt);
@@ -1272,7 +1351,7 @@ NV.ui = (() => {
       if (!el.menu.hidden) updateQuality();
     }
     updateTags(world);
-    updateLines(world);
+    updateLines(world, size.h);
     if (options.minimap && !host.classList.contains("nv-hidden")) drawMinimap(world);
     updateFading(dt);
   }
@@ -1280,6 +1359,12 @@ NV.ui = (() => {
   return {
     build,
     update,
+    updateLines,
+    // The timeline for other parts: the time under the pointer, and where a time is (pixels from its left; one
+    // before or after what a live game's timeline shows is at its edge).
+    timeAt,
+    timeX: (t) => NV.clamp(timelineX(t * rec.fps), 0, timeline.w),
+    paint,
     options,
     names,
     setOption,

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -20,19 +21,23 @@ import shutil
 import sys
 import time
 import tomllib
+import zipfile
+import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nitro import _core
+from nitro import _core, timeline
 from nitro.config import NitroConfig
 from nitro.config.loader import NOT_UTF8, ConfigError, ConfigIssue, KeyLocator, parse_toml
 from nitro.config.schema import PROJECT, ModelConfig
 from nitro.typed import COMMAND, in_window
 
 _CHECKPOINT = re.compile(r"^\d{12}$")
+_HELD_SECONDS = 10.0  # how long a start waits for a save another program holds
 _KEPT = "kept"  # a checkpoint with this file is never pruned
+_KEPT_BY_YOU = "kept by you: "  # that file's text for a save the person marked, before their own words
 # A checkpoint with this file holds a copy of replays still being made (pretrain.save_every): it can be
 # watched, exported and have rewards tried on it, but the bot's next start carries on the copy.
 COPY_SO_FAR = "copy_so_far.json"
@@ -266,6 +271,13 @@ class UnreadableSave(Exception):
         self.locked = locked  # only held by another program or not ours to open: not damaged
 
 
+def not_empty(path: Path) -> Path:
+    """`path`; EOFError for an empty file, which newer PyTorch calls an old kind of save instead."""
+    if path.stat().st_size == 0:
+        raise EOFError(f"{path.name} is empty")
+    return path
+
+
 def unreadable_reason(err: BaseException) -> str:
     """Why a save file could not be read, in plain words."""
     if isinstance(err, OSError):
@@ -281,6 +293,23 @@ def _readers(bad: list[tuple[Path, BaseException]]) -> str:
         f"The save at {int(path.name):,} steps: {type(err).__name__}: {str(err).partition(chr(10))[0][:300]}"
         for path, err in bad
     )
+
+
+def disk_full(err: BaseException) -> bool:
+    """Whether a write failed because the disk (or this user's share of it) is full."""
+    return isinstance(err, OSError) and (
+        err.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None))
+        or getattr(err, "winerror", None) in (39, 112)
+    )
+
+
+def blank(text: str) -> bool:
+    """Whether a file's text holds nothing: empty, or the zeros a power cut leaves in a file on Windows."""
+    return not text.strip("\0\ufeff \t\r\n")
+
+
+# A blank settings file of a bot: every setting would silently be at its default, its rewards included.
+EMPTY_SETTINGS = "the settings file is empty (cut short, as by a crash, a power cut or a full disk)"
 
 
 def _warn(line: str) -> None:
@@ -431,7 +460,8 @@ class RunFolder:
         save still starts from that run."""
         name = name or time.strftime("run-%Y%m%d-%H%M%S")
         folder = cls(runs / name)
-        if folder.root.exists():
+        text = settings.read_text(encoding="utf-8-sig")
+        if folder.root.exists() and not folder._cut_short(text):
             again = (
                 ""
                 if folder.complete_checkpoints() or not folder.info.is_file()
@@ -442,9 +472,10 @@ class RunFolder:
                 f"A run called '{name}' already exists in {runs}. To continue it, use: "
                 f"{resume_command(folder)}.{again}"
             )
-        text = settings.read_text(encoding="utf-8-sig")
-        folder.checkpoints.mkdir(parents=True)
-        folder.settings.write_text(text, encoding="utf-8")
+        from nitro.dashboard import edits
+
+        folder.checkpoints.mkdir(parents=True, exist_ok=True)
+        edits.save(folder.settings, text)
         # Relative paths in the copy keep meaning what they meant next to the original file. The file's name
         # and what the copy said are kept too, so a run that stops before its first save can read the file
         # again once it is fixed (`refresh_settings`).
@@ -455,8 +486,21 @@ class RunFolder:
         )
         if start_from:
             info["start_from"] = start_from
-        folder.info.write_text(json.dumps(info), encoding="utf-8")
+        edits.save(folder.info, json.dumps(info))  # last: with it the folder is a bot
         return folder
+
+    def _cut_short(self, text: str) -> bool:
+        """Whether this folder is only what `create` leaves when it is cut short (no run.json, no save, at
+        most the settings `text`): no bot yet, so the name is free."""
+        if self.info.exists() or (self.checkpoints.is_dir() and any(self.checkpoints.iterdir())):
+            return False
+        if self.settings.exists() and self.settings.read_text("utf-8", errors="replace") not in ("", text):
+            return False
+        ours = (self.checkpoints.name, self.settings.name)
+        cut = tuple(f.name + "." for f in (self.settings, self.info))  # edits.save's partial files
+        return self.root.is_dir() and all(
+            p.name in ours or (p.name.startswith(cut) and p.suffix == ".partial") for p in self.root.iterdir()
+        )
 
     def started_with(self) -> Path | None:
         """The settings file this run was made from (`nitro train`, `nitro new`), or None when not known."""
@@ -613,6 +657,8 @@ class RunFolder:
                 text = self.settings.read_text(encoding="utf-8-sig")
             except UnicodeDecodeError:
                 raise ConfigError(self.settings, [ConfigIssue("", NOT_UTF8)]) from None
+            if blank(text) and info.get("settings_copied") != _digest(text):
+                raise ConfigError(self.settings, [ConfigIssue("", EMPTY_SETTINGS)])
         config = with_old_defaults(
             parse_toml(text, NitroConfig, file=self.settings, base_dir=base_dir), info, text
         )
@@ -659,35 +705,109 @@ class RunFolder:
         # A save interrupted by a kill or a power cut leaves a `.partial` folder behind, at any step count.
         for stale in self.checkpoints.glob("*.partial"):
             shutil.rmtree(stale, ignore_errors=True)
-        import torch  # here, not at the top: the dashboard reads runs without loading PyTorch (1.4 GB, PC)
+        import torch  # here, not at the top: the dashboard reads runs without loading PyTorch (1.4 GB)
+
+        def write() -> None:
+            try:
+                partial.mkdir(parents=True)
+                with (partial / "state.pt").open("wb") as file:
+                    torch.save(state, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                if kept:
+                    (partial / _KEPT).write_text("kept through pruning\n", encoding="utf-8")
+                if copy_so_far is not None:
+                    (partial / COPY_SO_FAR).write_text(json.dumps(copy_so_far), encoding="utf-8")
+            except BaseException:
+                shutil.rmtree(partial, ignore_errors=True)  # a full disk gets its space back
+                raise
 
         try:
-            partial.mkdir(parents=True)
-            with (partial / "state.pt").open("wb") as file:
-                torch.save(state, file)
-                file.flush()
-                os.fsync(file.fileno())
-            if kept:
-                (partial / _KEPT).write_text("kept through pruning\n", encoding="utf-8")
-            if copy_so_far is not None:
-                (partial / COPY_SO_FAR).write_text(json.dumps(copy_so_far), encoding="utf-8")
-        except BaseException:
-            shutil.rmtree(partial, ignore_errors=True)  # a full disk gets its space back
-            raise
+            write()
+        except OSError as err:
+            if not disk_full(err) or not self._make_room(final, keep, milestone_steps):
+                raise
+            write()
         if final.exists():
             shutil.rmtree(final)
         os.replace(partial, final)
         # Saves at more steps than this one were passed over on resuming (they do not read): they are
         # left where they are and do not count, or the run's new saves would be pruned in their stead.
         complete = [path for path in self.complete_checkpoints() if path <= final]
+        for old_save in self._surplus(complete, keep, milestone_steps):
+            # One that cannot go now (Windows: another program reads it) goes with a later save: it is no
+            # reason to stop training.
+            shutil.rmtree(old_save, ignore_errors=True)
+        timeline.note(self.root, timeline.SAVE, steps=agent_steps)
+        return final
+
+    def _make_room(self, final: Path, keep: int, milestone_steps: int) -> bool:
+        """For a save `final` that did not fit on the disk: deletes the saves it replaces before it is written
+        instead of after, oldest first and no more than needed. False, with nothing deleted, when they would
+        not make enough room, or when the newest save that reads is one of them."""
+        from nitro.dashboard.bots import readable
+
+        before = [path for path in self.complete_checkpoints() if path < final]
+        old = self._surplus([*before, final], keep, milestone_steps)
+
+        def reads(path: Path) -> bool:
+            """Every byte read against its checksum, not loaded: a giant bot's save fills the memory."""
+            try:
+                with zipfile.ZipFile(path / "state.pt") as archive:
+                    return readable(path / "state.pt") and archive.testzip() is None
+            except (OSError, zipfile.BadZipFile, EOFError, zlib.error):
+                return False
+
+        if not old or next((path for path in reversed(before) if reads(path)), old[0]) in old:
+            return False
+        # The next save is about as big as the newest; an older one is often a few bytes smaller.
+        need = 0.99 * _size(before[-1]) - shutil.disk_usage(self.checkpoints).free
+        going: list[Path] = []
+        for path in old:
+            going.append(path)
+            need -= _size(path)
+            if need <= 0:
+                break
+        if need > 0:
+            return False
+        for path in going:
+            shutil.rmtree(path, ignore_errors=True)
+        return True
+
+    @staticmethod
+    def _surplus(complete: Sequence[Path], keep: int, milestone_steps: int) -> list[Path]:
+        """The saves of `complete` (oldest first) that are not kept: neither the newest `keep`, nor a
+        milestone, nor one saved `kept`."""
         milestones: dict[int, Path] = {}
         if milestone_steps:
             for path in complete:
                 milestones.setdefault(int(path.name) // milestone_steps, path)
-        for old in complete[:-keep]:
-            if old not in milestones.values() and not (old / _KEPT).is_file():
-                shutil.rmtree(old)
-        return final
+        long = set(milestones.values())
+        return [path for path in complete[:-keep] if path not in long and not (path / _KEPT).is_file()]
+
+    def keep_save(self, agent_steps: int, words: str | None) -> None:
+        """Marks the finished save at `agent_steps` so that no later save removes it, with the person's own
+        `words` on it ("" for none); None takes the mark away. OSError when the save is gone, ValueError for a
+        save kept for another reason."""
+        save = self.checkpoints / f"{agent_steps:012d}"
+        mark = save / _KEPT
+        if mark.is_file() and self.kept_words(save) is None:
+            raise ValueError("this save is kept by the training itself")
+        if words is None:
+            mark.unlink(missing_ok=True)
+        elif not (save / "state.pt").is_file():
+            raise FileNotFoundError(save)
+        else:
+            mark.write_text(_KEPT_BY_YOU + " ".join(words.split()) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def kept_words(save: Path) -> str | None:
+        """The words on a save the person keeps ("" for none); None for one they did not mark."""
+        try:
+            text = (save / _KEPT).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return text[len(_KEPT_BY_YOU) :].strip() if text.startswith(_KEPT_BY_YOU) else None
 
     def cap_saves(self, gb: float, milestone_steps: int) -> tuple[list[str], bool]:
         """Deletes saves while they take more than `gb` GB (run.saves_disk_gb): the oldest ordinary
@@ -716,18 +836,21 @@ class RunFolder:
             )
         return deleted, total > cap
 
-    def complete_checkpoints(self) -> list[Path]:
-        """Finished checkpoints, oldest first (folders still named `.partial` were interrupted)."""
+    def save_folders(self) -> list[Path]:
+        """The folders named as finished checkpoints, oldest first, not looked into."""
         if not self.checkpoints.is_dir():
             return []
-        return sorted(
-            p for p in self.checkpoints.iterdir() if _CHECKPOINT.match(p.name) and (p / "state.pt").is_file()
-        )
+        return sorted(p for p in self.checkpoints.iterdir() if _CHECKPOINT.match(p.name))
 
-    def copy_so_far(self) -> dict[str, Any] | None:
+    def complete_checkpoints(self) -> list[Path]:
+        """Finished checkpoints, oldest first (folders still named `.partial` were interrupted)."""
+        return [p for p in self.save_folders() if (p / "state.pt").is_file()]
+
+    def copy_so_far(self, saves: Sequence[Path] | None = None) -> dict[str, Any] | None:
         """How far the copy of replays is in the newest save, when that save holds an unfinished copy:
-        {"learned": replays, "limit": replays}; None for any other save, or none."""
-        complete = self.complete_checkpoints()
+        {"learned": replays, "limit": replays}; None for any other save, or none. `saves`: its
+        `complete_checkpoints` when known."""
+        complete = self.complete_checkpoints() if saves is None else saves
         if not complete:
             return None
         try:
@@ -741,6 +864,24 @@ class RunFolder:
         for path in self.complete_checkpoints():
             if (path / COPY_SO_FAR).is_file():
                 shutil.rmtree(path)
+
+    def after_gone(self, agent_steps: int) -> int:
+        """For a bot to be started from the save at `agent_steps`, which newer ones have pushed out since: the
+        steps of the save after it. 0 when it is there, never was, or none came after it."""
+        steps = [int(path.name) for path in self.complete_checkpoints()]
+        later = [n for n in steps if n > agent_steps]
+        if agent_steps in steps or not later:
+            return 0
+        noted = any(e.get("steps") == agent_steps for e in timeline.read(self.root))
+        return later[0] if noted or self._trained_to(agent_steps) else 0
+
+    def _trained_to(self, agent_steps: int) -> bool:
+        """Whether an iteration ended at exactly `agent_steps`, as one does at every save."""
+        try:
+            with self.metrics.open(encoding="utf-8", errors="replace") as file:
+                return any(line.startswith(f"{agent_steps},") for line in file)
+        except OSError:
+            return False
 
     def load_checkpoint(self, agent_steps: int) -> dict[str, Any] | None:
         """The finished checkpoint saved at exactly `agent_steps` agent steps, or None; UnreadableSave when it
@@ -768,19 +909,25 @@ class RunFolder:
                     raise unreadable from err
         return None
 
-    def load_latest(self, warn: Callable[[str], None] = _warn) -> dict[str, Any] | None:
+    def load_latest(
+        self, warn: Callable[[str], None] = _warn, training: bool = False
+    ) -> dict[str, Any] | None:
         """The newest save that reads, or None when there is none. Saves that do not read (cut short by a
         crash, a power cut or a full disk) are said through `warn` and left where they are; the newest one
-        before them is used. UnreadableSave when no save reads."""
+        before them is used. UnreadableSave when no save reads. `training`
+        on from it: a save another program only holds is waited for, then refused, never passed over (training
+        from the one before would leave two lines of saves, and the next start would drop the shorter one)."""
         complete = self.complete_checkpoints()
         if complete:
             import torch  # noqa: F401 - here: a PyTorch that does not load is no damaged save
         bad: list[tuple[Path, BaseException]] = []
         for path in reversed(complete):
             try:
-                state = self._load(path)
+                state = self._load_patiently(path) if training else self._load(path)
             except UNREADABLE as err:
                 bad.append((path, err))
+                if training and isinstance(err, PermissionError):
+                    break
                 continue
             if bad and in_window():
                 newest = "Its newest save" if len(bad) == 1 else f"Its {len(bad)} newest saves"
@@ -814,22 +961,40 @@ class RunFolder:
                 ". That happens when a crash, a power cut or a full disk cuts a save short. Its settings and "
                 "rewards are fine. Set the damaged saves aside, then press Start training to begin again."
             )
-        unreadable = UnreadableSave(
-            f"{self._unreadable(bad)} {'It was' if len(bad) == 1 else 'They were'} left where "
+        what_to_do = (
+            f"Close programs that may use it (an antivirus, a backup), then run: {resume_command(self)}"
+            if locked
+            else f"{'It was' if len(bad) == 1 else 'They were'} left where "
             f"{'it is' if len(bad) == 1 else 'they are'}, and '{self.root.name}' has no other save. To start "
             f"it again from the beginning, move the folder {self.checkpoints} somewhere else, then run: "
-            f"{resume_command(self)}",
+            f"{resume_command(self)}"
+        )
+        unreadable = UnreadableSave(
+            f"{self._unreadable(bad)} {what_to_do}",
             words,
             locked,
         )
         unreadable.reader = _readers(bad)
         raise unreadable
 
+    def _load_patiently(self, path: Path) -> dict[str, Any]:
+        """`_load`, waiting up to `_HELD_SECONDS` for a program that holds the file (an antivirus)."""
+        until = time.monotonic() + _HELD_SECONDS
+        while True:
+            try:
+                return self._load(path)
+            except PermissionError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.25)
+
     def _load(self, path: Path) -> dict[str, Any]:
         import torch
 
         # Checkpoints hold only tensors and plain values, so PyTorch's safe loader is enough.
-        state: dict[str, Any] = torch.load(path / "state.pt", map_location="cpu", weights_only=True)
+        state: dict[str, Any] = torch.load(
+            not_empty(path / "state.pt"), map_location="cpu", weights_only=True
+        )
         return state
 
     def _unreadable(self, bad: list[tuple[Path, BaseException]]) -> str:

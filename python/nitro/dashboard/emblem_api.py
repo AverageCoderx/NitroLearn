@@ -17,9 +17,8 @@ ARENA = Path(__file__).with_name("emblems") / "arena"
 @lru_cache(maxsize=1)
 def _pictures() -> dict[str, Any]:
     names = ("base", "tint", "paint")
-    return json.loads((ARENA / "arena.json").read_text(encoding="utf-8")) | {
-        name: base64.b64encode((ARENA / f"{name}.webp").read_bytes()).decode() for name in names
-    }
+    about: dict[str, Any] = json.loads((ARENA / "arena.json").read_text(encoding="utf-8"))
+    return about | {name: base64.b64encode((ARENA / f"{name}.webp").read_bytes()).decode() for name in names}
 
 
 class EmblemApi:

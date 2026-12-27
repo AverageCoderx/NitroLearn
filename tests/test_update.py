@@ -18,13 +18,14 @@ import sys
 import time
 import urllib.error
 import zipfile
+from collections.abc import Iterator
 from email.message import Message
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from nitro import update
+from nitro import swap, update
 from nitro.cli import build_parser, main
 from nitro.dashboard import bots
 from test_dashboard import make_bot
@@ -483,11 +484,11 @@ def test_the_release_notes_are_the_readmes_whats_new_as_plain_text(tmp_path: Pat
     assert refused.returncode == 1 and "Cargo.toml's version (9.9.8) differ" in refused.stderr
 
 
-def test_an_update_stopped_part_way_is_finished_by_the_next_one(
+def test_an_update_a_held_file_stops_changes_nothing_and_works_again_later(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A file that cannot be written (in use, antivirus) stops the copy part way. The folder must still say
-    the old version, so the next update copies the rest and removes what the new version dropped."""
+    """A file that cannot be written (in use, antivirus) takes the whole update back: NitroLearn opens as
+    before. The next update does all of it, and removes what the new version dropped."""
     root = installed(tmp_path / "Nitro Learn José 日本", release_files("1.0.0"))
     new = release_files("1.1.0", {"python/nitro/added.py": "NEW = True\n"})
     del new["python/nitro/removed_later.py"]
@@ -498,14 +499,16 @@ def test_an_update_stopped_part_way_is_finished_by_the_next_one(
             update.ARCHIVE.format(version="1.0.0"): archive("1.0.0", release_files("1.0.0")),
         }
     )
-    write = update._write
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    replace = os.replace
 
-    def locked(target: Path, source: Path) -> None:
-        if target.name == "trainer.py":
+    def locked(source: Any, target: Any) -> None:
+        if root / "python/nitro/trainer.py" in (Path(source), Path(target)):
             raise PermissionError(13, "The process cannot access the file", str(target))
-        write(target, source)
+        replace(source, target)
 
-    monkeypatch.setattr(update, "_write", locked)
+    monkeypatch.setattr(swap, "WAIT", 0.0)
+    monkeypatch.setattr(os, "replace", locked)
     said: list[str] = []
     ran: list[list[str]] = []
     options: dict[str, Any] = {
@@ -518,14 +521,266 @@ def test_an_update_stopped_part_way_is_finished_by_the_next_one(
     assert update.command(root, root / "runs", **options) == 1
     assert "trainer.py" in said[-1] and "again" in said[-1] and "Errno" not in said[-1], said[-1]
     assert said[-2].startswith("Details: [Errno 13]")
-    assert update.installed_version(root) == "1.0.0", "a half-copied folder is not the new version"
+    assert "Nothing was changed" in said[-1]
+    kept = {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and ".tmp" not in p.parts}
+    assert {p: data for p, data in before.items() if ".tmp" not in p.parts} == kept, "all of it as it was"
     assert ran == []
-    monkeypatch.setattr(update, "_write", write)
+    monkeypatch.setattr(os, "replace", replace)
     assert update.command(root, root / "runs", **options) == 0, said
     assert update.installed_version(root) == "1.1.0"
     assert (root / "python/nitro/trainer.py").read_text(encoding="utf-8") == "VERSION = '1.1.0'\n"
     assert not (root / "python/nitro/removed_later.py").exists()
     assert not (root / ".tmp/update/replaced").exists(), "the first attempt's copies are not the user's"
+
+
+class PowerCut(BaseException):
+    """The PC goes off: nothing after it runs, not even what tidies up."""
+
+
+def _contents(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and ".tmp" not in p.relative_to(root).parts
+    }
+
+
+def test_a_pc_that_goes_off_in_the_middle_finishes_the_update_at_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever moment it is: a start with files of two versions would not open."""
+    new = release_files("1.1.0", {"python/nitro/added.py": "NEW = True\n", "tools/deep/er.txt": "x"})
+    del new["python/nitro/removed_later.py"]
+    replace, moves = os.replace, 0
+
+    def update_until(root: Path, last: int) -> None:
+        done = 0
+
+        def cut(source: Any, target: Any) -> None:
+            nonlocal done
+            if done == last:
+                raise PowerCut
+            done += 1
+            replace(source, target)
+
+        made = installed(root / ".tmp/update/new", new)
+        old = installed(root / ".tmp/update/old", release_files("1.0.0"))
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", cut)
+            with contextlib.suppress(PowerCut):
+                update.copy_release(root, made, old, tmp_path / "backup", lambda text: None)
+        nonlocal moves
+        moves = done
+
+    whole = installed(tmp_path / "whole", release_files("1.0.0"))
+    (whole / "runs").mkdir()
+    (whole / "runs" / "save").write_bytes(b"a bot")
+    before = _contents(whole)
+    update_until(whole, 10**6)
+    after, points = _contents(whole), moves
+    assert after["Cargo.toml"] != before["Cargo.toml"] and after["runs/save"] == b"a bot" and points > 5
+    for last in range(points):
+        root = tmp_path / f"cut {last}"
+        for name, data in before.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        update_until(root, last)
+        assert not swap.finish_cut_short(root), "its own process is still on it"
+        monkeypatch.setattr(swap, "_alive", lambda pid: False)
+        monkeypatch.setattr(os, "getpid", lambda: 1)
+        found = swap.finish_cut_short(root)
+        monkeypatch.undo()
+        assert _contents(root) == (after if found else before), last
+        assert found or last == 0, "only before its list was written there is nothing to finish"
+        assert not swap.finish_cut_short(root) and not (root / ".tmp/update/swap.json").exists()
+
+
+def test_a_file_that_cannot_even_be_put_back_leaves_the_rest_to_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = installed(tmp_path / "NitroLearn", release_files("1.0.0"))
+    release = installed(root / ".tmp/update/new", release_files("1.1.0"))
+    replace, held = os.replace, root / "python/nitro/trainer.py"
+
+    def locked(source: Any, target: Any) -> None:
+        if Path(target) == held:  # it could be moved away, but nothing can take its place
+            raise PermissionError(13, "The process cannot access the file", str(target))
+        replace(source, target)
+
+    monkeypatch.setattr(swap, "WAIT", 0.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", locked)
+        with pytest.raises(PermissionError):
+            update.copy_release(root, release, None, tmp_path / "backup", lambda text: None)
+    assert swap.cut_short(root) and update.installed_version(root) == "1.0.0"
+    monkeypatch.setattr(os, "getpid", lambda: 1)
+    monkeypatch.setattr(swap, "_alive", lambda pid: False)
+    assert swap.finish_cut_short(root) and not swap.cut_short(root)
+    assert update.installed_version(root) == "1.1.0" and "1.1.0" in held.read_text(encoding="utf-8")
+
+
+def test_another_program_with_its_process_number_does_not_hold_it_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a restart of the PC the number can be any program's."""
+    (tmp_path / ".tmp/update").mkdir(parents=True)
+    todo = {"pid": os.getppid(), "at": time.time() - 60, "release": str(tmp_path / "new"), "files": []}
+    (tmp_path / ".tmp/update/swap.json").write_text(json.dumps(todo | {"dropped": []}), encoding="utf-8")
+    assert not swap.finish_cut_short(tmp_path), "the PC has been on since before it: that is the updater"
+    monkeypatch.setattr(swap, "_up_since", lambda: time.time() - 30)
+    assert swap.finish_cut_short(tmp_path)
+
+
+LOSSES = {"empty": lambda data: b"", "zeros": lambda data: b"\0" * len(data)}
+
+
+@pytest.mark.parametrize("loss", LOSSES)
+def test_a_file_whose_contents_the_disk_lost_brings_the_old_version_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loss: str
+) -> None:
+    """After a power cut a file can have its new name and nothing in it. Its sum tells, in the middle of
+    the swap and at the first start after it, also when that start is itself cut short."""
+    new = release_files("1.1.0", {"python/nitro/added.py": "NEW = True\n" * 20})
+    del new["python/nitro/removed_later.py"]
+    before = _contents(installed(tmp_path / "before", release_files("1.0.0")))
+    replace = os.replace
+
+    def updated(root: Path, last: int | None, victim: str) -> bool:
+        """An update cut short after `last` moves (None: not at all), then the loss; whether there was one."""
+        installed(root, release_files("1.0.0"))
+        made = installed(root / ".tmp/update/new", new)
+        old = installed(root / ".tmp/update/old", release_files("1.0.0"))
+        done = 0
+
+        def cut(source: Any, target: Any) -> None:
+            nonlocal done
+            if done == last:
+                raise PowerCut
+            done += 1
+            replace(source, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", cut)
+            with contextlib.suppress(PowerCut):
+                update.copy_release(root, made, old, tmp_path / "backup", lambda text: None)
+        if last is None:
+            shutil.rmtree(made)  # as `update.update_files` leaves it
+        file = root / victim
+        if not file.is_file() or file.read_bytes() != new[victim].encode():
+            return False
+        file.write_bytes(LOSSES[loss](file.read_bytes()))
+        return True
+
+    def start(root: Path, last: int | None = None) -> None:
+        """A start of NitroLearn after the PC's; cut short after `last` moves."""
+        done = 0
+
+        def cut(source: Any, target: Any) -> None:
+            nonlocal done
+            if done == last:
+                raise PowerCut
+            done += 1
+            replace(source, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(swap, "_alive", lambda pid: False)
+            patch.setattr(os, "getpid", lambda: 1)
+            patch.setattr(os, "replace", cut)
+            with contextlib.suppress(PowerCut):
+                swap.finish_cut_short(root)
+
+    tried = 0
+    for victim in ("python/nitro/added.py", "python/nitro/trainer.py", "Cargo.toml"):
+        for last in (*range(3, 30), None):
+            root = tmp_path / f"{victim.replace('/', '-')} {last}"
+            if updated(root, last, victim):
+                start(root)
+                assert _contents(root) == before, (victim, last)
+                assert not list((root / ".tmp/update").glob("swap*.json")), "nothing is left to do"
+                tried += 1
+            shutil.rmtree(root)
+        for stop in range(8):  # the start that brings it back is cut short as well
+            root = tmp_path / f"twice {victim.replace('/', '-')} {stop}"
+            assert updated(root, None, victim)
+            start(root, stop)
+            start(root)
+            assert _contents(root) == before, (victim, stop)
+    assert tried > 10
+
+
+def test_what_an_update_replaced_stays_until_the_first_start_and_an_edited_file_is_no_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = installed(tmp_path / "NitroLearn", release_files("1.0.0"))
+    new = release_files("1.1.0")
+    del new["python/nitro/removed_later.py"]
+    made = installed(root / ".tmp/update/new", new)
+    old = installed(root / ".tmp/update/old", release_files("1.0.0"))
+    flushed: list[int] = []
+    fsync, replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda number: (flushed.append(os.fstat(number).st_ino), fsync(number)))
+
+    def swapped(source: Any, target: Any) -> None:
+        if Path(source).is_relative_to(made):
+            assert Path(source).stat().st_ino in flushed, "on the disk before it takes its place"
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", swapped)
+    update.copy_release(root, made, old, tmp_path / "backup", lambda text: None)
+    monkeypatch.undo()
+    undo = root / ".tmp/update/undo"
+    assert (undo / "python/nitro/trainer.py").read_text(encoding="utf-8") == "VERSION = '1.0.0'\n"
+    assert (undo / "python/nitro/removed_later.py").is_file() and not swap.cut_short(root)
+    (root / "python/nitro/trainer.py").write_text("VERSION = 'my own'\n", encoding="utf-8")
+    (root / "README.md").unlink(missing_ok=True)
+    assert not swap.finish_cut_short(root) and not undo.exists(), "NitroLearn has started with the new files"
+    assert (root / "python/nitro/trainer.py").read_text(encoding="utf-8") == "VERSION = 'my own'\n"
+    assert update.installed_version(root) == "1.1.0"
+
+
+def test_every_start_of_nitrolearn_finishes_it_first(tmp_path: Path) -> None:
+    """`nitro/__init__.py` does it before it imports anything else: here with a file of two versions."""
+    root = tmp_path / "Nitro Learn ü"
+    code = root / "python" / "nitro"
+    code.mkdir(parents=True)
+    shutil.copy2(PROJECT / "python/nitro/swap.py", code)
+    text = (PROJECT / "python/nitro/__init__.py").read_text(encoding="utf-8").replace("nitrolearn", "pytest")
+    (code / "__init__.py").write_text(text, encoding="utf-8")
+    (code / "folder_env.py").write_text("raise ImportError('half an update')\n", encoding="utf-8")
+    release = root / ".tmp/update/new"
+    (release / "python/nitro").mkdir(parents=True)
+    (release / "python/nitro/folder_env.py").write_text("def native_safe(env): ...\n", encoding="utf-8")
+    todo = {"pid": 2**22 + 7, "at": 5.0, "release": str(release), "dropped": []}
+    todo["files"] = ["python/nitro/folder_env.py"]
+    (root / ".tmp/update/swap.json").write_text(json.dumps(todo), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(root / "python")}
+    done = subprocess.run([sys.executable, "-c", "import nitro"], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert not (root / ".tmp/update/swap.json").exists()
+
+
+def test_an_update_cut_short_before_its_last_step_is_offered_again_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files are the new version's, what was installed with them the old one's, and nobody noted it."""
+    import nitro
+    from nitro.dashboard import updating
+    from nitro.dashboard.api import Api
+
+    root = installed(tmp_path / "NitroLearn", release_files("99.1.0"))
+    api = Api(root, root / "runs")
+    state = api.update_state()
+    assert state["unfinished"] and state["result"]["new"] == "99.1.0"
+    assert state["result"]["old"] == nitro.__version__
+    repaired: list[str] = []
+    monkeypatch.setattr(api, "repair", lambda part="": repaired.append(part) or {"closing": True})
+    monkeypatch.setattr(api, "_window", object())
+    monkeypatch.setattr(update, "WINDOWS", False)
+    monkeypatch.setattr(update, "reopen_command", lambda argv: ["nitro"])
+    assert api.update_restart() == {"closing": True} and repaired == [""], "the installer runs here too"
+    installed(root, release_files(nitro.__version__))
+    monkeypatch.setattr(updating, "core_stale", lambda project: False)
+    assert api.update_state()["state"] == "none"
 
 
 def test_a_strange_or_missing_download_changes_nothing(tmp_path: Path) -> None:
@@ -878,38 +1133,61 @@ def test_nitro_update_has_plain_help_and_runs_without_the_core_check(
 
 
 class FakeRegistry:
-    """winreg's few calls show_version_in_apps_list makes, over one key."""
+    """winreg's few calls show_version_in_apps_list makes, over the entries of Windows' Apps list."""
 
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ = 1, 2, 4, 1
+    HKEY_CURRENT_USER = "HKCU"
+    KEY_QUERY_VALUE = 1
+    KEY_SET_VALUE = 2
+    REG_SZ = 1
 
-    def __init__(self, values: dict[str, str] | None) -> None:
-        self.values = values
+    def __init__(self, entries: dict[str, dict[str, str]]) -> None:
+        self.entries = entries
 
-    def OpenKey(self, hive: int, key: str, reserved: int, access: int) -> Any:
-        if self.values is None or hive != self.HKEY_CURRENT_USER or key != update.APPS_LIST_KEY:
+    @contextlib.contextmanager
+    def OpenKey(self, hive: str, key: str, reserved: int = 0, access: int = 1) -> Iterator[Any]:
+        assert hive == self.HKEY_CURRENT_USER
+        if key == update.APPS_LIST and self.entries:
+            yield self.entries
+            return
+        folder, _, name = key.rpartition("\\")
+        if folder != update.APPS_LIST or name not in self.entries:
             raise FileNotFoundError(key)
-        assert access & self.KEY_SET_VALUE
-        return contextlib.nullcontext("key")
+        yield self.entries[name]
 
-    def QueryValueEx(self, key: str, name: str) -> tuple[str, int]:
-        assert self.values is not None
-        return self.values[name], self.REG_SZ
+    def QueryInfoKey(self, key: dict[str, Any]) -> tuple[int, int, int]:
+        return len(key), 0, 0
 
-    def SetValueEx(self, key: str, name: str, reserved: int, kind: int, value: str) -> None:
-        assert self.values is not None
-        self.values[name] = value
+    def EnumKey(self, key: dict[str, Any], index: int) -> str:
+        return list(key)[index]
+
+    def QueryValueEx(self, key: dict[str, str], name: str) -> tuple[str, int]:
+        if name not in key:
+            raise FileNotFoundError(name)
+        return key[name], self.REG_SZ
+
+    def SetValueEx(self, key: dict[str, str], name: str, reserved: int, kind: int, value: str) -> None:
+        key[name] = value
 
 
 def test_the_apps_list_shows_the_updated_version(tmp_path: Path) -> None:
-    """After an update of a folder NitroLearn-Setup installed, Windows' Apps list shows the new version; an
-    entry for another folder, or none (the zip), is left alone."""
+    """After an update of a folder NitroLearn-Setup installed, Windows' Apps list shows the new version
+    in this folder's own entry; another folder's, other programs' and none (the zip) are left alone."""
     iss = (PROJECT / "installer" / "NitroLearn.iss").read_text(encoding="utf-8")
-    app_id = re.search(r"^AppId=\{(\{[0-9A-F-]+\})$", iss, re.MULTILINE)
-    assert app_id is not None and update.APPS_LIST_KEY.endswith(f"\\{app_id[1]}_is1")
-    entry = {"InstallLocation": str(tmp_path) + os.sep, "DisplayVersion": "1.0.0"}
-    assert update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry(entry))
-    assert entry["DisplayVersion"] == "1.1.0"
-    other = {"InstallLocation": str(tmp_path / "elsewhere"), "DisplayVersion": "1.0.0"}
-    assert not update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry(other))
-    assert other["DisplayVersion"] == "1.0.0"
-    assert not update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry(None))
+    app_id = re.search(r'^#define AppIdentity "(\{[0-9A-F-]+\})"$', iss, re.MULTILINE)
+    assert app_id is not None and app_id[1] == update.APPS_LIST_ENTRY
+    first, second = f"{app_id[1]}_is1", f"{app_id[1]}-0123456789ab_is1"
+
+    def entry(folder: Path) -> dict[str, str]:
+        return {"InstallLocation": str(folder) + os.sep, "DisplayVersion": "1.0.0"}
+
+    for mine, theirs in ((first, second), (second, first)):
+        listed = {"Other": entry(tmp_path), theirs: entry(tmp_path / "elsewhere"), mine: entry(tmp_path)}
+        assert update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry(listed))
+        shown = {name: one["DisplayVersion"] for name, one in listed.items()}
+        assert shown == {"Other": "1.0.0", theirs: "1.0.0", mine: "1.1.0"}
+    damaged = {first: {}, second: entry(tmp_path)}
+    assert update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry(damaged))
+    assert not update.show_version_in_apps_list(
+        tmp_path, "1.1.0", FakeRegistry({first: entry(tmp_path / "x")})
+    )
+    assert not update.show_version_in_apps_list(tmp_path, "1.1.0", FakeRegistry({}))

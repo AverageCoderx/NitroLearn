@@ -203,3 +203,14 @@ def test_the_page_shows_copy_replays_first_and_the_rewards_tried(tmp_path: Path)
         finally:
             browser.close()
     assert errors == []
+
+
+def test_a_bot_that_lists_no_rewards_is_tried_with_the_usual_ones(tmp_path: Path) -> None:
+    """Its settings leave the rewards out, and the tab shows the usual ones: "add one first" was no answer."""
+    text = "[env]\nteam_size = 1\n"
+    folder = RunFolder(tmp_path / "plain")
+    folder.root.mkdir()
+    folder.settings.write_text(text, encoding="utf-8")
+    tried = tmp_path / "tried.rewards.toml"
+    tried.write_text(text, encoding="utf-8")
+    assert reward_check.trial_settings(folder, tried) == text

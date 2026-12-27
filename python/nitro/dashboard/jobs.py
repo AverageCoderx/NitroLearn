@@ -70,6 +70,12 @@ class Jobs:
         with self._lock:
             return [job for (name, _), job in self._jobs.items() if name == bot and not job.done]
 
+    def forget(self, bot: str) -> None:
+        """Drops the ended commands of `bot`: a new bot of that name must not show how they ended."""
+        with self._lock:
+            for key in [key for key, job in self._jobs.items() if key[0] == bot and job.done]:
+                del self._jobs[key]
+
     def running(self) -> list[Job]:
         """Every command started here that has not ended."""
         with self._lock:

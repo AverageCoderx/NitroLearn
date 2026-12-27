@@ -51,6 +51,7 @@ class Unread:
 @dataclass
 class RlgymSource:
     file: Path
+    folder: Path = Path()  # the project's: where its own classes are looked for
     learner: dict[str, Value] = field(default_factory=dict)  # Learner(...)'s keyword settings
     learner_line: int = 0
     make: PyCall | None = None  # rlgym_sim.make / rlgym.make / RLGym(...)
@@ -58,9 +59,16 @@ class RlgymSource:
     action: Value = None
     reward: Value = None
     terminals: list[Value] = field(default_factory=list)
+    truncations: list[Value] = field(default_factory=list)  # RLGym 2 tells ends that cut a game short apart
     setter: Value = None
     classes: dict[str, str] = field(default_factory=dict)  # the project's own classes -> "file:line"
     unread: list[str] = field(default_factory=list)
+    env_file: Path | None = None  # where the environment is made, when that is not `file`
+
+    @property
+    def second(self) -> bool:
+        """Whether the environment is RLGym 2's."""
+        return self.make is not None and self.make.name == "RLGym"
 
 
 _OPS = {
@@ -97,6 +105,17 @@ class Reader:
             return node.value
         if isinstance(node, (ast.Tuple, ast.List)):
             return [self.value(item) for item in node.elts]
+        if isinstance(node, ast.Dict):
+            return {
+                key.value: self.value(item)
+                for key, item in zip(node.keys, node.values, strict=True)
+                if isinstance(key, ast.Constant)
+            }
+        if isinstance(node, ast.IfExp):  # team_size if spawn_opponents else 0
+            test = self.value(node.test)
+            if isinstance(test, (bool, int, float)):
+                return self.value(node.body if test else node.orelse)
+            return Unread(self.code(node))
         if isinstance(node, ast.UnaryOp):
             inner = self.value(node.operand)
             if isinstance(inner, (int, float)) and not isinstance(inner, bool):
@@ -214,17 +233,115 @@ def _calls(file: Path, wanted: Callable[[list[str]], bool]) -> bool:
 
 
 def _makes_learner(path: list[str]) -> bool:
-    return bool(path) and path[-1] == "Learner"
+    return bool(path) and path[-1] in ("Learner", "LearningCoordinator")
 
 
 def _makes_env(path: list[str]) -> bool:
     return bool(path) and (path[-1] == "RLGym" or (path[-1] == "make" and path[0] in ("rlgym_sim", "rlgym")))
 
 
+def project_folder(file: Path) -> Path:
+    """The folder `file`'s own imports are found from: its own, or one above it that holds what it imports
+    (`from src.rewards import ...` in src/train.py)."""
+    try:
+        tree = ast.parse(file.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return file.parent
+    wanted = {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    wanted |= {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    for folder in list(file.parents)[1:3]:
+        if any((folder / name).is_dir() or (folder / f"{name}.py").is_file() for name in wanted):
+            return folder
+    return file.parent
+
+
+# rlgym-learn's settings objects: each name here -> the Learner's name for the same thing.
+_CONFIGS: dict[str, dict[str, str]] = {
+    "PPOAgentControllerConfigModel": {
+        "timesteps_per_iteration": "ts_per_iteration",
+        "random_seed": "random_seed",
+    },
+    "PPOLearnerConfigModel": {
+        "n_epochs": "ppo_epochs",
+        "batch_size": "ppo_batch_size",
+        "n_minibatches": "n_minibatches",
+        "ent_coef": "ppo_ent_coef",
+        "clip_range": "ppo_clip_range",
+        "advantage_standardization": "standardize_advantages",
+        "optimizer_named_parameter_group_kwargs": "rates",
+    },
+    "ExperienceBufferConfigModel": {"max_size": "exp_buffer_size"},
+    "GAETrajectoryProcessorConfigModel": {
+        "gamma": "gae_gamma",
+        "lmbda": "gae_lambda",
+        "standardize_rewards": "standardize_returns",
+    },
+    "ProcessConfigModel": {"n_proc": "n_proc"},
+}
+
+
+def _configs(name: str, call: PyCall, source: RlgymSource) -> None:
+    for theirs, ours in _CONFIGS[name].items():
+        if theirs in call.kwargs:
+            source.learner[ours] = call.kwargs[theirs]
+    rates = source.learner.pop("rates", None)
+    if isinstance(rates, dict):
+        for part, ours in (("actor", "policy_lr"), ("critic", "critic_lr")):
+            if isinstance(rates.get(part), dict) and "lr" in rates[part]:
+                source.learner[ours] = rates[part]["lr"]
+
+
+def _imports(file: Path) -> set[str]:
+    """The last names of the modules `file` imports from."""
+    try:
+        tree = ast.parse(file.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return set()
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            out.add((node.module or "").split(".")[-1])
+            out |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.Import):
+            out |= {alias.name.split(".")[-1] for alias in node.names}
+    return out
+
+
+def _read_file(file: Path, source: RlgymSource, games_only: bool = False) -> None:
+    """Reads the Learner's settings and the call that makes the environment out of one file."""
+    text = file.read_text(encoding="utf-8", errors="replace")
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError) as err:
+        raise SourceError(f"{file} is not Python this reader can read ({err})") from None
+    reader = Reader(text)
+    reader.visit(tree.body)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        path_ = _dotted(node.func) or []
+        name = path_[-1] if path_ else ""
+        if name == "Learner" and not games_only:
+            call = reader.call(node)
+            assert isinstance(call, PyCall)
+            source.learner, source.learner_line = dict(call.kwargs), node.lineno
+            source.learner.update({f"#{i}": a for i, a in enumerate(call.args)})
+        elif name in _CONFIGS and not games_only:
+            call = reader.call(node)
+            assert isinstance(call, PyCall)
+            _configs(name, call, source)
+            source.learner_line = source.learner_line or node.lineno
+        elif name in MAKERS and (name == "RLGym" or (len(path_) > 1 and path_[0] in ("rlgym_sim", "rlgym"))):
+            call = reader.call(node)
+            assert isinstance(call, PyCall)
+            source.make = call
+
+
 def read(path: Path) -> RlgymSource:
     """Reads the project at `path`: a .py file, or a folder searched for the .py that makes a Learner (or the
-    one that makes the environment). Classes defined in the folder are listed by name."""
-    folder = path if path.is_dir() else path.parent
+    one that makes the environment, which may be another file the first one uses). Classes defined in the
+    folder are listed by name."""
+    folder = path if path.is_dir() else project_folder(path)
     files = sorted(
         p
         for p in folder.rglob("*.py")
@@ -249,28 +366,19 @@ def read(path: Path) -> RlgymSource:
         main = chosen[0]
     else:
         main = path
-    text = main.read_text(encoding="utf-8", errors="replace")
-    source = RlgymSource(main)
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError) as err:
-        raise SourceError(f"{main} is not Python this reader can read ({err})") from None
-    reader = Reader(text)
-    reader.visit(tree.body)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        path_ = _dotted(node.func) or []
-        name = path_[-1] if path_ else ""
-        if name == "Learner":
-            call = reader.call(node)
-            assert isinstance(call, PyCall)
-            source.learner, source.learner_line = dict(call.kwargs), node.lineno
-            source.learner.update({f"#{i}": a for i, a in enumerate(call.args)})
-        elif name in MAKERS and (name == "RLGym" or (len(path_) > 1 and path_[0] in ("rlgym_sim", "rlgym"))):
-            call = reader.call(node)
-            assert isinstance(call, PyCall)
-            source.make = call
+    source = RlgymSource(main, folder)
+    _read_file(main, source)
+    if source.make is None:  # `from env import build_env`: the file that makes the games
+        others = [p for p in files if p != main and _calls(p, _makes_env)]
+        near = [p for p in others if p.stem in _imports(main)] or others
+        if len(near) == 1:
+            source.env_file = near[0]
+            _read_file(near[0], source, games_only=True)
+        elif near:
+            names = ", ".join(p.relative_to(folder).as_posix() for p in near)
+            raise SourceError(
+                f"the games are made in several .py files ({names}), and which is used is not clear"
+            )
     make = source.make
     if make is not None:
         source.obs = make.kwargs.get("obs_builder")
@@ -281,6 +389,8 @@ def read(path: Path) -> RlgymSource:
         source.terminals = (
             terminals if isinstance(terminals, list) else [] if terminals is None else [terminals]
         )
+        cuts = make.kwargs.get("truncation_cond")
+        source.truncations = cuts if isinstance(cuts, list) else [] if cuts is None else [cuts]
         for key, value in make.kwargs.items():
             if isinstance(value, Unread):
                 source.unread.append(f"line {make.line}: {key} = {value.text}")

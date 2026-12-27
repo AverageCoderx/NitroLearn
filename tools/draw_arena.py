@@ -22,6 +22,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -41,7 +42,7 @@ GRAPHICS = [
 ]
 
 # Metres, the goal at z = 51.2.
-SCENE = {
+SCENE: dict[str, Any] = {
     "w": SIZE[0] * 2,
     "h": SIZE[1] * 2,
     "fov": 34,
@@ -163,7 +164,7 @@ def script() -> str:
     return f"function NV_MAKE() {{\n{text}\nreturn NV;\n}}"
 
 
-def draw(raw: Path, scene: dict) -> None:
+def draw(raw: Path, scene: dict[str, Any]) -> None:
     from playwright.sync_api import sync_playwright
 
     raw.mkdir(parents=True, exist_ok=True)
@@ -190,7 +191,8 @@ def draw(raw: Path, scene: dict) -> None:
 
 def step(x: np.ndarray, low: float, high: float) -> np.ndarray:
     t = np.clip((x - low) / (high - low), 0, 1)
-    return t * t * (3 - 2 * t)
+    smooth: np.ndarray = t * t * (3 - 2 * t)
+    return smooth
 
 
 def blurred(x: np.ndarray, radius: int) -> np.ndarray:
@@ -246,7 +248,8 @@ def floor_map(camera: list[float]) -> list[float]:
 def pack(raw: Path, out: Path) -> None:
     def read(name: str) -> np.ndarray:
         picture = Image.open(raw / f"{name}.png").convert("RGB").resize(SIZE, Image.LANCZOS)
-        return np.asarray(picture, dtype="float32") / 255
+        numbers: np.ndarray = np.asarray(picture, dtype="float32") / 255
+        return numbers
 
     off, on, light, ball = read("off"), read("on"), read("light").mean(2), read("ball").max(2)
     ball = np.clip(ball, 0, 1)
@@ -307,7 +310,7 @@ def pack(raw: Path, out: Path) -> None:
         print(f"{file.name:12} {file.stat().st_size:7,} bytes")
 
 
-def save(file: Path, picture: Image.Image, **options) -> None:
+def save(file: Path, picture: Image.Image, **options: Any) -> None:
     picture.save(file, "WEBP", method=6, **options)
 
 

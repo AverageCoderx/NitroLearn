@@ -577,9 +577,30 @@ def test_a_run_saves_every_checkpoint_steps_when_set_else_by_time() -> None:
     for steps, due in ((390, False), (401, True)):
         run.agent_steps = steps
         assert TrainingRun._save_due(run, 0.0) is due  # type: ignore[arg-type]
-    timed = SimpleNamespace(config=SimpleNamespace(run=RunConfig(checkpoint_minutes=1)), agent_steps=0)
-    timed.saved_at_steps = -1
-    assert TrainingRun._save_due(timed, 61.0) and not TrainingRun._save_due(timed, 59.0)  # type: ignore[arg-type]
+    timed = SimpleNamespace(config=SimpleNamespace(run=RunConfig(checkpoint_minutes=5)), agent_steps=0)
+    timed.saved_at_steps, timed.to_the_step = 1000, False
+    assert TrainingRun._save_due(timed, 301.0) and not TrainingRun._save_due(timed, 299.0)  # type: ignore[arg-type]
+
+
+def test_a_new_bot_saves_after_a_minute_so_it_can_be_watched(tmp_path: Path) -> None:
+    """Only the first save, and only by the clock: a run to a given step, one that must repeat exactly
+    and one that saves by steps keep to their settings."""
+    from types import SimpleNamespace
+
+    from nitro.config.schema import RunConfig
+
+    def due(since: float, saved_at: int = -1, to_the_step: bool = False, **run: Any) -> bool:
+        config = SimpleNamespace(run=RunConfig(**run))
+        a_run = SimpleNamespace(
+            config=config, agent_steps=500, saved_at_steps=saved_at, to_the_step=to_the_step
+        )
+        return TrainingRun._save_due(a_run, since)  # type: ignore[arg-type]
+
+    assert due(61.0) and not due(59.0)
+    assert not due(61.0, saved_at=400) and due(901.0, saved_at=400), "from then on every 15 minutes"
+    assert not due(61.0, to_the_step=True) and not due(61.0, deterministic=True)
+    assert not due(61.0, checkpoint_steps=10_000)
+    assert due(31.0, checkpoint_minutes=0.5), "one that saves more often still does"
 
 
 def test_the_wall_clock_speed_counts_the_time_between_iterations(tmp_path: Path) -> None:

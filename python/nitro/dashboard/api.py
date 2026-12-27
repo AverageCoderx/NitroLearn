@@ -5,7 +5,6 @@ takes and returns plain JSON-able values (the window calls them through pywebvie
 from __future__ import annotations
 
 import contextlib
-import errno
 import functools
 import hashlib
 import json
@@ -23,7 +22,8 @@ from typing import Any
 
 from nitro import (
     awake,
-    gauntlet_card,
+    careful,
+    goback,
     keeper,
     pack,
     problems,
@@ -35,14 +35,18 @@ from nitro import (
     specialist,
 )
 from nitro import ending as trainer_ending
-from nitro.config.loader import ConfigError, load_toml, parse_toml
+from nitro.config.loader import ConfigError, ConfigIssue, load_toml, parse_toml, written_values
 from nitro.config.rewards import custom_kinds
 from nitro.config.schema import NitroConfig, large_networks
 from nitro.dashboard import (
+    bot_folders,
     bots,
     checks,
+    deleted_bots,
     describe,
     edits,
+    first_steps,
+    goals,
     guide,
     lesson_tab,
     livery,
@@ -52,20 +56,35 @@ from nitro.dashboard import (
     resources,
     reward_layout,
     rewards,
+    self_check,
+    setting_texts,
+    settings_kept,
     starts,
     watchouts,
 )
+from nitro.dashboard.bot_folders import BotFolders
+from nitro.dashboard.cut_short import CutShort
+from nitro.dashboard.deleted_bots import DeletedBots
 from nitro.dashboard.emblem_api import EmblemApi
 from nitro.dashboard.fixing import Fixing
 from nitro.dashboard.garage import GarageApi, preset_cards
+from nitro.dashboard.goals import Goals
 from nitro.dashboard.helping import HelpApi
 from nitro.dashboard.info import InfoApi
 from nitro.dashboard.jobs import CONSOLE, Job, Jobs, ending, read_console
 from nitro.dashboard.ladder_page import LadderPage
-from nitro.dashboard.more_buttons import MoreButtons
+from nitro.dashboard.lately import LatelyApi
+from nitro.dashboard.more_buttons import MoreButtons, plan_view
+from nitro.dashboard.pc_tab import PcApi
+from nitro.dashboard.python_rewards import PythonRewards
+from nitro.dashboard.replay_page import ReplayPage
+from nitro.dashboard.reward_play_tab import RewardPlays
 from nitro.dashboard.safe import safe as _safe
 from nitro.dashboard.safe import told
+from nitro.dashboard.saves_tab import SavesApi
+from nitro.dashboard.settings_kept import KeptApi
 from nitro.dashboard.tools import Tools
+from nitro.dashboard.training_pack_tab import TrainingPacks
 from nitro.dashboard.updating import Updating
 from nitro.dashboard.watching import Watching
 from nitro.doctor import find_rlbot
@@ -80,10 +99,11 @@ _FULL = 64 * 2**20  # free bytes under which a disk counts as full
 _RLBOT = ".rlbot"  # the jobs list's name for installing RLBot v5 (`nitro install-rlbot`)
 _DATASET = ".dataset"  # the jobs list's name for downloading replays (nitro get-replays)
 PENDING = "pending.json"  # the waiting changes, in the runs folder's .dashboard
+FIRST_STEPS_END = 100_000_000  # agent steps: until then its page says what a new bot does by now
 NEW_ACTION_DELAY = 1  # ticks, for new bots
 # How a bot gets its first save: one copying replays saves when the copy is ready.
 _FIRST_SAVE = (
-    "a bot that copies replays saves as it goes and when the copy is ready; others after about 15 minutes of "
+    "a bot that copies replays saves as it goes and when the copy is ready; others after a minute or two of "
     "training"
 )
 # Where a bot starts from is chosen up to its first save.
@@ -137,19 +157,25 @@ _WIZARD_WHEN_SET = frozenset({"model.value_head_layers"})
 _COMMA_NUMBER = re.compile(r"must be .*number.*, but is '[^']*,[^']*'")
 
 
-def _field_problem(place: str, message: str) -> str:
+def _field_problem(place: str, message: str, names: dict[str, str] | None = None) -> str:
     """A problem of a reward or a start as its card says it: the setting's name, then what to do."""
     if _COMMA_NUMBER.search(message):
         message = "use a dot for the decimal point (0.5, not 0,5)"
+    if names and place in names:
+        return f"{names[place]}: {message}"
     return f"{describe.label(place.replace('.', ' '))}: {message}" if place else message
 
 
 _KINDS = ("catalog", "blocks", "help", "guide")  # `rewards`' parts that are the same for every bot
 
 
+_LISTED_REWARD = ("name", "title", "about", "every_step", "own")  # what Resources says of a kind
+
+
 def _reward_kinds() -> dict[str, Any]:
+    taught = goals.taught()
     return {
-        "catalog": rewards.catalog(),
+        "catalog": [{**k, "taught": taught.get(k["name"])} for k in rewards.catalog()],
         "blocks": rewards.blocks(),
         "help": rewards.help_texts(),
         "guide": guide.under("reward."),
@@ -202,6 +228,23 @@ def _preset_values(file: Path, changed: int) -> dict[str, Any]:
     return {path: item["value"] for path, item in items.items() if path not in _OWN_TASTE}
 
 
+_DIGESTS: dict[int, tuple[Any, str]] = {}  # id(a settings part `_described` keeps) -> (it, its digest)
+
+
+def _digest(part: Any) -> str:
+    """The digest of a part of an answer; that of the settings `_described` keeps is worked out once."""
+    kept = any(part is held for _, held in _DESCRIBED.values())
+    if kept and (known := _DIGESTS.get(id(part))) is not None and known[0] is part:
+        return known[1]
+    text = json.dumps(part, sort_keys=True, default=str).encode()
+    digest = hashlib.blake2b(text, digest_size=12).hexdigest()
+    if kept:
+        if len(_DIGESTS) > 64:
+            _DIGESTS.clear()
+        _DIGESTS[id(part)] = (part, digest)
+    return digest
+
+
 def _trimmed(out: dict[str, Any], have: dict[str, str] | None, parts: tuple[str, ...]) -> dict[str, Any]:
     """`out` with its `digests` (one per part of `parts` it holds), and each part whose digest is in `have`
     left out and named in `same`: the page keeps what it has."""
@@ -209,8 +252,7 @@ def _trimmed(out: dict[str, Any], have: dict[str, str] | None, parts: tuple[str,
     for part in parts:
         if part not in out:
             continue
-        text = json.dumps(out[part], sort_keys=True, default=str).encode()
-        digests[part] = hashlib.blake2b(text, digest_size=12).hexdigest()
+        digests[part] = _digest(out[part])
         if have and have.get(part) == digests[part]:
             del out[part]
             same.append(part)
@@ -230,7 +272,30 @@ def _newest_finished(folder: RunFolder) -> dict[str, Any] | None:
     return None
 
 
-class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, EmblemApi, MoreButtons, Fixing):
+class Api(
+    DeletedBots,
+    BotFolders,
+    PythonRewards,
+    InfoApi,
+    GarageApi,
+    Tools,
+    Watching,
+    Updating,
+    HelpApi,
+    LadderPage,
+    EmblemApi,
+    MoreButtons,
+    Fixing,
+    RewardPlays,
+    Goals,
+    KeptApi,
+    PcApi,
+    CutShort,
+    ReplayPage,
+    TrainingPacks,
+    LatelyApi,
+    SavesApi,
+):
     def __init__(self, project: Path, runs: Path) -> None:
         self._project = project
         self._runs = runs
@@ -241,15 +306,29 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         ] = {}  # bot -> its rewards as Apply will write them
         self._start_pending: dict[str, list[dict[str, Any]]] = {}  # bot -> its game starts, likewise
         self._lesson_pending: dict[str, list[dict[str, Any]]] = {}  # bot -> its lessons, likewise
+        # bot -> its rewards (starts) as its file had them when the waiting ones were edited: those name their
+        # places in it, so they fit no other.
+        self._reward_base: dict[str, list[Any]] = {}
+        self._start_base: dict[str, list[Any]] = {}
+        # bot -> its settings file's text before and after an Apply that can still be taken back.
+        self._undo: dict[str, tuple[str, str]] = {}
         # Kept in the runs folder, so closing the window loses no waiting change.
         self._pending_file = runs / ".dashboard" / PENDING
         self._load_pending()
         self._applying: dict[str, dict[str, Any]] = {}  # bot -> what an Apply does now, and since when
         self._had_bots = False  # whether the last answer of `home` had any
         self._stopping: dict[str, float] = {}  # bot -> when Stop and save was pressed
+        self._films, self._film_jobs = {}, {}  # clips made in windows of their own (nitro.dashboard.watching)
         self._window: Any = None  # set by nitro.dashboard.app, for file dialogs
         self._library = resources.Library(runs, project / "configs" / "reward-sets")
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()  # one Start at a time: each looks first whether one is under way
+
+    def find_lost_bots(self) -> list[str]:
+        """Bots with settings and saves that lost their run.json are bots again; their names."""
+        from nitro import mending
+
+        return mending.find_bots(self._runs)
 
     def _load_pending(self) -> None:
         try:
@@ -258,6 +337,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             self._reward_pending = {str(k): list(v) for k, v in data.get("rewards", {}).items()}
             self._start_pending = {str(k): list(v) for k, v in data.get("starts", {}).items()}
             self._lesson_pending = {str(k): list(v) for k, v in data.get("lessons", {}).items()}
+            self._reward_base = {str(k): list(v) for k, v in data.get("rewards_from", {}).items()}
+            self._start_base = {str(k): list(v) for k, v in data.get("starts_from", {}).items()}
         except (OSError, ValueError, AttributeError, TypeError):
             pass
 
@@ -267,6 +348,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             "rewards": self._reward_pending,
             "starts": self._start_pending,
             "lessons": self._lesson_pending,
+            "rewards_from": self._reward_base,
+            "starts_from": self._start_base,
         }
         try:
             self._pending_file.parent.mkdir(parents=True, exist_ok=True)
@@ -276,35 +359,65 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
 
     def _forget_waiting(self, name: str) -> None:
         """Drops every change waiting for a bot called `name`: one deleted or replaced, or one whose folder
-        went outside the dashboard, whose waiting changes a new bot of that name must not take."""
+        went outside the dashboard, whose waiting changes a new bot of that name must not take. The same for
+        how its commands ended."""
+        self._jobs.forget(name)
+        self._applying.pop(name, None)
+        self._stopping.pop(name, None)
         with self._lock:
-            waiting = (self._pending, self._reward_pending, self._start_pending, self._lesson_pending)
+            waiting = self._waiting()
+            self._undo.pop(name, None)
             if [kept.pop(name, None) for kept in waiting] != [None] * len(waiting):
                 self._keep_pending()
+
+    def _file_moved(self, name: str, what: str, now: list[Any]) -> bool:
+        """Whether the bot's rewards (`what` "rewards") or starts were changed in its settings file (`now`)
+        since the waiting ones were edited here: those then belong to places that are gone."""
+        rewards = what == "rewards"
+        base = (self._reward_base if rewards else self._start_base).get(name)
+        pending = self._reward_pending if rewards else self._start_pending
+        return name in pending and base is not None and base != _plain(now)
+
+    @_safe
+    def drop_waiting(self, name: str, what: str) -> dict[str, Any]:
+        """Drops only the waiting rewards ("rewards") or starts ("starts") of a bot: its file's count."""
+        self._folder(name)
+        kept = {
+            "rewards": (self._reward_pending, self._reward_base),
+            "starts": (self._start_pending, self._start_base),
+        }[what]
+        with self._lock:
+            for part in kept:
+                part.pop(name, None)
+            self._keep_pending()
+        return {"dropped": what}
 
     # ---------- the bots ----------
     @_safe
     def home(self) -> dict[str, Any]:
-        folders = bots.bot_folders(self._runs)
+        dated = bots.dated_folders(self._runs)
         if self._runs_gone():
             return {"error": f"{self._runs} is not there"}
-        self._had_bots = bool(folders)
-        livery.settle(folder.root for folder in folders)
+        self._had_bots = bool(dated)
+        livery.settle(folder.root for folder, _ in dated)
         return {
-            "bots": [self._listed(folder) for folder in folders],
+            "bots": [self._listed(folder, changed) for folder, changed in dated],
             "runs": str(self._runs),
             "presets": self._presets(),
             "prefs": self._prefs(),
+            "folders": bot_folders.read(self._runs),
+            "deleted": len(deleted_bots.entries(self._runs)),
             "rlbot_ready": self._rlbot_ready(),
             "machine": machine.facts(),
             "can_stay_awake": awake.available(),
-            "ready_bot": ready_bot.view(self._runs),
+            "ready_bot": ready_bot.view(self._runs, [folder for folder, _ in dated]),
+            "ladder": self._playing(),
         }
 
-    def _listed(self, folder: RunFolder) -> dict[str, Any]:
+    def _listed(self, folder: RunFolder, changed: float) -> dict[str, Any]:
         """A bot for the Bots page; one whose files cannot be read at all must not hide the others."""
         try:
-            return self._summary(folder)
+            return self._summary(folder, changed)
         except (OSError, ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as err:
             return self._unreadable(folder, err)
 
@@ -347,9 +460,9 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         about half a megabyte, asked for every few seconds)."""
         folder = self._folder(name)
         try:
-            return _trimmed(self._bot(name), have, ("settings",))
+            return setting_texts.without_known(_trimmed(self._bot(name), have, ("settings",)), have)
         except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as err:
-            if have:  # a page that is open keeps what it shows: this can be over in a moment
+            if have and "settings" in have:  # an open page keeps what it shows: this can be over in a moment
                 return {"error": bots.UNREADABLE}
             return self._unreadable(folder, err) | {"settings": [], "settings_file": str(folder.settings)}
         except OSError as err:
@@ -367,7 +480,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         out["settings"], out["settings_file"] = [], str(folder.settings)
         if config is not None:
             text = folder.settings.read_text(encoding="utf-8-sig")
-            saved = bool(folder.complete_checkpoints()) and folder.copy_so_far() is None
+            saved = out["saves"] > 0 and out["copy_so_far"] is None
             out["settings"] = _described(
                 config, text, saved, _start_locks(start), self._project / "configs" / "presets"
             )
@@ -383,9 +496,11 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         out["start_changes"] = self._start_changes(folder, name) if readable else []
         out["lesson_changes"] = self._lesson_changes(folder, name) if readable else []
         out["notes"] = self._notes(folder)
-        out["gauntlet"] = gauntlet_card.newest(folder.root / gauntlet_card.REPORT)
         out["warnings"] = watchouts.view(folder)
         out["newest"] = bots.newest(folder)
+        young = start["kind"] == "scratch" and out["agent_steps"] < FIRST_STEPS_END
+        speed = float(out["steps_per_second"] or 0)
+        out["first_steps"] = first_steps.view(folder, speed) if young else None
         out["wandb"] = bots.wandb_url(folder)
         out["report"] = folder.report.is_file()
         out["copy"] = bots.copy_view(folder)
@@ -397,7 +512,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         call of that name as its own console forwarding and prints it, so it never came here."""
         folder = self._folder(name)
         text, end = read_console(folder.root, int(after))
-        said = "" if bots.running(folder) else bots.unsaid(folder)
+        said = None if bots.running(folder) else bots.unsaid(folder)
         return {"text": text, "next": end} | ({"said": said.text} if said else {})
 
     # ---------- changes, applied only on Apply ----------
@@ -406,6 +521,10 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         """Keeps a change to setting `path` for Apply (nothing is written yet); refuses a value the setting
         cannot take, saying why."""
         folder = self._folder(name)
+        config, problem = bots.listed_settings(folder)
+        if config is None and folder.settings.is_file() and not problem.startswith("NitroLearn cannot open"):
+            told = "The settings file has a mistake: fix that first (the top of this page says which)"
+            return {"error": told}
         item = self._item(folder, path)
         if item is None:
             return {"error": f"there is no setting {path}"}
@@ -414,7 +533,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         try:
             converted = edits.convert(item, value)
         except edits.EditError as err:
-            return {"error": f"{item['label']}: {err}"}
+            return {"error": f"{item['title'] or item['label']}: {err}"}
         with self._lock:
             pending = dict(self._pending.get(name, {}))
             if converted == describe.plain(item["value"]) and not path.startswith("start_from."):
@@ -427,9 +546,55 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             mine = [issue for issue in found if path in issue.describe()] or found
             if mine:
                 why = "; ".join(edits.said(issue, path) for issue in mine)
-                return {"error": why, "pending": self._pending.get(name, {})}
+                also = self._needed_too(folder, name, path, pending, mine)
+                return {"error": why, "pending": self._pending.get(name, {}), "also": also}
             self._pending[name] = pending
             self._keep_pending()
+        cautions = self._cautions(folder, name, pending)
+        return {"pending": pending} | ({"cautions": cautions} if cautions else {})
+
+    def _needed_too(
+        self, folder: RunFolder, name: str, path: str, pending: dict[str, Any], found: list[ConfigIssue]
+    ) -> dict[str, Any]:
+        """The other settings that make the refused change to `path` fit when they are set with it (path ->
+        value); {} when none does, or when one of them cannot be changed."""
+        also: dict[str, Any] = {}
+        items = self._all_items(folder)
+        for _ in range(4):  # what is needed can need something itself
+            more = {p: v for p, v in edits.partners(found, path).items() if p not in also}
+            if not more or any(p not in items or items[p]["fixed"] for p in more):
+                return {}
+            also |= more
+            text = self._written(folder, name, pending | also)
+            found = edits.issues(text, folder.settings, self._settings_dir(folder))
+            if not found:
+                return also
+        return {}
+
+    @_safe
+    def stage_together(self, name: str, settings: dict[str, Any]) -> dict[str, Any]:
+        """`stage` for settings (path -> value) that only fit together: all of them wait, or none."""
+        folder = self._folder(name)
+        items, values = self._all_items(folder), {}
+        for path, value in settings.items():
+            item = items.get(path)
+            if item is None or item["fixed"]:
+                return {"error": item["why_fixed"] if item else f"there is no setting {path}"}
+            try:
+                values[path] = edits.convert(item, value)
+            except edits.EditError as err:
+                return {"error": f"{item['title'] or item['label']}: {err}"}
+        with self._lock:
+            pending = {**self._pending.get(name, {}), **values}
+            text = self._written(folder, name, pending)
+            if found := edits.issues(text, folder.settings, self._settings_dir(folder)):
+                path = next(iter(settings))
+                return {"error": "; ".join(edits.said(issue, path) for issue in found)}
+            self._pending[name] = {
+                p: v for p, v in pending.items() if v != describe.plain(items[p]["value"]) or p not in values
+            }
+            self._keep_pending()
+            pending = dict(self._pending[name])
         cautions = self._cautions(folder, name, pending)
         return {"pending": pending} | ({"cautions": cautions} if cautions else {})
 
@@ -458,12 +623,18 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
     @_safe
     def discard(self, name: str) -> dict[str, Any]:
         with self._lock:
-            self._pending.pop(name, None)
-            self._reward_pending.pop(name, None)
-            self._start_pending.pop(name, None)
-            self._lesson_pending.pop(name, None)
-            self._keep_pending()
+            self._drop_all(name)
         return {"pending": {}}
+
+    def _drop_all(self, name: str) -> None:
+        for kept in self._waiting():
+            kept.pop(name, None)
+        self._keep_pending()
+
+    def _waiting(self) -> tuple[dict[str, Any], ...]:
+        """Everything kept by bot for the changes waiting for Apply."""
+        lists = (self._reward_pending, self._start_pending, self._lesson_pending)
+        return (self._pending, *lists, self._reward_base, self._start_base)
 
     # ---------- rewards ----------
     @_safe
@@ -490,7 +661,9 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         fixed."""
         folder = self._folder(name)
         cleaned = [_entry(e) for e in entries]
-        before, _ = rewards.read(folder.settings.read_text(encoding="utf-8-sig"))
+        before, _ = rewards.read(self._whole(folder))
+        if self._file_moved(name, "rewards", before):
+            return {"error": f"{_FILE_MOVED['rewards']}. Press Use the file's first", "file_changed": True}
         if copies := rewards.added_copies(before, [e["view"] for e in cleaned]):
             titles = [copy.partition(":")[2] for copy in copies if copy.startswith("built:")]
             if titles:
@@ -505,8 +678,10 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         with self._lock:
             if not rewards.changes(before, cleaned) and len(cleaned) == len(before):
                 self._reward_pending.pop(name, None)
+                self._reward_base.pop(name, None)
             else:
                 self._reward_pending[name] = cleaned
+                self._reward_base[name] = _plain(before)
             self._keep_pending()
         return self._reward_state(folder, name)
 
@@ -607,11 +782,19 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             out |= ending(job, name, last).view()
         return out
 
-    def _reward_state(self, folder: RunFolder, name: str) -> dict[str, Any]:
+    @staticmethod
+    def _whole(folder: RunFolder) -> str:
+        """The bot's settings file, refused (ConfigError, naming the line) while it cannot be read as one: its
+        rewards and starts are not known then, and nothing may be staged against an empty list."""
         text = folder.settings.read_text(encoding="utf-8-sig")
-        before, in_file = rewards.read(text)
+        written_values(text, folder.settings)
+        return text
+
+    def _reward_state(self, folder: RunFolder, name: str) -> dict[str, Any]:
+        before, in_file = rewards.read(self._whole(folder))
         entries = self._reward_pending.get(name)
-        if entries is None:  # an empty list waiting is every reward removed
+        moved = self._file_moved(name, "rewards", before)
+        if entries is None or moved:  # an empty list waiting is every reward removed
             entries = [{"from": i, "view": v} for i, v in enumerate(before)]
         found = edits.issues(self._written(folder, name), folder.settings, self._settings_dir(folder))
         per_reward: dict[int, list[str]] = {}
@@ -619,9 +802,11 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         for issue in found:
             match = re.match(r"^rewards\[(\d+)\]\.?(.*)$", issue.path)
             if match:
-                per_reward.setdefault(int(match.group(1)), []).append(
-                    _field_problem(match.group(2), issue.message)
-                )
+                i = int(match.group(1))
+                view = entries[i]["view"] if i < len(entries) else {}
+                kind = str(view.get("name"))
+                called = {p: rewards.setting_label(kind, p) for p in view.get("params") or {}}
+                per_reward.setdefault(i, []).append(_field_problem(match.group(2), issue.message, called))
             else:
                 general.append(problems.about(issue.path, issue.message))
                 paths.append(issue.path if describe.title(issue.path) else "")
@@ -634,6 +819,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             "original": before,
             "in_file": in_file,
             "changes": rewards.changes(before, entries) if name in self._reward_pending else [],
+            "file_changed": _FILE_MOVED["rewards"] if moved else "",
             "general": general,
             "general_paths": paths,
             "pending": name in self._reward_pending,
@@ -661,17 +847,19 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         if entries is None:
             return []
         before, _ = rewards.read(folder.settings.read_text(encoding="utf-8-sig"))
+        if self._file_moved(name, "rewards", before):
+            return [_FILE_MOVED["rewards"]]
         return rewards.changes(before, entries) or ["rewards: reordered"]
 
     def _written(self, folder: RunFolder, name: str, pending: dict[str, Any] | None = None) -> str:
         """The bot's settings file as Apply would write it: the waiting setting and reward changes in."""
-        text = folder.settings.read_text(encoding="utf-8-sig")
+        text = in_file = folder.settings.read_text(encoding="utf-8-sig")
         changes = self._pending.get(name, {}) if pending is None else pending
         if changes:
             text = edits.written(text, changes)
-        if name in self._reward_pending:
+        if name in self._reward_pending and not self._file_moved(name, "rewards", rewards.read(in_file)[0]):
             text = rewards.written(text, self._reward_pending[name])
-        if name in self._start_pending:
+        if name in self._start_pending and not self._file_moved(name, "starts", starts.read(in_file)[0]):
             text = starts.written(text, self._start_pending[name])
         if name in self._lesson_pending:
             text = lesson_tab.written(text, self._lesson_pending[name])
@@ -772,6 +960,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         """The bot's game starts as the editor shows them (waiting changes in) and the kinds there are."""
         out = self._start_state(self._folder(name), name)
         out["catalog"] = starts.catalog()
+        out["new_share"] = starts.NEW_SHARE
         out["guide"] = guide.under("start.")
         return out
 
@@ -780,19 +969,24 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         """Keeps the edited starts (each {"from": its place in the file or None, "view": ...}) for Apply."""
         folder = self._folder(name)
         cleaned = [_entry(e) for e in entries]
-        before, _ = starts.read(folder.settings.read_text(encoding="utf-8-sig"))
+        before, _ = starts.read(self._whole(folder))
+        if self._file_moved(name, "starts", before):
+            return {"error": f"{_FILE_MOVED['starts']}. Press Use the file's first", "file_changed": True}
         with self._lock:
             if not starts.changes(before, cleaned) and len(cleaned) == len(before):
                 self._start_pending.pop(name, None)
+                self._start_base.pop(name, None)
             else:
                 self._start_pending[name] = cleaned
+                self._start_base[name] = _plain(before)
             self._keep_pending()
         return self._start_state(folder, name)
 
     def _start_state(self, folder: RunFolder, name: str) -> dict[str, Any]:
-        before, in_file = starts.read(folder.settings.read_text(encoding="utf-8-sig"))
+        before, in_file = starts.read(self._whole(folder))
         entries = self._start_pending.get(name)
-        if entries is None:  # an empty list waiting is every start removed
+        moved = self._file_moved(name, "starts", before)
+        if entries is None or moved:  # an empty list waiting is every start removed
             entries = [{"from": i, "view": v} for i, v in enumerate(before)]
         found = edits.issues(self._written(folder, name), folder.settings, self._settings_dir(folder))
         per_start: dict[int, list[str]] = {}
@@ -801,7 +995,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             match = re.match(r"^state_setters\[(\d+)\]\.?(.*)$", issue.path)
             if match:
                 per_start.setdefault(int(match.group(1)), []).append(
-                    _field_problem(match.group(2), issue.message)
+                    _field_problem(match.group(2), issue.message, starts.LABELS)
                 )
             elif issue.path.startswith("state_setters"):
                 general.append(issue.message)
@@ -814,6 +1008,7 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             "original": before,
             "in_file": in_file,
             "changes": starts.changes(before, entries) if name in self._start_pending else [],
+            "file_changed": _FILE_MOVED["starts"] if moved else "",
             "general": general,
             "pending": name in self._start_pending,
         }
@@ -823,6 +1018,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         if entries is None:
             return []
         before, _ = starts.read(folder.settings.read_text(encoding="utf-8-sig"))
+        if self._file_moved(name, "starts", before):
+            return [_FILE_MOVED["starts"]]
         return starts.changes(before, entries) or ["starts: reordered"]
 
     @_safe
@@ -831,6 +1028,15 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         with them; a stopped bot just keeps them for its next start. New rewards for a bot not started yet
         that takes everything from another bot switch it to that bot's policy only (`switched` says so)."""
         folder = self._folder(name)
+        if goback.going_on(folder.root):  # its settings file may be on its way back too
+            return {"error": goback.refusal(folder.root)}
+        if why := goback.unfinished(folder.root):
+            return {"error": f"{why}: finish that first (Saves, on its Overview tab)"}
+        under_way = self._starting(name) or name in self._applying
+        if under_way and bots.running(folder) is None:  # it may have read its settings already
+            return {
+                "error": f"{name} is just starting. Your changes keep waiting: press Apply once it trains"
+            }
         with self._lock:
             pending = self._pending.get(name, {})
             reward_changes = (
@@ -840,6 +1046,11 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             )
             if not pending and not reward_changes:
                 return {"applied": 0}
+            if late := self._fixed_meanwhile(folder, pending):
+                return {"error": late}
+            for what, tab in (("rewards", "Rewards"), ("starts", "Starts")):
+                if _FILE_MOVED[what] in reward_changes:
+                    return {"error": f"{_FILE_MOVED[what]}. Open the {tab} tab and press Use the file's"}
             switch, switched = self._new_rewards_switch(folder, name, pending)
             changes = {**pending, **switch}
             info = json.loads(folder.info.read_text(encoding="utf-8"))
@@ -856,18 +1067,20 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
                 found = self._lesson_problems(folder, text)
             if found:
                 return {"error": "fix these first: " + "; ".join(found)}
+            before = folder.settings.read_text(encoding="utf-8-sig")
+            changed_at = folder.settings.stat().st_mtime
             edits.save(folder.settings, text)
+            self._keep_state(folder, before, text, changed_at)
             if switched:
                 info["start_note"] = switched
             if moved or switched:
                 edits.save(folder.info, json.dumps(info))
             count = len(pending) + len(reward_changes)
-            self._pending.pop(name, None)
-            self._reward_pending.pop(name, None)
-            self._start_pending.pop(name, None)
-            self._lesson_pending.pop(name, None)
-            self._keep_pending()
+            self._drop_all(name)
         restarting = bots.running(folder) is not None
+        self._undo.pop(name, None)
+        if not restarting and not moved and not switched:
+            self._undo[name] = (before, text)
         if restarting:
             # The trainer starts itself again after its save (nitro.cli._run), so closing this window in
             # between cannot leave it stopped; Stop meanwhile cancels that.
@@ -876,7 +1089,44 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         out: dict[str, Any] = {"applied": count, "restarting": restarting}
         if switched:
             out["switched"] = switched
+        if name in self._undo:
+            out["undo"] = True
+        elif restarting and (back := settings_kept.before_last(folder.root, text)) is not None:
+            out["back"] = back
         return out
+
+    def _fixed_meanwhile(self, folder: RunFolder, pending: dict[str, Any]) -> str:
+        """Why waiting changes cannot be applied any more: the bot has made its first save since."""
+        if not pending or not folder.complete_checkpoints():
+            return ""
+        items = self._all_items(folder)
+        late = [items[path] for path in pending if path in items and items[path]["fixed"]]
+        if not late:
+            return ""
+        names = ", ".join(item["title"] or item["label"] for item in late)
+        them = "this change" if len(late) == 1 else "these changes"
+        return (
+            f"{folder.root.name} has made its first save since, and its network cannot take {them} any more: "
+            f"{names}. Press Review, undo {them}, then Apply the rest. A new bot can have them"
+        )
+
+    @_safe
+    def undo_apply(self, name: str) -> dict[str, Any]:
+        """Takes the last Apply of a stopped bot back: its settings file is again as it was, comments and all.
+        Refused once the bot started, or the file was changed since."""
+        folder = self._folder(name)
+        with self._lock:
+            before, after = self._undo.get(name, ("", ""))
+            if not after:
+                return {"error": "There is nothing to take back any more"}
+            if bots.running(folder) is not None or self._busy(name):
+                return {"error": f"{name} runs with these settings now: change them back and press Apply"}
+            if folder.settings.read_text(encoding="utf-8-sig") != after:
+                return {"error": "The settings file was changed since, so nothing was taken back"}
+            edits.save(folder.settings, before)
+            settings_kept.drop_last(folder.root, after)
+            self._undo.pop(name)
+        return {"undone": name}
 
     def _new_rewards_switch(
         self, folder: RunFolder, name: str, pending: dict[str, Any]
@@ -966,21 +1216,36 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
 
     @_safe
     def start(self, name: str) -> dict[str, Any]:
+        with self._start_lock:
+            return self._start(name)
+
+    def _start(self, name: str) -> dict[str, Any]:
         folder = self._folder(name)
         if (state := bots.running(folder)) is not None:
             self._note_running(name, state)
-            return {"error": f"{name} is already training"}
+            busy = goback.refusal(folder.root) if goback.going_on(folder.root) else ""
+            return {"error": busy or f"{name} is already training"}
         if keeper.alive(folder):
             return {"error": f"{name} starts again by itself in a moment (auto restart); Stop stops it"}
-        if busy := self._busy(name) or self._ladder_busy():
+        ready_bot.keep_original(folder)  # one added before NitroLearn did this
+        if busy := self._busy(name):
             return {"error": busy}
-        waiting = (self._pending, self._reward_pending, self._start_pending, self._lesson_pending)
-        if self._pending.get(name) or any(name in kind for kind in waiting[1:]):
+        if busy := self._ladder_busy():
+            return {"error": busy, "actions": [{"do": "open_ladder", "label": "Open the Ladder"}]}
+        if self._changes_wait(name):
             return {"error": "changes are waiting: press Apply or Discard first"}
+        if bots.blank(folder.settings) or bots.lost_info(folder):  # it would train with every default
+            parts = bots.problem_parts(folder, bots.damaged(folder))
+            return problems.Problem(bots.damaged(folder), "", parts["problem_actions"]).view()
         if (config := bots.listed_settings(folder)[0]) is not None and (stop := _no_arena(config, name)):
             return stop
+        self._undo.pop(name, None)
         self._jobs.start(name, "train", ["resume", name, "--runs", str(self._runs)], folder.root)
         return {"started": True}
+
+    def _changes_wait(self, name: str) -> bool:
+        waiting = (self._reward_pending, self._start_pending, self._lesson_pending)
+        return bool(self._pending.get(name)) or any(name in kind for kind in waiting)
 
     @staticmethod
     def _restart_problem(folder: RunFolder, since: float) -> str:
@@ -1004,12 +1269,16 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             )
         return ""
 
+    def _starting(self, name: str) -> bool:
+        """Whether a start made here is under way: its trainer still loads."""
+        train = self._jobs.get(name, "train")
+        return train is not None and not train.done and not train.seen_running
+
     def _busy(self, name: str) -> str:
         """Why `name` cannot start now though nothing trains: a start under way (a double click, or a trainer
         still loading), its restart after an Apply, or a check of rewards playing. A trainer seen
         training whose process is only ending (its running.json already gone) does not count."""
-        train = self._jobs.get(name, "train")
-        if train is not None and not train.done and not train.seen_running:
+        if self._starting(name):
             return f"{name} is starting already"
         check = self._jobs.get(name, "check")
         if check is not None and not check.done:
@@ -1034,6 +1303,11 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             if keeper.alive(folder):  # waiting to start again after a crash (run.auto_restart)
                 (folder.root / bots.STOP_REQUEST).write_text("stop\n", encoding="utf-8")
                 return {"stopping": True}
+            train = self._jobs.get(name, "train")
+            if train is not None and self._starting(name):  # it loads: PyTorch, its save, its replays
+                bots.ask_to_stop_start(folder, train.token)
+                self._stopping[name] = time.time()
+                return {"stopping": True}
             return {"error": f"{name} is not training"}
         self._note_running(name, state)
         self._applying.pop(name, None)  # the trainer then saves and stops, without starting again
@@ -1042,19 +1316,28 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         return {"stopping": True}
 
     # ---------- deleting and renaming a bot ----------
-    def _held(self, name: str) -> str:
-        """Why the bot `name` cannot be deleted or renamed now: it trains, a command of its runs, or a bot
-        not started yet takes its networks from it ("" when nothing holds it)."""
+    def _in_use(self, name: str) -> str:
+        """Why the files of the bot `name` must stay where they are now: it trains, or a command
+        of its runs ("" when nothing uses them)."""
         folder = self._folder(name)
         if busy := self._ladder_busy():
             return busy
         if bots.running(folder) is not None:
-            return f"{name} is training: stop it first"
+            return goback.refusal(folder.root) or f"{name} is training: stop it first"
+        if left := self._left_busy(name):
+            return left
         if self._jobs.active(name) or self._busy(name):
-            return f"{name} is busy (a command of its runs): wait until it is done"
+            return f"{name} is busy with something you started: wait until that is done"
         live = self._live
         if live is not None and live.bot == name and live.process.poll() is None:
             return f"{name} is playing live in the viewer: close the viewer first"
+        return ""
+
+    def _held(self, name: str) -> str:
+        """Why the bot `name` cannot be deleted or renamed now: it is in use, or another bot needs it by its
+        name ("" when nothing holds it)."""
+        if used := self._in_use(name):
+            return used
         for other in bots.bot_folders(self._runs):
             if other.root.name == name or other.complete_checkpoints():
                 continue
@@ -1066,57 +1349,12 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
                 )
         return ""
 
-    @_safe
-    def delete_bot(self, name: str, with_rlbot: bool = False) -> dict[str, Any]:
-        """Deletes the bot `name`: its folder in the runs folder (settings, saves, notes, recordings) and,
-        with `with_rlbot`, its RLBot bot's folder. Nothing else is touched: a linked folder inside it is
-        unlinked, never emptied."""
-        folder = self._folder(name)
-        if held := self._held(name):
-            return {"error": held}
-        try:
-            self._delete_folder(folder.root)
-        except OSError as err:
-            text = f"{name} was not deleted, and nothing of it is lost: another program has a file in its "
-            text += "folder open, or its folder is read-only. Close that program (a text editor or a folder "
-            text += "window), then press Delete again"
-            return problems.Problem(text, str(err)).view()
-        removed = [str(folder.root)]
-        rlbot = self._project / "bots" / name
-        kept = ""
-        if with_rlbot and rlbot.is_dir() and not rlbot.is_symlink():
-            try:
-                self._delete_folder(rlbot)
-                removed.append(str(rlbot))
-            except OSError:
-                kept = "Its RLBot bot is still there: another program, perhaps RLBot, is using it."
-        self._forget_waiting(name)
-        self._ladder_forget(name)
-        return {"deleted": name, "removed": removed} | ({"note": kept} if kept else {})
-
     def _delete_folder(self, folder: Path) -> None:
-        """Deletes a folder whole or not at all: it is moved away in one step, which is refused while another
-        program uses it, and emptied from there. What cannot be emptied yet goes at the next start."""
-        if folder.is_symlink():
-            raise OSError("a link is not deleted")
-        away = self._runs / ".dashboard"
-        away.mkdir(parents=True, exist_ok=True)
-        gone = away / f"{_DELETED}{time.time_ns()}"
-        try:
-            folder.rename(gone)
-        except OSError as err:
-            if err.errno != errno.EXDEV:
-                raise
-            gone = folder.with_name(f".{_DELETED}{time.time_ns()}")  # an RLBot bot on another disk
-            folder.rename(gone)
-        shutil.rmtree(gone, ignore_errors=True)
+        careful.delete_folder(folder, self._runs / ".dashboard", later=True)
 
     def _clear_deleted(self) -> None:
         """Empties what a delete could not empty before (`_delete_folder`)."""
-        places = ((self._runs / ".dashboard", _DELETED), (self._project / "bots", "." + _DELETED))
-        for place, prefix in places:
-            for left in place.glob(f"{prefix}[0-9]*"):
-                shutil.rmtree(left, ignore_errors=True)
+        careful.clear_deleted(self._runs / ".dashboard", self._project / "bots")
 
     @_safe
     def rename_bot(self, name: str, new_name: str) -> dict[str, Any]:
@@ -1126,27 +1364,25 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         new_name = (new_name or "").strip()
         if new_name == name:
             return {"renamed": name}
-        self._check_new_name(new_name)
+        same = new_name.lower() == name.lower() and (self._runs / new_name).exists()
+        if same and (self._runs / new_name).samefile(folder.root) and not name_problem(new_name):
+            pass  # only its capitals change, which Windows takes for the same name
+        else:
+            self._check_new_name(new_name)
         if held := self._held(name):
             return {"error": held}
         target = self._runs / new_name
         folder.root.rename(target)
-        info_file = RunFolder(target).info
-        info = json.loads(info_file.read_text(encoding="utf-8"))
-        moved = False
-        for key in ("settings_dir", "settings_file", "settings_copied", "collision_meshes"):
-            value = info.get(key)
-            if isinstance(value, str) and Path(value).is_relative_to(folder.root):
-                info[key] = str(target / Path(value).relative_to(folder.root))  # inside the bot's own folder
-                moved = True
-        if moved:
-            edits.save(info_file, json.dumps(info))
+        deleted_bots.moved_to(RunFolder(target), folder.root)
         self._forget_waiting(new_name)
         with self._lock:
-            for kept in (self._pending, self._reward_pending, self._start_pending, self._lesson_pending):
+            for kept in self._waiting():
                 if name in kept:
-                    kept[new_name] = kept.pop(name)  # type: ignore[assignment]
+                    kept[new_name] = kept.pop(name)
+            self._undo.pop(name, None)
             self._keep_pending()
+        self._forget_waiting(name)
+        self._folder_renamed(name, new_name)
         note = self._ladder_renamed(name, new_name)
         return {"renamed": new_name} | ({"note": note} if note else {})
 
@@ -1223,17 +1459,42 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         made = edits.written(text, changes)
         self._forget_waiting(name)
         folder = RunFolder(self._runs / name)
-        folder.root.mkdir(parents=True)  # refuses one that is there: a failure clears only its own
+        try:
+            folder.root.mkdir(parents=True)  # refuses one that is there: a failure clears only its own
+        except FileExistsError:  # pressed twice: the other one made it
+            return {"error": f"there is already a bot called {name}"}
         try:
             folder.checkpoints.mkdir()
             edits.save(folder.settings, made)
-            info = new_run_info(settings_dir=str(file.resolve().parent))
+            info = new_run_info(settings_dir=str(file.resolve().parent), made_from=file.name)
             folder.info.write_text(json.dumps(info), encoding="utf-8")
         except BaseException:  # half a bot would not show, and its name would be taken
             shutil.rmtree(folder.root, ignore_errors=True)
             raise
         advice = [problems.plain_words(note) for note in folder.load_settings().advice()]
         return {"made": name, "changes": changes, "adjusted": adjusted, "advice": advice}
+
+    @_safe
+    def gigalearn_plan(self, checkpoint: str, project: str) -> dict[str, Any]:
+        """What importing this GigaLearn bot would bring over, without writing anything (the New bot page)."""
+        from nitro import gigalearn_import as gi
+
+        plan = gi.plan_import(Path(checkpoint), Path(project) if project else None)
+        return plan_view(plan, plan.steps)
+
+    @_safe
+    def import_gigalearn(self, checkpoint: str, project: str, name: str) -> dict[str, Any]:
+        """Makes bot `name` from a GigaLearn bot (`nitro import-gigalearn`), not started yet; the report says
+        what came over, and why when nothing was made."""
+        from nitro.gigalearn_import import import_bot
+
+        self._check_new_name(name)
+        self._forget_waiting(name)
+        report = import_bot(
+            Path(checkpoint), Path(project) if project else None, name, self._runs, say=lambda _: None
+        )
+        view = plan_view(report.plan, report.agent_steps, report.parity)
+        return {**view, "made": name} if report.run is not None else {**view, "refused": True}
 
     def _bot_changes(
         self, preset: str, values: dict[str, Any]
@@ -1275,7 +1536,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             norm_ok = config.model.layer_norm and config.model.activation in ("relu", "leaky_relu")
             if norm_ok and "model.fused_norm" not in (values or {}):
                 changes["model.fused_norm"] = True
-            adjusted.append(note + ". You can change it in the Settings tab before its first save.")
+            if machine.graphics_card() is not False:  # a processor trains in full precision whatever it says
+                adjusted.append(note + ". You can change it in the Settings tab before its first save.")
         elif not precision_asked and file.parent == self._project / "configs" / "presets":
             other = changes.get("start_from.run", config.start_from.run) and changes.get(
                 "start_from.enabled", config.start_from.enabled
@@ -1359,32 +1621,6 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         return {"folder": str(Path(chosen[0]))}
 
     @_safe
-    def gigalearn_plan(self, checkpoint: str, project: str) -> dict[str, Any]:
-        """What importing this GigaLearn bot would bring over, without writing anything (the New bot page)."""
-        from nitro import gigalearn_import as gi
-
-        plan = gi.plan_import(Path(checkpoint), Path(project) if project else None)
-        return {
-            "lines": _spoken(gi.Report(plan, None, None, 0).lines()),
-            "refused": bool(plan.refused),
-            "team_size": plan.team_size,
-            "steps": plan.steps,
-        }
-
-    @_safe
-    def import_gigalearn(self, checkpoint: str, project: str, name: str) -> dict[str, Any]:
-        """Makes bot `name` from a GigaLearn bot (`nitro import-gigalearn`), not started yet; the report says
-        what came over, and why when nothing was made."""
-        from nitro.gigalearn_import import import_bot
-
-        self._check_new_name(name)
-        report = import_bot(
-            Path(checkpoint), Path(project) if project else None, name, self._runs, say=lambda _: None
-        )
-        lines = _spoken(report.lines())
-        return {"refused": True, "lines": lines} if report.run is None else {"made": name, "lines": lines}
-
-    @_safe
     def export(self, name: str) -> dict[str, Any]:
         folder = self._folder(name)
         if not folder.complete_checkpoints():
@@ -1409,10 +1645,12 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         if job is None:
             return {"state": "none"}
         state = "running" if not job.done else ("done" if job.code == 0 or job.stopped else "failed")
+        noted = trainer_ending.read(job.console.parent) if state == "failed" and kind == "train" else None
+        if noted is not None and noted["how"] == "stopped" and noted["at"] >= job.started:
+            state = "done"  # its owner stopped it (a copy of replays ends with a code of its own then)
         out: dict[str, Any] = {"state": state, "code": job.code}
         if state == "failed":
             found = ending(job, name)
-            noted = trainer_ending.read(job.console.parent) if kind == "train" else None
             if noted is not None and noted["how"] == "problem" and noted["at"] >= job.started:
                 told = problems.from_words(noted["why"], name)  # the trainer's own word on why it ended
                 found = problems.Problem(told.text, found.details, told.actions)
@@ -1450,10 +1688,14 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             "export": self._project / "bots" / name,
             "packs": self._project / "packs",
             "code": self._project,
+            "bots": self._runs,
             "rewards-guide": self._project / "docs" / "your_own_rewards.md",
             "builder-guide": self._project / "docs" / "reward_builder.md",
+            "reward-sets": self._project / "my-settings" / "reward-sets",
         }
         path = places[which] if which in places else self._folder(name).root
+        if which == goback.FOLDER:
+            path = path / goback.FOLDER
         if not path.exists():
             return {"error": f"{path.name} is not there yet"}
         _open(path)
@@ -1472,21 +1714,22 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         return {"started": True, "file": str(out)}
 
     @_safe
-    def unpack_bot(self, path: str = "", replace: bool = False, new_name: str = "") -> dict[str, Any]:
-        """Adds a bot packed on another computer (`nitro unpack`), asking for the file when `path` is
-        empty: under `new_name` when given, else under its own name. A bot of that name here is replaced
-        only with `replace` (and kept in .replaced); an answer with "exists" offers a free name."""
-        if not path:
-            if self._window is None:
-                return {"error": "no window to ask from"}
-            import webview
+    def choose_pack(self) -> dict[str, Any]:
+        """Asks for a packed bot's file; the page then says it is being added while `unpack_bot` works."""
+        if self._window is None:
+            return {"error": "no window to ask from"}
+        import webview
 
-            chosen = self._window.create_file_dialog(
-                webview.FileDialog.OPEN, file_types=("NitroLearn packs (*.nitropack.zip)", "All files (*.*)")
-            )
-            if not chosen:
-                return {"cancelled": True}
-            path = chosen[0]
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, file_types=("NitroLearn packs (*.nitropack.zip)", "All files (*.*)")
+        )
+        return {"path": chosen[0]} if chosen else {"cancelled": True}
+
+    @_safe
+    def unpack_bot(self, path: str, replace: bool = False, new_name: str = "") -> dict[str, Any]:
+        """Adds a bot packed on another computer (`nitro unpack`): under `new_name` when given, else under
+        its own name. A bot of that name here is replaced only with `replace` (it goes to Deleted bots); an
+        answer with "exists" offers a free name."""
         ours = Path(path) == ready_bot.FILE
         name = ready_bot.NAME if ours else pack.manifest(Path(path))["run"]
         if new_name:
@@ -1497,9 +1740,16 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             return {"exists": name, "path": path, "free": free}
         if replace and (busy := self._ladder_busy()):
             return {"error": busy}
-        done = pack.unpack(Path(path), self._runs, replace=replace, project=self._project, name=name)
+        done = pack.unpack(
+            Path(path), self._runs, replace=replace, project=self._project, name=name, shipped=ours
+        )
         if ours:  # nothing to do about it: the bot came with this NitroLearn
             done.notes = [note for note in done.notes if note != pack.OTHER_CODE]
+            self.set_note(name, "bot", "\n\n".join(ready_bot.about()))
+            ready_bot.keep_original(RunFolder(done.folder))
+        if done.replaced is not None and self._to_deleted(done.replaced, name):
+            done.notes = [note for note in done.notes if str(done.replaced) not in note]
+            done.notes.append(f"the {name} that was here is under Deleted bots, at the foot of this page")
         self._forget_waiting(done.folder.name)  # the replaced bot's are not this one's
         for file in done.rust:
             with contextlib.suppress(OSError, ValueError):  # already in the library
@@ -1617,7 +1867,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             "own_rewards": sorted(custom_kinds()),
             "build": self.build_state()["state"],
             "notes": self._library.notes(),
-            "rewards": rewards.catalog(),
+            # What its rows show: the kinds' forms and long texts are 15 times as much.
+            "rewards": [{k: kind[k] for k in _LISTED_REWARD if k in kind} for kind in rewards.catalog()],
             "observation": found["env.observation"],
             "sources": resources.settings_sources(self._project, self._library),
         }
@@ -2038,13 +2289,34 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
 
     # ---------- Check this PC ----------
     @_safe
+    def mend_bots(self) -> dict[str, Any]:
+        """Puts right, for every bot, what Check this PC found and nobody has to decide (`self_check.mend`):
+        the bots mended, and those that still need someone, each with why."""
+        mended, left = [], {}
+        for folder in bots.bot_folders(self._runs):
+            name = folder.root.name
+            done = False
+            for _ in range(3):  # one can lose both of its files
+                if not (call := self_check.mend(folder)):
+                    break
+                out = getattr(self, call)(name)
+                if out.get("error"):
+                    left[name] = out["error"]
+                    break
+                done = True
+            if done and name not in left:
+                mended.append(name)
+        return {"mended": mended, "left": left}
+
+    @_safe
     def check_pc(self) -> dict[str, Any]:
-        """The checks of `nitro doctor`, each with its state, its message and how to fix it (kept for the
-        report for Discord)."""
+        """The checks of `nitro doctor` and of the bots' and NitroLearn's own files, each with its state, its
+        message and how to fix it (doctor's are kept for the report for Discord)."""
         found = checks.run(self._project)
-        if "checks" in found:
-            self._last_checks = found
-        return found
+        if "checks" not in found:
+            return found
+        self._last_checks = found
+        return checks.joined(found, self_check.look(self._project, self._runs))
 
     @_safe
     def ask_awake(self) -> dict[str, Any]:
@@ -2052,8 +2324,8 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         return {"ask": awake.should_ask(self._prefs(), time.time())}
 
     # ---------- helpers ----------
-    def _summary(self, folder: RunFolder) -> dict[str, Any]:
-        out = bots.summary(folder)
+    def _summary(self, folder: RunFolder, changed: float | None = None) -> dict[str, Any]:
+        out = bots.summary(folder, changed)
         name = folder.root.name
         out["pending_count"] = len(self._pending.get(name, {}))
         if not out["problem"]:
@@ -2081,6 +2353,9 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             self._note_running(name, bots.running(folder))
         elif starting is not None and not starting.done and not starting.seen_running:
             out["status"] = "starting"
+            if stopping is not None:
+                out["stopping"] = True
+                self._stopping[name] = stopping
         if kept := keeper.banner(folder):
             out["kept"] = kept
         exporting = self._jobs.get(name, "export")
@@ -2094,9 +2369,15 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         folder = RunFolder(self._runs / name)
         # A bot already there opens whatever it is called, when it is a folder straight inside runs.
         inside = folder.root.name == name and not name.startswith(".") and not re.search(r"[/\\:]", name)
-        if not NAME.fullmatch(name) and not (inside and folder.info.is_file()):
+        there = folder.info.is_file() or (inside and bots.lost_info(folder))
+        if not NAME.fullmatch(name) and not (inside and there):
             raise ValueError(f"'{name}' is not a bot name")
-        if not folder.info.is_file():
+        if not there and self._runs_gone():
+            raise ValueError(
+                "Your bots folder is not there now. Your bots are not deleted. If they are on another drive, "
+                "connect it, then try again"
+            )
+        if not there:
             raise ValueError(f"there is no bot called {name}")
         return folder
 
@@ -2107,11 +2388,15 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
             raise ValueError(f"there is already a bot called {name}")
 
     def _item(self, folder: RunFolder, path: str) -> dict[str, Any] | None:
+        return self._all_items(folder).get(path)
+
+    def _all_items(self, folder: RunFolder) -> dict[str, dict[str, Any]]:
+        """Every setting of the bot as the page has it (its path -> the row's data)."""
         config = folder.load_settings()
         text = folder.settings.read_text(encoding="utf-8-sig")
         saves = [] if folder.copy_so_far() is not None else folder.complete_checkpoints()
         fixed = _start_locks(bots.start_state(folder, config, saves, 0))
-        return _items(describe.describe(config, text, locked=bool(saves), fixed=fixed)).get(path)
+        return _items(describe.describe(config, text, locked=bool(saves), fixed=fixed))
 
     def _settings_dir(self, folder: RunFolder) -> Path:
         info = json.loads(folder.info.read_text(encoding="utf-8"))
@@ -2149,7 +2434,17 @@ class Api(InfoApi, GarageApi, Tools, Watching, Updating, HelpApi, LadderPage, Em
         return prefs if isinstance(prefs, dict) else {"theme": "dark"}
 
 
-_DELETED = "deleted-"  # a folder being deleted, moved away first
+# Said when a bot's rewards or starts were changed in its file while changes to them wait here.
+_FILE_MOVED = {
+    "rewards": "The rewards in the settings file changed while your changes waited (an Undo does that too)",
+    "starts": "The starts in the settings file changed while your changes waited (an Undo does that too)",
+}
+
+
+def _plain(views: list[Any]) -> list[Any]:
+    """Rewards or starts as they come back from the file the waiting changes are kept in."""
+    plain: list[Any] = json.loads(json.dumps(views, default=str))
+    return plain
 
 
 def _kept_object(file: Path) -> tuple[dict[str, Any], str]:

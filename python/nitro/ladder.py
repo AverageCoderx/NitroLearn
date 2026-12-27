@@ -20,6 +20,7 @@ import itertools
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -93,7 +94,8 @@ class Entry:
 
     def describe(self) -> str:
         if self.kind == "save":
-            return f"{self.run} at {self.steps:,} steps"
+            bot, aside, _ = self.run.partition("/")  # a run inside the bot's folder: set aside
+            return f"{bot} at {self.steps:,} steps" + (", set aside when it went back" if aside else "")
         return f"scripted {self.script}"
 
     def same_player(self, other: Entry) -> bool:
@@ -307,9 +309,11 @@ def saves_of(runs: Path, names: Iterable[str]) -> Saves:
     out: Saves = {}
     for name in names:
         made = out[name] = {}
-        for save in RunFolder(runs / name).complete_checkpoints():
-            with contextlib.suppress(OSError):  # deleted meanwhile
-                made[int(save.name)] = int((save / "state.pt").stat().st_mtime)
+        for save in RunFolder(runs / name).save_folders():
+            with contextlib.suppress(OSError):  # no finished save, or deleted meanwhile
+                found = (save / "state.pt").stat()
+                if stat.S_ISREG(found.st_mode):
+                    made[int(save.name)] = int(found.st_mtime)
     return out
 
 
@@ -382,6 +386,24 @@ def _claim(marker: Path, text: str) -> bool:
             out.write(text)
         return True
     return False
+
+
+def move_run(path: Path, run: str, to_run: str, after: int = -1) -> None:
+    """The entries of `run`'s saves past `after` agent steps are of the run folder `to_run` now, where those
+    saves went; their matches stay. Nothing is written when there are none."""
+    ladder = read(path)
+    moved = [replace(e, run=to_run) if e.run == run and e.steps > after else e for e in ladder.entries]
+    if moved != ladder.entries:
+        ladder.entries = moved
+        write(path, ladder)
+
+
+def follow(path: Path, ladder: Ladder) -> None:
+    """Takes over from the file where the entries' saves went since `ladder` was read (`move_run`, a renamed
+    bot): a round writes the whole ladder after each match, and would undo that."""
+    with contextlib.suppress(LadderError):
+        runs = {e.name: e.run for e in read(path).entries}
+        ladder.entries = [replace(e, run=runs.get(e.name, e.run)) for e in ladder.entries]
 
 
 # --- ratings ----------------------------------------------------------------------------------------
@@ -847,15 +869,21 @@ def view(
             row[:] = row[0] + 1, row[1] + (goals > let_in), row[2] + goals, row[3] + let_in
     standings = [s for s in rated.standings if s.name in listed]
     rows = []
+    ranks = _ranks(
+        rated, [s for s in standings if s.rating is not None and entries[s.name].kind != "scripted"]
+    )
     for s in standings:
         e = entries[s.name]
         matches, won, goals, let_in = tally[s.name]
         rows.append(
             {
-                "name": s.name, "what": e.describe(), "kind": e.kind, "run": e.run, "steps": e.steps,
-                "script": e.script, "rating": s.rating, **asdict(rated.places.get(s.name, Place())),
+                "name": s.name, "what": e.describe(), "kind": e.kind, "run": e.run.partition("/")[0],
+                "steps": e.steps, "script": e.script, "rating": s.rating,
+                **asdict(rated.places.get(s.name, Place())),
+                "rank": ranks.get(s.name),
                 "matches": matches, "won": won, "scored": goals, "let_in": let_in,
                 "gone": e.kind == "save" and saves is not None and not e.is_there(saves),
+                "aside": "/" in e.run,
             }
         )  # fmt: skip
     return {
@@ -866,6 +894,29 @@ def view(
         "matches": len(ladder.matches),
         "last": max((m.when for m in ladder.matches), default=""),
     }
+
+
+def _ranks(rated: Rated, bots: Sequence[Standing]) -> dict[str, tuple[int, bool]]:
+    """Each bot's rank, and whether it shares it: one not surely behind the first of a rank is on it too."""
+    order = [s.name for s in rated.standings]
+    # Behind a gap of a known least width everybody is surely weaker.
+    cuts = [order.index(down) for _, down, width in rated.gaps if width]
+    groups: list[list[Standing]] = []
+    for one in bots:
+        if groups:
+            first = groups[-1][0]
+            a, b = order.index(first.name), order.index(one.name)
+            chance = ahead_chance(first, one, rated.covariance)
+            if not any(a < cut <= b for cut in cuts) and (chance is None or chance < 0.95):
+                groups[-1].append(one)
+                continue
+        groups.append([one])
+    ranks: dict[str, tuple[int, bool]] = {}
+    before = 0
+    for group in groups:
+        ranks |= {one.name: (before + 1, len(group) > 1) for one in group}
+        before += len(group)
+    return ranks
 
 
 def _too_close(rated: Rated, standings: Sequence[Standing]) -> list[tuple[str, str, float]]:

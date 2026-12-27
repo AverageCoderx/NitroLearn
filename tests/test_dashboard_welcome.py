@@ -14,11 +14,12 @@ from typing import Any
 import pytest
 
 from browser import open_chromium, playwright_or_skip
-from nitro import update
+from nitro import doctor, update
 from nitro.dashboard import bots, updating
 from nitro.dashboard.api import Api
 from nitro.dashboard.jobs import CONSOLE, Job
 from nitro.dashboard.updating import RESULT, UPDATE
+from nitro.runs import RunFolder
 from test_dashboard import ROOT, make_bot
 from test_dashboard_home import opened, quiet, refresh, report
 
@@ -38,7 +39,7 @@ def answer(state: str = "newer", **more: Any) -> dict[str, Any]:
 
 
 # ---------- the welcome ----------
-def test_the_welcome_shows_its_three_steps_until_the_first_bot(tmp_path: Path) -> None:
+def test_the_welcome_checks_the_pc_by_itself_and_goes_with_the_first_bot(tmp_path: Path) -> None:
     sync_api = playwright_or_skip()
     runs = tmp_path / "runs"
     api = Api(ROOT, runs)
@@ -65,26 +66,20 @@ def test_the_welcome_shows_its_three_steps_until_the_first_bot(tmp_path: Path) -
             tab = opened(browser, api, errors)
             welcome = tab.locator(".welcome")
             assert welcome.locator(".welcome-lockup svg").count() == 1, "the logo lockup"
-            assert "trains Rocket League bots on this PC" in tab.text_content(".welcome-what")
-            assert "Never use a bot online against real players" in tab.text_content(".welcome-fair")
-            assert welcome.locator(".wtitle").all_text_contents() == [
-                "Check this PC",
+            assert "Train your own Rocket League bot" in tab.text_content(".welcome-what")
+            assert "Never use a bot online against real players" in tab.text_content("#foot")
+            assert welcome.locator(".wel-card h2").all_text_contents() == [
+                "Watch a bot play",
                 "Make your first bot",
-                "Tell NitroLearn where RLBot isLater",
-            ], "the RLBot step is marked for later"
-            assert [b.text_content() for b in welcome.locator(".wstep > .btn").all()] == [
-                *("Check this PC", "Make your first bot", "Choose RLBot…"),
-            ], "one button a step"
+            ]
+            assert "Later:" in tab.text_content("#wel-rlbot-line")
             assert tab.locator(".setup").count() == 0 and tab.locator(".firstrun").count() == 0, (
                 "one onboarding"
             )
-            tab.wait_for_timeout(1500)
-            assert looks == [], "the checks run when asked, not by themselves"
 
-            tab.click("#wel-pc")
-            tab.wait_for_selector(".wstep[data-step=pc][data-state=problem]")
+            tab.wait_for_selector(".wel-pc[data-state=problem]")
             assert looks == ["FAIL"] and "1 thing needs fixing" in tab.text_content("#wel-pc-line")
-            problem = tab.locator(".wstep[data-step=pc] .wproblems li")
+            problem = tab.locator(".wel-pc .wproblems li")
             assert problem.count() == 1 and "Arena files" in problem.text_content()
             problem.locator("[data-go=doctor]").click()
             tab.wait_for_selector(".check-row[data-state=problem] >> text=Arena files")
@@ -93,23 +88,122 @@ def test_the_welcome_shows_its_three_steps_until_the_first_bot(tmp_path: Path) -
             found[0] = "OK"
             tab.click(".nav [data-go=home]")
             tab.click("#wel-pc")
-            tab.wait_for_selector(".wstep[data-step=pc][data-state=done]")
+            tab.wait_for_selector(".wel-pc[data-state=done]")
             assert tab.text_content("#wel-pc-line").startswith("This PC is ready. 1 warning")
 
             tab.click("#wel-rlbot")
-            tab.wait_for_selector(".wstep[data-step=rlbot][data-state=done]")
-            assert tab.locator(".wstep[data-step=bot][data-state=todo]").count() == 1
-
-            tab.click("#g-first")
-            tab.wait_for_selector("#wizard [data-kind]")
-            tab.keyboard.press("Escape")
+            tab.wait_for_selector(".wel-later[data-state=done]")
 
             make_bot(runs, "first")
-            tab.click(".nav [data-go=home]")
             refresh(tab)
             tab.wait_for_selector(".botcard[data-bot=first], .ontrack")
             assert tab.locator(".welcome").count() == 0, "gone once a bot exists"
             assert "All set" in tab.text_content(".setup"), "the short checklist carries on"
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_the_first_bot_is_one_page_and_one_press(tmp_path: Path) -> None:
+    """The name is the only question; the brain that suits this PC is chosen, and it starts training."""
+    sync_api = playwright_or_skip()
+    runs = tmp_path / "runs"
+    api = quiet(Api(ROOT, runs))
+    started: list[str] = []
+    api.start = lambda name: started.append(name) or {"started": name}  # type: ignore[method-assign, func-returns-value]
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors)
+            tab.evaluate("S.home.machine.graphics_card = false")
+            tab.click("#g-first")
+            assert tab.input_value("#wz-name") == "my-bot", "a name is there already"
+            assert "Brain: Small" in tab.text_content(".quick-list")
+            tab.fill("#wz-name", "Mein Böt")
+            assert tab.text_content("#wz-name-note") == "It will be called Mein-Bot."
+            for typed, called in (("Boost Beast! #1", "Boost-Beast-1"), ("🚀 rocket.", "rocket")):
+                tab.fill("#wz-name", typed)
+                assert tab.text_content("#wz-name-note") == f"It will be called {called}."
+            tab.fill("#wz-name", "ракета")
+            tab.keyboard.press("Enter")
+            tab.wait_for_selector("#wz-name-err >> text=letters a to z")
+            tab.fill("#wz-name", "Mein Böt")
+            tab.click("[data-seg=quicksize] >> text=2v2")
+            assert tab.input_value("#wz-name") == "Mein-Bot", "what was typed stays"
+            tab.dblclick("#wz-make")
+            tab.wait_for_selector("[data-tab=overview][aria-selected=true]")
+            tab.wait_for_function(
+                "document.querySelector('#toasts').textContent.includes('Starting Mein-Bot')"
+            )
+            assert started == ["Mein-Bot"], "once, whatever was pressed twice"
+            config = RunFolder(runs / "Mein-Bot").load_settings()
+            assert config.model.policy == (256, 256, 256) and config.env.team_size == 2
+
+            tab.click(".nav [data-go=home]")
+            tab.click("#g-new")
+            tab.wait_for_selector("[data-kind]")
+            assert tab.locator("#wz-size-word").count() == 0, "from the second bot on, every kind is shown"
+            tab.click("#wz-next")
+            tab.fill("#wz-name", "mein-bot")
+            tab.click("#wz-next")
+            tab.wait_for_selector("#wz-name-err >> text=already a bot called Mein-Bot")
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_choosing_everything_myself_goes_on_with_the_name(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    api = quiet(Api(ROOT, tmp_path / "runs"))
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            tab = opened(browser, api, errors)
+            tab.click("#wel-bring")
+            tab.wait_for_selector("[data-kind=bring][aria-pressed=true]")
+            tab.click("#wz-cancel")
+            assert [tab.evaluate(f"num({v}, 1)") for v in ("-0", "-0.04", "-0.4", "0")] == [
+                *("0.0", "0.0", "-0.4", "0.0"),
+            ]
+            tab.click("#g-first")
+            tab.fill("#wz-name", "mine")
+            tab.click("#wz-all")
+            tab.click("#wz-next")
+            tab.wait_for_selector("#wz-name")
+            assert tab.input_value("#wz-name") == "mine"
+        finally:
+            browser.close()
+    assert errors == []
+
+
+def test_the_welcome_says_when_no_card_makes_training_slow(tmp_path: Path) -> None:
+    sync_api = playwright_or_skip()
+    facts = {"torch_version": "2.9.1", "torch_cuda": "12.6", "available": False}
+    said = {
+        "no NVIDIA card was found": doctor.gpu_result(doctor.GpuFacts(**facts)),
+        "PyTorch cannot use a graphics card here": doctor.gpu_result(
+            doctor.GpuFacts(**{**facts, "torch_cuda": None})
+        ),
+    }
+    api = Api(ROOT, tmp_path / "runs")
+    errors: list[str] = []
+    with sync_api.sync_playwright() as p:
+        browser = open_chromium(p)
+        try:
+            for line, card in said.items():
+                answer = report()
+                shown = next(c for c in answer["checks"] if c["name"] == "GPU")
+                shown["name"] = card.name
+                shown["message"] = card.detail
+                assert card.status is doctor.Status.WARN and shown["state"] == "warning"
+                api.check_pc = lambda answer=answer: answer  # type: ignore[method-assign, misc]
+                tab = opened(browser, api, errors)
+                tab.wait_for_selector("#wel-pc-line.slow")
+                assert tab.text_content("#wel-pc-line") == (
+                    f"Training works here, but slowly: {line}, so the processor does it."
+                )
         finally:
             browser.close()
     assert errors == []
@@ -144,12 +238,11 @@ def test_the_welcome_fits_the_smallest_window(tmp_path: Path) -> None:
             for theme in ("dark", "light"):
                 api.set_pref("theme", theme)
                 tab = opened(browser, api, errors, viewport={"width": 900, "height": 640})
-                tab.click("#wel-pc")
-                tab.wait_for_selector(".wstep[data-step=pc][data-state=problem]")
+                tab.wait_for_selector(".wel-pc[data-state=problem]")
                 assert tab.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), theme
-                for step in tab.locator(".wstep").all():
+                for step in tab.locator(".wel-pc, .wel-later").all():
                     button, body = (
-                        step.locator("> .btn").bounding_box(),
+                        step.locator("> .btn").first.bounding_box(),
                         step.locator(".wbody").bounding_box(),
                     )
                     assert button is not None and body is not None

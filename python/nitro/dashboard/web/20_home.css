@@ -72,7 +72,6 @@
 .welcome-lockup svg { width: 58px; height: 58px; flex: none; display: block; }
 .welcome-lockup .wordmark { font-size: 36px; }
 .welcome-what { margin: 6px 0 0; max-width: 70ch; font-size: 16px; }
-.welcome-fair { margin: 0; max-width: 80ch; font-size: 13px; color: var(--dim); }
 .welcome-steps { display: flex; flex-direction: column; margin: 0; padding: 0 36px; list-style: none; }
 .wstep { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 4px 18px; align-items: start; padding: 16px 0; border-top: 1px solid var(--rule); }
 .wstep > .btn { align-self: center; min-width: 168px; justify-content: center; }

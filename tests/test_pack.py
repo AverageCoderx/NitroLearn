@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path, PureWindowsPath
 
@@ -16,6 +17,7 @@ import torch
 
 from nitro import ending, pack
 from nitro.cli import build_parser
+from nitro.dashboard import settings_kept
 from nitro.recordings import bundled_recordings
 from nitro.runs import COPY_SO_FAR, RunFolder, all_settings, fixed_settings
 from nitro.typed import COMMAND
@@ -110,6 +112,10 @@ def test_a_packed_bot_carries_on_training_on_another_computer(
     (folder.root / "pc_notices.json").write_text('{"notices": []}', encoding="utf-8")
     noted = {"steps": 5, "changes": [{"key": "x", "from": str(pc / "a" / "b.toml"), "to": "c", "text": "y"}]}
     (folder.root / "settings_history.jsonl").write_text(f"{json.dumps(noted)}\n" * 2, encoding="utf-8")
+    # An earlier settings file, with a folder outside every one NitroLearn knows.
+    before = "[pretrain]\nreplays = ['D:\\Anna\\my replays']\n"
+    kept = {"id": 1, "changes": {"settings": [{"path": "x", "from": "D:\\Anna\\a", "to": 1}]}, "text": before}
+    (folder.root / pack.KEPT).write_text(f'{json.dumps(kept)}\n{{"id": 2, "te', encoding="utf-8")
     alone, _ = pack.pack(folder.root, tmp_path / "alone.nitropack.zip")
     with zipfile.ZipFile(alone) as zipped:
         assert not json.loads(zipped.read(pack.MANIFEST))["meshes"], "the game's arena files only when asked"
@@ -126,7 +132,11 @@ def test_a_packed_bot_carries_on_training_on_another_computer(
     )
     with zipfile.ZipFile(out) as zipped:
         history = [json.loads(line) for line in zipped.read("run/settings_history.jsonl").splitlines()]
+        states = [json.loads(line) for line in zipped.read(f"run/{pack.KEPT}").splitlines()]
     assert len(history) == 2 and history[0]["changes"][0]["from"] == "b.toml"
+    assert [state["id"] for state in states] == [1] and "Anna" not in json.dumps(states)
+    assert tomllib.loads(states[0]["text"]) == {"pretrain": {"replays": ["my replays"]}}
+    assert pack.KEPT == settings_kept.FILE
     logs = {"run/console.log", "run/train.log", "run/apply_restart.json", "run/watch.html.partial"}
     assert not logs & names, "the logs of what ran on this computer stay here"
     assert "settings_dir" not in manifest and "settings_dir" not in travelled, "no folder of this computer"
@@ -146,6 +156,10 @@ def test_a_packed_bot_carries_on_training_on_another_computer(
     assert (done.folder / pack.SETTINGS_FILES / "data" / "match.rlpr.zst").read_bytes() == match
     state = moved.load_latest()
     assert state is not None and state["agent_steps"] == saved["agent_steps"]
+    learned, travelled = saved["learner"]["optimizer"]["state"], state["learner"]["optimizer"]["state"]
+    assert learned and learned.keys() == travelled.keys(), "the optimizer's running averages travel too"
+    for index, kept in learned.items():
+        assert all(torch.equal(torch.as_tensor(kept[k]), torch.as_tensor(travelled[index][k])) for k in kept)
     config = moved.load_settings(state)
     assert config.paths.collision_meshes == MESHES, "this computer's meshes, not ../meshes from its files"
     caplog.set_level("WARNING", logger="nitro")
@@ -298,7 +312,10 @@ def test_the_dashboard_packs_a_bot_and_adds_a_packed_one(
     assert beside["unpacked"] == "shown-2" and not (runs / pack.REPLACED).exists(), "added beside it"
     assert api.unpack_bot(str(archive), False, "shown-2")["error"] == "there is already a bot called shown-2"
     added = api.unpack_bot(str(archive), True)
-    assert added["unpacked"] == "shown" and len(list((runs / pack.REPLACED).iterdir())) == 1
+    assert added["unpacked"] == "shown" and "under Deleted bots" in " ".join(added["notes"])
+    assert not list((runs / pack.REPLACED).iterdir()), "the bot that was here is where the page shows it"
+    replaced = api.deleted_bots()["bots"]
+    assert [bot["name"] for bot in replaced] == ["shown"]
     assert [bot["name"] for bot in api.home()["bots"]] == ["shown", "shown-2"]
     assert "--no-meshes" in asked[0][2], "the game's arena files stay out of a pack made here"
 
@@ -379,6 +396,23 @@ def test_a_pack_leaves_the_logs_and_the_game_files_on_this_computer(tmp_path: Pa
     with_meshes, _ = pack.pack(folder.root, tmp_path / "meshes.nitropack.zip", meshes=True)
     with zipfile.ZipFile(with_meshes) as zipped:
         assert "meshes/soccar/mesh_0.cmf" in zipped.namelist()
+
+
+def test_a_pack_for_someone_else_holds_no_notes_and_no_game_files(tmp_path: Path) -> None:
+    from test_dashboard import make_bot
+
+    folder = make_bot(tmp_path / "runs", "given")
+    (folder.root / pack.NOTES).write_text('{"bot": "mine alone"}', encoding="utf-8")
+    (folder.root / "measured.jsonl").write_text('{"against": "another-of-mine"}\n', encoding="utf-8")
+    mine, _ = pack.pack(folder.root, tmp_path / "mine.zip")
+    theirs, notes = pack.pack(folder.root, tmp_path / "theirs.zip", meshes=True, for_others=True)
+    with zipfile.ZipFile(mine) as zipped:
+        assert f"run/{pack.NOTES}" in zipped.namelist()
+    with zipfile.ZipFile(theirs) as zipped:
+        assert not [n for n in zipped.namelist() if n.endswith(pack.NOTES) or n.startswith("meshes/")]
+        assert "run/settings.toml" in zipped.namelist()
+        assert not any(b"another-of-mine" in zipped.read(n) for n in zipped.namelist())
+    assert "your notes are left out" in notes
 
 
 def test_unpacking_never_overwrites_what_is_here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -698,7 +732,6 @@ def test_a_pack_names_no_folder_of_a_windows_computer() -> None:
     with its backslashes doubled inside "...", in another letter case or as a share on a server is carried
     relative to the bot's folder, the folder its settings came from or NitroLearn's, else by its name; the
     settings file's full paths in every form TOML writes them, a comment's included."""
-    import tomllib
 
     project = PureWindowsPath(r"D:\Games\NitroLearn")
     bot, mine = project / "runs" / "bot", project / "my-settings"

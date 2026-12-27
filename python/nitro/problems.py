@@ -32,6 +32,8 @@ GET_ARENA: Action = {"do": "get_arena", "label": "Get the arena files"}
 REPORT: Action = {"do": "report", "label": "Copy a report"}
 CONVERTED: Action = {"do": "converted_replays", "label": "Open Converted replays"}
 DOWNLOAD: Action = {"do": "download_replays", "label": "Download replays"}
+# The Settings tab's advice for a full card or PC (nitro.dashboard.setting_help.GOALS).
+LESS_MEMORY: Action = {"do": "open_wish", "wish": "memory", "label": "Make it need less memory"}
 UPDATE: Action = {"do": "update", "label": "Update NitroLearn"}
 # Windows' own page that frees space; elsewhere there is none.
 FREE_SPACE: tuple[Action, ...] = (
@@ -167,19 +169,20 @@ KNOWN = (
         r"the pc ran out of memory\.(?! Close)",
         "The PC ran out of memory. Close other programs, or lower Games played at once, then start it again. "
         "What was saved before is safe.",
-        _setting("env.num_arenas", "Open Games played at once"),
+        LESS_MEMORY,
         always=True,
     ),
     _known(
         r"the graphics card ran out of memory\. Close games and browsers, or lower",
         lambda m: m.string,
-        _setting("env.num_arenas", "Open Games played at once"),
+        LESS_MEMORY,
     ),
-    _known(r"cuda out of memory|cuda error: out of memory|outofmemoryerror", CARD_MEMORY),
+    _known(r"cuda out of memory|cuda error: out of memory|outofmemoryerror", CARD_MEMORY, LESS_MEMORY),
     _known(
         r"memoryerror|unable to allocate|not enough memory|cannot allocate memory|winerror 1455|"
         r"paging file is too small",
         MEMORY,
+        LESS_MEMORY,
     ),
     _known(
         r"fetching the meshes failed",
@@ -212,9 +215,11 @@ KNOWN = (
         CHECK_PC,
     ),
     _known(
-        r"cuda error|cudnn|nvrtc|cublas",
-        "The graphics card stopped answering. What was saved before is safe. Restart the PC, then try again. "
-        "If it happens again, update the card's driver.",
+        r"cuda error|cudnn|nvrtc|cublas|graphics card stopped answering",
+        "The graphics card stopped answering. That can happen when the PC slept or its driver was updated. "
+        "What was saved before is safe. Start it again; if it happens again, restart the PC and update the "
+        "card's driver.",
+        {"do": "carry_on", "label": "Carry on"},
         CHECK_PC,
     ),
     _known(r"compiled core .*older than|coreoutofdate", UNFINISHED, REPAIR),
@@ -541,7 +546,7 @@ _COMMAND = re.compile(
     r"(?:\.[\\/])?nitro(?:\.sh|\.cmd)? (?:train|resume|watch|export|eval|skills|ab|new|pack|unpack|surgery|"
     r"doctor|update|rebuild|practice|specialist|ladder|gauntlet|strength|wandb|pretrain|reward-check|"
     r"check-settings|score-replay|convert-replays|get-replays|fetch-\w+|install-rlbot|import-\w+|dashboard|"
-    r"carry-on|copy-save)\b|\.\\nitro\b|\./nitro\.sh|(?<![\w-])--[a-z][\w-]+|(?<![\w-])-(?:Rust|Torch|Parts)\b|"
+    r"carry-on|copy-save|pc-test)\b|\.\\nitro\b|\./nitro\.sh|(?<![\w-])--[a-z][\w-]+|(?<![\w-])-(?:Rust|Torch|Parts)\b|"
     r"\binstall\.(?:sh|ps1)|\bpip install|\bwandb login|\bgit (?:merge|pull|fetch|commit)|\bcommand line\b|"
     r"\b(?:a|the|your) terminal\b|\bPowerShell\b|\bsudo\b|\bCtrl\+C\b",
 )
@@ -762,6 +767,7 @@ _NET = (urllib.error.URLError, ConnectionError, TimeoutError)
 _NEEDS_BOT = frozenset(
     {
         "open_setting",
+        "open_wish",
         "set_setting",
         "set_aside_saves",
         "repair_settings",

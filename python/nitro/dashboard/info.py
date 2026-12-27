@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from nitro import __version__, brand
-from nitro.dashboard import layout
+from nitro.dashboard import layout, setting_help, setting_texts
+from nitro.dashboard.safe import finite
 
 USE = "Free for non-commercial use."
 LICENCE = "PolyForm Noncommercial License 1.0.0"  # pyproject.toml names it by its SPDX id
@@ -28,7 +29,25 @@ class InfoApi:
 
     def settings_layout(self) -> dict[str, Any]:
         """The Settings tab's groups in the order shown, and the settings its Basics group lists."""
-        return {"groups": layout.groups(), "basics": list(layout.BASICS)}
+        starters = [
+            ("1v1_starter", "1v1 starter"),
+            ("2v2_starter", "2v2 starter"),
+            ("3v3_starter", "3v3 starter"),
+        ]
+        starters.append(("gco_1v1_starter", "GCO starter"))
+        there = self._project / "configs" / "presets"
+        return {
+            "groups": layout.groups(),
+            "basics": list(layout.BASICS),
+            "needs": setting_help.needs(),
+            "goals": setting_help.goals(),
+            "starters": [{"id": i, "title": t} for i, t in starters if (there / f"{i}.toml").is_file()],
+        }
+
+    def settings_base(self) -> dict[str, Any]:
+        """What the page shows of each setting whatever the bot (`setting_texts`), and its digest."""
+        digest, items = setting_texts.base()
+        return {"digest": digest, "items": finite(items)}
 
     def late_fonts(self) -> dict[str, Any]:
         """The slanted font of headings and the font of figures and code: the page takes them once it stands

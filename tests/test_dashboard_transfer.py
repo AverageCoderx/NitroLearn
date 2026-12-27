@@ -84,7 +84,7 @@ def test_a_copy_writes_its_transfer_into_its_settings_and_the_switch_turns_it_on
     assert shown["transfer"]["choices"][0]["saves"] == [2000, 1000], "newest first"
 
     assert api.stage("second", "start_from.enabled", False)["pending"] == {"start_from.enabled": False}
-    assert api.apply("second") == {"applied": 1, "restarting": False}
+    assert api.apply("second") == {"applied": 1, "restarting": False, "undo": True}
     off = api.bot("second")
     assert off["start_word"] == "Start training" and off["start"]["kind"] == "scratch"
     assert "Switch it on to start from first" in off["start"]["line"]

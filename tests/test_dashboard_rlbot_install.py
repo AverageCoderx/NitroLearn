@@ -71,18 +71,18 @@ def test_the_welcome_installs_rlbot_and_then_shows_it_found(tmp_path: Path) -> N
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            step = tab.locator(".wstep[data-step=rlbot]")
+            step = tab.locator(".wel-later")
             assert step.get_attribute("data-state") == "todo"
             assert step.locator(".rli-go").text_content() == "Install RLBot v5"
             assert step.locator(".rli-note").text_content() == NOTE
-            assert step.locator("> .btn").text_content() == "Choose RLBot…", (
-                "choosing it stays the step's button"
+            assert step.locator("> .btn").text_content() == "I have RLBot: choose it…", (
+                "choosing it stays the line's button"
             )
             assert tab.evaluate("COMMANDS.find(c => c.id === 'install-rlbot').when()") is True
 
             fake.printed = "Downloading RLBot's official installer from https://github.com/RLBot/launcher\n"
             step.locator(".rli-go").click()
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said >> text=Installing RLBot…")
+            tab.wait_for_selector(".wel-later .rli-said >> text=Installing RLBot…")
             assert "Click through RLBot's installer window." in step.locator(".rli-said").text_content()
             assert (
                 step.locator(".rli-go").is_disabled()
@@ -90,15 +90,15 @@ def test_the_welcome_installs_rlbot_and_then_shows_it_found(tmp_path: Path) -> N
             )
             assert step.locator(".rli-text").count() == 0, "the console text waits for Details"
             step.locator(".rli-toggle").click()
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-text")
+            tab.wait_for_selector(".wel-later .rli-text")
             assert "Downloading RLBot's official installer" in step.locator(".rli-text").text_content()
             assert tab.locator(".modal").count() == 0
 
             fake.printed += "Opening RLBot's installer: follow its windows.\n"
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-text >> text=follow its windows")
+            tab.wait_for_selector(".wel-later .rli-text >> text=follow its windows")
             fake.printed += f"RLBot is installed: {fake.program}\n"
             fake.state = "done"
-            tab.wait_for_selector(".wstep[data-step=rlbot][data-state=done]")
+            tab.wait_for_selector(".wel-later[data-state=done]")
             tab.wait_for_selector(".toast >> text=RLBot is installed")
             assert tab.locator(".rli-go").count() == 0, "found: the button is gone"
             assert api.home()["prefs"]["rlbot_program"] == str(fake.program), "Open RLBot now opens it"
@@ -129,9 +129,9 @@ def test_rlbot_v5_installed_already_shows_as_found_without_choosing_it(
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            step = tab.locator(".wstep[data-step=rlbot]")
+            step = tab.locator(".wel-later")
             assert step.get_attribute("data-state") == "done"
-            assert step.locator(".wtitle").text_content() == "RLBot v5 is foundLater"
+            assert "RLBot is found" in step.locator("#wel-rlbot-line").text_content()
             assert step.locator(".rli-go, [data-act=rlbot-choose]").count() == 0
             step.locator("> .btn").click()
             tab.wait_for_selector(".toast >> text=Opening RLBot")
@@ -201,19 +201,19 @@ def test_rlbot_install_problems_are_said_plainly(tmp_path: Path) -> None:
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            box = tab.locator(".wstep[data-step=rlbot] .rli")
+            box = tab.locator(".wel-later .rli")
 
             if sys.platform != "win32":  # off Windows the real call says so itself (on Windows it installs)
                 assert real() == {"error": rlbot_install.NOT_WINDOWS}
             fake.start = {"error": rlbot_install.NOT_WINDOWS}
             box.locator(".rli-go").click()
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said.warn")
+            tab.wait_for_selector(".wel-later .rli-said.warn")
             assert box.locator(".rli-said").text_content() == rlbot_install.NOT_WINDOWS
             assert not box.locator(".rli-go").is_disabled(), "it can be tried again"
 
             fake.start = {"error": "RLBot's installer is already open"}
             box.locator(".rli-go").click()
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said >> text=already open")
+            tab.wait_for_selector(".wel-later .rli-said >> text=already open")
 
             fake.start = {"started": True, "from": rlbot_install.OFFICIAL + "installer/"}
             fake.printed = (
@@ -222,11 +222,11 @@ def test_rlbot_install_problems_are_said_plainly(tmp_path: Path) -> None:
             )
             fake.state = "running"
             box.locator(".rli-go").click()
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said >> text=Click through")
+            tab.wait_for_selector(".wel-later .rli-said >> text=Click through")
             fake.state = "failed"
-            tab.wait_for_selector(".wstep[data-step=rlbot] .rli-said .bad")
+            tab.wait_for_selector(".wel-later .rli-said .bad")
             assert box.locator(".rli-said").text_content() == NOT_FOUND, "its last line, as it said it"
-            assert tab.locator(".wstep[data-step=rlbot][data-state=todo]").count() == 1
+            assert tab.locator(".wel-later[data-state=todo]").count() == 1
             assert box.locator(".rli-go").text_content() == "Install RLBot v5"
             box.locator(".rli-toggle").click()
             assert "was cancelled" in box.locator(".rli-text").text_content()
@@ -247,7 +247,7 @@ def test_no_install_button_once_rlbot_is_chosen(tmp_path: Path) -> None:
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            assert tab.locator(".wstep[data-step=rlbot][data-state=done]").count() == 1
+            assert tab.locator(".wel-later[data-state=done]").count() == 1
             assert tab.locator(".rli-go").count() == 0 and tab.locator(".rli-note").count() == 0
             assert tab.evaluate("COMMANDS.find(c => c.id === 'install-rlbot').when()") is False
         finally:
@@ -266,7 +266,7 @@ def test_elsewhere_than_windows_only_choosing_rlbot_is_offered(
         browser = open_chromium(p)
         try:
             tab = opened(browser, api, errors)
-            step = tab.locator(".wstep[data-step=rlbot]")
+            step = tab.locator(".wel-later")
             step.wait_for()
             assert step.locator(".rli-go").count() == 0 and "Apps list" not in step.text_content()
             assert "installer is for Windows" in step.text_content()

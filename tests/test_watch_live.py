@@ -23,6 +23,7 @@ from nitro.runs import RunFolder
 from nitro.viewer import feed, window
 from nitro.viewer import recording as layouts
 from nitro.watch import CAR, HEAD, LAYOUT, Live
+from test_clips import FakeWindow
 from test_eval import save as plain_save
 from test_watch import NEEDS_MESHES, chromium, fake, open_tab, save, saved_run, tiny_config
 
@@ -106,12 +107,18 @@ def test_a_live_game_fills_the_store_in_real_time_and_a_newer_save_takes_over() 
     assert chunks.after(played["next"] - 2)["chunks"] == played["chunks"][-2:]
 
 
-def test_the_bridge_offers_the_page_one_call_and_nothing_else() -> None:
+def test_the_bridge_offers_the_page_the_game_and_saving_a_clip_and_nothing_else() -> None:
     chunks = feed.Chunks()
     chunks.add(feed.header(fake().data("live")))
     chunks.add(json.dumps({"f": "", "d": []}))
     bridge = window.Bridge(chunks)
-    assert [name for name in dir(bridge) if not name.startswith("_")] == ["viewer_poll"]
+    assert [name for name in dir(bridge) if not name.startswith("_")] == [
+        "clip_close",
+        "clip_open",
+        "clip_show",
+        "clip_write",
+        "viewer_poll",
+    ]
     assert bridge.viewer_poll(0) == {
         "chunks": [{"f": "", "d": []}],
         "next": 1,
@@ -179,6 +186,7 @@ def test_the_window_opens_the_page_as_a_file_and_starts_no_server_and_no_socket(
     assert shown.real_url == page.resolve().as_uri() and shown.real_url.startswith("file:///")
     assert shown.html is None, "the page is too big to be handed over as text"
     assert shown.title == "my bot, live" and shown._js_api.viewer_poll(0)["next"] == 0
+    assert shown._js_api._window is shown, "a clip's save dialog belongs to this window"
     assert closed.wait(10), "closing the window is passed on"
     assert started == [], "no web server was started, and no socket bound or listening"
 
@@ -341,12 +349,14 @@ def test_the_live_page_plays_what_its_window_hands_it_and_says_when_the_game_has
         browser = chromium(sync_api, play)
         try:
             tab = open_tab(browser, problems)
-            tab.expose_function("windowPoll", lambda cursor: window.Bridge(chunks).viewer_poll(cursor))
+            bridge = window.Bridge(chunks)
+            clip = tmp_path / "live clip.mp4"
+            bridge._window = FakeWindow((str(clip),))
+            tab.expose_function("windowCall", lambda name, args: getattr(bridge, name)(*args))
             # The bridge comes a little after the page, as a window's does.
             tab.add_init_script(
-                "setTimeout(() => {"
-                " window.pywebview = { api: { viewer_poll: (cursor) => window.windowPoll(cursor) } };"
-                " }, 400);"
+                "setTimeout(() => { window.pywebview = { api: new Proxy({}, {"
+                " get: (_, name) => (...args) => window.windowCall(name, args) }) }; }, 400);"
             )
             tab.goto(file.as_uri())
             tab.wait_for_function("typeof NV !== 'undefined' && NV.frames > 2", timeout=120_000)
@@ -354,6 +364,25 @@ def test_the_live_page_plays_what_its_window_hands_it_and_says_when_the_game_has
             assert tab.evaluate("[NV.rec.live, NV.player.atLive, NV.live.ended]") == [True, True, False]
             chunks.add(feed.chunk(game.frames[121:125], [], 2, "a newer save"))
             tab.wait_for_function("NV.rec.count === 125 && NV.rec.title === 'a newer save'", timeout=60_000)
+
+            # A clip through the window's bridge: the game grows meanwhile, the viewer is live again after.
+            if window.available() and tab.evaluate("NV.clip.encodable(1920, 1080, 8e6)"):
+                tab.evaluate("NV.clip.SHAPES.wide = { w: 320, h: 180 }; NV.clip.open(true)")
+                tab.evaluate("Object.assign(NV.clip.range, { from: 0.5, to: 1, hold: 0 })")
+                tab.click(".nv-clip .nv-big")
+                tab.wait_for_function("NV.clip.busy", timeout=60_000)
+                chunks.add(feed.chunk(game.frames[1:41], [], 2))
+                tab.wait_for_function("NV.clip.busy && NV.rec.count === 165", timeout=60_000)
+                tab.wait_for_function("!NV.clip.saving", timeout=240_000)
+                assert tab.text_content(".nv-clip-say").startswith(f"Saved: {clip} (")
+                assert [path.name for path in tmp_path.glob("*.mp4*")] == [clip.name]
+                assert tab.evaluate("[NV.player.atLive, NV.player.playing]") == [True, True]
+                # Ended while a clip is made, the viewer does not wait for more.
+                tab.click(".nv-clip .nv-big")
+                tab.wait_for_function("NV.clip.busy", timeout=60_000)
+                chunks.close()
+                tab.wait_for_function("NV.live.ended && !NV.clip.saving", timeout=240_000)
+                assert tab.evaluate("NV.player.atLive") is False
             chunks.close()
             tab.wait_for_function("NV.live.ended && !NV.rec.live", timeout=60_000)
         finally:

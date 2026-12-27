@@ -77,7 +77,7 @@ def test_changes_are_named_by_reward_and_setting(tmp_path: Path) -> None:
         "selfplay.enabled",
         f"state_setters.{first.name}",
     }
-    said = changes._lines(found)
+    said = changes.words(found)
     assert f"Goal {goal:g} -> 1000" in said
     assert f"Learning rate {old.ppo.policy_lr:g} -> 0.0002" in said
     assert "Play against its past versions switched on" in said and "Kickoff starts: weight 1 -> 9" in said

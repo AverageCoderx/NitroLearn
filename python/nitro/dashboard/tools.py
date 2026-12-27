@@ -8,35 +8,51 @@ a child process and its result is read from what it printed."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import hashlib
+import json
+import os
 import re
+import signal
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from nitro import gauntlet_card, loadout, pack, problems, skill_words
+from nitro import gauntlet_card, loadout, pack, paused, problems, rlbot_match, settings_history, skill_words
 from nitro.config.loader import ConfigError, load_toml
 from nitro.config.schema import NitroConfig
-from nitro.dashboard import bots, changes, charts, edits, livery, resources
+from nitro.dashboard import bots, changes, charts, edits, livery, matches, measure, resources
 from nitro.dashboard.jobs import CONSOLE, Job, Jobs, ending
 from nitro.dashboard.safe import safe as _safe
 from nitro.dashboard.watching import WATCHED
-from nitro.runs import NAME, RunFolder
+from nitro.runs import NAME, RunFolder, all_settings
 from nitro.typed import COMMAND
 
 # The tools that need the graphics card, or the bot standing still: one at a time in the window, never beside
 # the bot's own training. Each with how the page names one that runs, and why training must stop for it.
 HEAVY = {
     "eval": ("a test against older saves", "a match beside training would slow both"),
+    "measure": ("measuring it", "matches beside training would slow both"),
     "skills": ("a skill check", "a check beside training would slow both"),
     "gauntlet": ("a report card", "matches beside training would slow both"),
     "ab": ("a comparison of two settings", "it trains bots of its own on the same graphics card"),
     "surgery": ("a change of network size", "so the wider bot starts from its newest save"),
 }
-KINDS = (*HEAVY, "settings", "export", "pack")
-READS_SETTINGS = ("eval", "skills", "gauntlet")  # they need settings without a mistake
+# Those short enough to pause a bot's training for: it saves and stops, they run, it goes on (`nitro.paused`).
+PAUSES = ("eval", "measure", "skills", "gauntlet", "match", "pack")
+LIGHT = {
+    "settings": "a check of its settings",
+    "export": "making its RLBot bot",
+    "pack": "packing it",
+    "match": "a match in Rocket League",
+}
+MATCH = ("a match", "the game needs the graphics card")
+KINDS = (*HEAVY, *LIGHT)
+LEFT = "tool_running.json"  # in the bot's folder: its tools that run, for a window opened meanwhile
+READS_SETTINGS = ("eval", "measure", "skills", "gauntlet")  # they need settings without a mistake
 # The practice tasks whose file does not open with plain words for them.
 _DRILLS = {
     **skill_words.SKILLS,
@@ -61,6 +77,8 @@ class _Plan:
 
     args: list[str]  # what follows `nitro`
     blocked: str = ""  # why it cannot start now ("" when it can)
+    pauses: bool = False  # the bot trains: it saves and stops for this, then carries on
+    hold: int = 0  # a save of the bot it needs, not to be pushed out by the one made on stopping
     files: dict[Path, str] = field(default_factory=dict)  # written before it starts
     extra: dict[str, Any] = field(default_factory=dict)  # for the page and for reading the result
 
@@ -91,6 +109,7 @@ class Tools:
         def _folder(self, name: str) -> RunFolder: ...
         def _busy(self, name: str) -> str: ...
         def _ladder_busy(self) -> str: ...
+        def _note_running(self, name: str, state: dict[str, Any] | None) -> None: ...
         def _check_new_name(self, name: str) -> None: ...
 
     # ---------- what the bot's page shows ----------
@@ -108,26 +127,43 @@ class Tools:
             "recorded": _recorded(folder),
             "watched": _watched(folder),
             "rlbot": self._rlbot_bot(name),
-            "saves": [int(p.name) for p in reversed(folder.complete_checkpoints())],
+            "match": matches.about(folder),
+            "saves": [int(p.name) for p in reversed(bots.saves_of(folder))],
+            "saves_at": _saved_at(folder),
+            "played": measure.matches(folder),
+            "measure_took": measure.took(folder),
             "network": _network(folder),
-            "jobs": {kind: self._brief(name, kind) for kind in KINDS if (name, kind) in self._tool_runs()},
+            "jobs": {
+                kind: self._brief(name, kind)
+                for kind in KINDS
+                if (name, kind) in self._tool_runs() or (name, kind) in self._left_tools()
+            },
             "heavy": busy,
-            "trend": _trend(bots.metrics(folder)),
+            "trend": (m := bots.metrics(folder)).once("trend", None, lambda: _trend(m)),
             "liveries": [list(pair) for pair in livery.PALETTE],
         }
 
     @_safe
-    def bot_charts(self, name: str, span: str = "all", ids: list[str] | None = None) -> dict[str, Any]:
+    def bot_charts(
+        self, name: str, span: str = "all", ids: list[str] | None = None, have: str = ""
+    ) -> dict[str, Any]:
         """The Overview's charts: the folders, every chart the bot's metrics hold, and the points of the
         charts `ids` (all when None) over all of the training (`span` "all") or its newest part ("day",
         "hour", "minutes": the last ten; "change": since the newest settings change, all of it without one).
         Time is training time, worked out from each row's steps and speed, so a pause does not count.
         `seconds` is how much training a range covers (less than asked for early on). `changes`: the settings
-        changes the charts mark (`changes.marks`)."""
+        changes the charts mark (`changes.marks`). `mark` names what the answer was made from; with `have`,
+        the `mark` of the answer the page shows, nothing but {"same": True} comes when it would be the same
+        again."""
         folder = self._folder(name)
         m = bots.metrics(folder)
         first, shown = _range(folder, m, span)
-        return {**shown, **charts.view(folder, first, ids, m=m)}
+        about = charts.made_from(folder, m, first, ids)
+        mark = hashlib.blake2b(repr((name, about, shown)).encode(), digest_size=12).hexdigest()
+        if have == mark:
+            return {"same": True, "mark": mark}
+        view = m.once(("charts", about[3]), about, lambda: charts.view(folder, first, ids, m=m))
+        return {**shown, **view, "mark": mark}
 
     @_safe
     def bot_chart(
@@ -171,17 +207,39 @@ class Tools:
 
     @_safe
     def tool_choices(self, name: str) -> dict[str, Any]:
-        """What the tools' forms offer: the other bots with a save (to play against), every settings file
+        """What the tools' forms offer: the other bots with a save to play against, and those that `cannot`
+        play it with why; every settings file
         (each bot's own, the presets, my-settings, the library; `broken` marks one with a mistake, which only
         the check takes), the practice tasks, and the comparisons already finished."""
-        self._folder(name)
+        folder = self._folder(name)
         shown = ("id", "title", "group", "about", "broken")
+        able, cannot = self._opponents(folder)
         return {
-            "bots": bots.start_choices(self._runs, name),
+            "bots": able,
+            "cannot": cannot,
             "files": [{key: file[key] for key in shown} for file in self._files()],
             "tasks": _tasks(),
             "comparisons": self._comparisons(),
         }
+
+    def _opponents(self, folder: RunFolder) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+        """The other bots with a save, in two lists: those a match against `folder` works with, and those it
+        cannot, with why."""
+        mine = bots.listed_settings(folder)[0]
+        able, cannot = [], []
+        for choice in bots.start_choices(self._runs, folder.root.name):
+            theirs = bots.listed_settings(RunFolder(self._runs / choice["value"]))[0]
+            if theirs is None:
+                why = "its settings have a mistake"
+            elif not theirs.env.opponents:
+                why = "it trains alone"
+            elif mine is not None and theirs.env.team_size != mine.env.team_size:
+                why = f"it plays {theirs.env.team_size}v{theirs.env.team_size}"
+            else:
+                able.append(choice)
+                continue
+            cannot.append({"name": choice["value"], "why": why})
+        return able, cannot
 
     @_safe
     def loadout_choices(self, name: str) -> dict[str, Any]:
@@ -203,19 +261,39 @@ class Tools:
                     continue  # a broken file: the next one, or the default
         return {**loadout.choices(), "design": design, "source": source, "notes": loadout.notes(design)}
 
+    @_safe
+    def measured(self, name: str) -> dict[str, Any]:
+        """Whether the bot is getting better, and what it can do (`nitro.dashboard.measure`)."""
+        return measure.view(self._folder(name))
+
     # ---------- starting a tool, and how it goes ----------
     @_safe
     def tool_command(self, name: str, kind: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
         """The command a tool would run with the form's `options`, as one would type it, starting nothing;
-        `blocked` says why it cannot start now. An option it cannot take comes back as the error."""
+        `blocked` says why it cannot start now; `pauses`: it can, but the bot's training pauses for it. An
+        option it cannot take comes back as the error."""
         plan = self._plan(name, kind, dict(options or {}))
-        return {"command": self._typed(plan.args), "blocked": plan.blocked, **plan.extra}
+        return {
+            "command": self._typed(plan.args),
+            "blocked": plan.blocked,
+            "pauses": plan.pauses,
+            **plan.extra,
+        }
 
     @_safe
     def tool_start(self, name: str, kind: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Starts a tool's command for the bot; its output goes to the bot's console."""
+        """Starts a tool's command for the bot; its output goes to the bot's console. With the option `pause`
+        a bot that trains saves and stops for it, and carries on by itself afterwards."""
         folder = self._folder(name)
+        if (name, kind) in self._left_tools():
+            return {"error": self._left_words(name, kind)}
         plan = self._plan(name, kind, dict(options or {}))
+        if plan.pauses:
+            if not (options or {}).get("pause"):
+                return {"error": f"{name} is training: stop it first ({(HEAVY.get(kind) or MATCH)[1]})"}
+            hold = ["--hold", str(plan.hold)] if plan.hold else []
+            plan.args = ["paused", "--runs", str(self._runs), *hold, name, *plan.args]
+            plan.extra["paused"] = True
         if plan.blocked:
             return {"error": plan.blocked}
         for file, text in plan.files.items():
@@ -230,6 +308,7 @@ class Tools:
         job = self._jobs.start(name, kind, plan.args, folder.root)
         command = self._typed(plan.args)
         self._tool_runs()[(name, kind)] = _Run(job, command, offset, plan.extra)
+        self._note_tools(name)
         return {"started": True, "command": command, **plan.extra}
 
     @_safe
@@ -237,26 +316,46 @@ class Tools:
         """How the bot's newest run of a tool is doing: "none", "running", "done", "stopped" or "failed"; its
         command, how long it has run, its last lines, and once it ended its result in plain words (or, failed,
         why)."""
-        self._folder(name)
+        folder = self._folder(name)
         run = self._tool_runs().get((name, kind))
+        if (left := self._left_tools().get((name, kind))) is not None:
+            text = _console_from(folder.root / CONSOLE, left["offset"])
+            match = matches.state(folder, left["extra"].get("options", {})) if kind == "match" else {}
+            return {
+                **match,
+                "state": "running",
+                "kind": kind,
+                "command": left["command"],
+                "seconds": time.time() - left["started"],
+                "tail": _tail(text),
+                **left["extra"],
+            }
         if run is None:
             return {"state": "none"}
         state = _state(run.job)  # before its output is read: an ended command has printed everything
+        if state != "running" and run.end is None:
+            self._note_tools(name)
         text = _output(run, state != "running")
-        lines = [line for line in text.splitlines() if line.strip() and not line.startswith("$ nitro ")]
         out: dict[str, Any] = {
             "state": state,
             "kind": kind,
             "command": run.command,
             "seconds": (run.ended or time.time()) - run.job.started,
-            "tail": "\n".join(lines[-8:]),
+            "tail": _tail(text),
             **run.extra,
         }
         if kind == "ab":
             out["progress"] = read_progress(text)
+        if kind == "match":
+            out |= matches.state(folder, run.extra["options"])
+            if state != "running":
+                out["result"] = {"headline": matches.headline(out["match"])}
         if state == "failed":
-            out |= ending(run.job, name, text).view("why")
-        if state == "done" or (kind in ("settings", "export") and state == "failed"):
+            if kind == "match" and out["match"].get("why"):
+                out |= {key: out["match"].get(key) for key in ("why", "details", "actions")}
+            else:
+                out |= ending(run.job, name, text).view("why")
+        if kind != "match" and (state == "done" or (kind in ("settings", "export") and state == "failed")):
             out["result"] = _result(kind, text, run.extra)
         return out
 
@@ -264,6 +363,20 @@ class Tools:
     def tool_stop(self, name: str, kind: str) -> dict[str, Any]:
         """Ends a tool's command that is running. A comparison carries on where it was when started again."""
         run = self._tool_runs().get((name, kind))
+        if kind == "match":  # it closes RLBot itself, which ending the command would leave open
+            matches.stop(self._folder(name))
+            return {"stopped": True}
+        left = self._left_tools().get((name, kind))
+        going = left["extra"] if left is not None else run.extra if run and not run.job.done else {}
+        if going.get("paused"):  # the program around it ends it and starts the bot again
+            (self._folder(name).root / paused.STOP).write_text("stop\n", encoding="utf-8")
+            if run is not None:
+                run.job.stopped = True
+            return {"stopped": True}
+        if left is not None:
+            with contextlib.suppress(OSError):  # it ended just now
+                os.kill(left["pid"], signal.SIGTERM)
+            return {"stopped": True}
         if run is None or run.job.done:
             return {"error": "it is not running"}
         run.job.stopped = True
@@ -273,6 +386,8 @@ class Tools:
     def _tool_busy(self, name: str) -> str:
         """Why the bot cannot train or try rewards now: one of its heavy tools is running."""
         for kind in HEAVY:
+            if (name, kind) in self._left_tools():
+                return self._left_words(name, kind)
             run = self._tool_runs().get((name, kind))
             if run is not None and not run.job.done:
                 return f"{name} is busy with {HEAVY[kind][0]}: wait until it is done, or stop it in Tools"
@@ -284,21 +399,73 @@ class Tools:
         runs: dict[tuple[str, str], _Run] = self.__dict__.setdefault("_tools_started", {})
         return runs
 
+    # ---------- tools a window closed since then started ----------
+    def _note_tools(self, name: str) -> None:
+        """Writes down which tools of the bot run (`LEFT`), so that this window, closed and opened again,
+        still knows of them. None: the file goes."""
+        going = {}
+        for (bot, kind), run in list(self._tool_runs().items()):
+            if bot == name and not run.job.done:
+                pid = run.job.process.pid
+                going[kind] = {
+                    "bot": name,
+                    "pid": pid,
+                    "born": bots.pid_born(pid),
+                    "started": run.job.started,
+                    "command": run.command,
+                    "offset": run.offset,
+                    "extra": run.extra,
+                }
+        going |= {kind: left for (bot, kind), left in self._left_tools().items() if bot == name}
+        file = self._runs / name / LEFT
+        with contextlib.suppress(OSError):  # a full disk: only a window opened meanwhile would miss it
+            edits.save(file, json.dumps(going)) if going else file.unlink(missing_ok=True)
+
+    def _left_tools(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """The tools still running that an earlier window started, by bot and tool. The bots' folders are read
+        once: every later one starts from here."""
+        left: dict[tuple[str, str], dict[str, Any]] | None = self.__dict__.get("_tools_left")
+        if left is None:
+            left = {}
+            for file in self._runs.glob(f"*/{LEFT}"):
+                left |= {(file.parent.name, kind): one for kind, one in _read_left(file).items()}
+                if not any(bot == file.parent.name and _lives(one) for (bot, _), one in left.items()):
+                    with contextlib.suppress(OSError):
+                        file.unlink()
+        left = {key: one for key, one in left.items() if _lives(one)}
+        self.__dict__["_tools_left"] = left
+        return left
+
+    def _left_words(self, name: str, kind: str) -> str:
+        what = HEAVY[kind][0] if kind in HEAVY else LIGHT[kind]
+        return f"{name} is busy with {what}, started before this window was opened: wait until it is done"
+
+    def _left_busy(self, name: str) -> str:
+        """Why the bot's folder must stay as it is, when an earlier window's tool still runs on it."""
+        return next((self._left_words(*key) for key in self._left_tools() if key[0] == name), "")
+
     def _heavy_run(self) -> tuple[str, str] | None:
         """The heavy tool running now, of any bot: (bot, kind)."""
+        for bot, kind in self._left_tools():
+            if kind in HEAVY:
+                return bot, kind
         for (bot, kind), run in self._tool_runs().items():
             if kind in HEAVY and not run.job.done:
                 return bot, kind
         return None
 
     def _brief(self, name: str, kind: str) -> dict[str, Any]:
+        if (left := self._left_tools().get((name, kind))) is not None:
+            seconds = time.time() - left["started"]
+            return {"state": "running", "seconds": seconds, "paused": bool(left["extra"].get("paused"))}
         run = self._tool_runs()[(name, kind)]
-        return {"state": _state(run.job), "seconds": time.time() - run.job.started}
+        seconds = time.time() - run.job.started
+        return {"state": _state(run.job), "seconds": seconds, "paused": bool(run.extra.get("paused"))}
 
-    def _blocked(self, name: str, kind: str) -> str:
-        """Why a heavy tool cannot start for the bot now: the bot trains or is about to, or another heavy tool
-        runs."""
-        if bots.running(self._folder(name)) is not None:
+    def _blocked(self, name: str, kind: str, trains: bool = False) -> str:
+        """Why a heavy tool cannot start for the bot now: the bot trains (unless its training pauses for the
+        tool: `trains`) or is about to, or another heavy tool runs."""
+        if not trains and bots.running(self._folder(name)) is not None:
             return f"{name} is training: stop it first ({HEAVY[kind][1]})"
         if busy := self._busy(name):
             return busy
@@ -316,6 +483,7 @@ class Tools:
         folder = self._folder(name)
         plans: dict[str, Callable[[RunFolder, dict[str, Any]], _Plan]] = {
             "eval": self._plan_eval,
+            "measure": self._plan_measure,
             "skills": self._plan_skills,
             "gauntlet": self._plan_gauntlet,
             "ab": self._plan_ab,
@@ -323,14 +491,20 @@ class Tools:
             "settings": self._plan_settings,
             "export": self._plan_export,
             "pack": self._plan_pack,
+            "match": self._plan_match,
         }
         if kind not in plans:
             raise ValueError(f"there is no tool called {kind}")
         if kind in READS_SETTINGS:
             _settings(folder)
         plan = plans[kind](folder, options)
-        if kind in HEAVY and not plan.blocked:
-            plan.blocked = self._blocked(name, kind)
+        if (kind in HEAVY or kind in PAUSES) and not plan.blocked:
+            state = bots.running(folder)
+            plan.pauses = state is not None and kind in PAUSES and bool(_saves(folder))
+            if plan.pauses and state is not None:
+                self._note_running(name, state)
+            plan.blocked = self._blocked(name, kind, plan.pauses) if kind in HEAVY else self._busy(name)
+            plan.pauses = plan.pauses and not plan.blocked
         return plan
 
     def _plan_eval(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
@@ -342,7 +516,10 @@ class Tools:
             raise ValueError(f"{name} has no save yet to play")
         other, at = str(options.get("opponent") or ""), _whole(options.get("save"), "the opponent's save")
         if other and other != name:
-            theirs = _saves(self._folder(other))
+            against_folder = self._folder(other)
+            if bots.listed_settings(against_folder)[0] is None:
+                raise ValueError(f"{other} has a mistake in its settings: open its page to fix it")
+            theirs = _saves(against_folder)
             if not theirs:
                 raise ValueError(f"{other} has no save yet to play against")
             if at and at not in theirs:
@@ -365,8 +542,19 @@ class Tools:
         if at:
             args += ["--vs-at", str(at)]
         args += ["--as-bot"] if options.get("as_bot") else ["--both-ways", "--log"]
-        first = f"{name}'s newest save ({bots._short(saves[-1])} steps)"
-        return _Plan(args, extra={"first": first, "second": against})
+        trains = bots.running(folder) is not None
+        if trains and not other and not at:  # by its number: the oldest one can be another after the pause
+            args += ["--vs-at", str(at := saves[0])]
+        first = f"{name}'s newest save" + ("" if trains else f" ({bots._short(saves[-1])} steps)")
+        return _Plan(args, hold=0 if other else at, extra={"first": first, "second": against})
+
+    def _plan_measure(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
+        """`nitro measure`: matches against its earlier saves and the scripted players, and the drills."""
+        if not _saves(folder):
+            raise ValueError(f"{folder.root.name} has no save yet to measure")
+        return _Plan(
+            ["measure", folder.root.name, "--runs", str(self._runs)], extra={"folder": str(folder.root)}
+        )
 
     def _plan_skills(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro skills`: a save's scores on the practice skills."""
@@ -432,7 +620,7 @@ class Tools:
         folder_ab = self._project / "ab"
         args += ["--folder", str(folder_ab), "--name", title]
         extra = {"a": labels[0], "b": labels[1], "name": title, "folder": str(folder_ab / title)}
-        return _Plan(args, blocked, files, extra)
+        return _Plan(args, blocked, files=files, extra=extra)
 
     def _plan_surgery(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro surgery`: a new bot from the newest save with every hidden layer some times as wide."""
@@ -477,7 +665,19 @@ class Tools:
         making = self._jobs.get(name, "export")
         blocked = "Its RLBot bot is being made now" if making is not None and not making.done else ""
         extra = {"folder": str(self._project / "bots" / name), "shown": shown or name}
-        return _Plan(args, blocked, files, extra=extra)
+        return _Plan(args, blocked, files=files, extra=extra)
+
+    def _plan_match(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
+        """`nitro play-match`: a match in Rocket League. One at a time: there is one Rocket League."""
+        args, files, extra = matches.plan(folder, _settings(folder), options, self._runs, self._project)
+        going = [
+            bot for (bot, kind), run in self._tool_runs().items() if kind == "match" and not run.job.done
+        ]
+        going += [bot for bot, kind in self._left_tools() if kind == "match"]
+        blocked = f"{going[0]} is in a match already: end that one first" if going else ""
+        if not going:
+            (folder.root / rlbot_match.STOP).unlink(missing_ok=True)  # one asked of an earlier match
+        return _Plan(args, blocked, files=files, extra=extra)
 
     def _plan_pack(self, folder: RunFolder, options: dict[str, Any]) -> _Plan:
         """`nitro pack`: the bot in one file in the packs folder, for another computer."""
@@ -488,8 +688,10 @@ class Tools:
             args += ["--all-saves"]
         # The arena files (game files) only when asked for.
         args += ["--include-meshes"] if options.get("meshes") else ["--no-meshes"]
-        training = bots.running(folder) is not None
-        blocked = f"{name} is training: stop it first, so the pack holds its newest save" if training else ""
+        if options.get("who") == "others":
+            args += ["--for-others"]
+        first = bots.running(folder) is not None and not _saves(folder)
+        blocked = f"{name} has no save yet: pack it once it has one" if first else ""
         blocked = blocked or bots.unusable_saves(folder)
         return _Plan(args, blocked, extra={"file": str(out), "folder": str(out.parent)})
 
@@ -526,7 +728,8 @@ class Tools:
         for folder in sorted(bots.bot_folders(self._runs), key=lambda f: f.root.name.lower()):
             name = folder.root.name
             try:
-                about = resources.describe_settings(folder.load_settings())
+                config = bots.listed_settings(folder)[0]
+                about = resources.describe_settings(config) if config is not None else ""
             except (ConfigError, OSError, ValueError, KeyError):
                 about = ""
             copy = self._runs / ".dashboard" / "compare" / f"{name}.toml"
@@ -588,12 +791,13 @@ class Tools:
             return None
         shown = re.search(r'^name = "(.*)"$', text, re.MULTILINE)
         steps = re.search(r"([\d,]+) agent steps", text)
-        programs = re.findall(r'^run_command\w* = "(?:\./)?(\S+)', text, re.MULTILINE)
+        programs = re.findall(r'^run_command\w* = "(?:\./|\.\\\\)?(\S+)', text, re.MULTILINE)
         return {
             "folder": str(folder),
             "name": shown.group(1) if shown else name,
             "steps": int(steps.group(1).replace(",", "")) if steps else None,
             "program": any((folder / program).is_file() for program in programs),
+            "problem": str(problem) if (problem := rlbot_match.folder_problem(folder)) is not None else "",
             "at": made,
         }
 
@@ -618,6 +822,52 @@ def _state(job: Job) -> str:
     return "stopped" if job.stopped else "done" if job.code == 0 else "failed"
 
 
+def _read_left(file: Path) -> dict[str, dict[str, Any]]:
+    """The tools a `LEFT` file names; none for a damaged one, or one that came with a copy of the folder."""
+    found = {}
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        for kind, one in json.loads(file.read_text(encoding="utf-8")).items():
+            if kind in KINDS and one["bot"] == file.parent.name:
+                found[kind] = {
+                    "bot": file.parent.name,
+                    "pid": int(one["pid"]),
+                    "born": one["born"],
+                    "started": float(one["started"]),
+                    "command": str(one["command"]),
+                    "offset": int(one["offset"]),
+                    "extra": dict(one["extra"]),
+                }
+    return found
+
+
+def _lives(left: dict[str, Any]) -> bool:
+    """Whether the command a `LEFT` file names still runs, and is not another program with its number (Stop
+    ends it: one whose start is not known is left alone)."""
+    born = left["born"]
+    return born is not None and bots.pid_alive(left["pid"]) and bots.pid_born(left["pid"]) == born
+
+
+def _tail(text: str) -> str:
+    """Its last lines. The trainer of a bot that pauses for it prints there too, before and after."""
+    before, paused_now, own = text.partition(paused.PAUSED + "\n")
+    if paused_now:
+        text = own.partition("\n$ nitro ")[0]
+    elif paused.SAVES in before:
+        text = next(line for line in before.splitlines() if paused.SAVES in line)
+    lines = [line for line in text.splitlines() if line.strip() and not line.startswith("$ nitro ")]
+    return "\n".join(lines[-8:])
+
+
+def _console_from(console: Path, offset: int) -> str:
+    """The newest of what the bot's console holds from byte `offset` on."""
+    try:
+        with console.open("rb") as handle:
+            handle.seek(max(offset, handle.seek(0, os.SEEK_END) - 200_000))
+            return handle.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+    except OSError:
+        return ""
+
+
 def _output(run: _Run, ended: bool) -> str:
     """What the bot's console holds from the run's start: to its end while it runs, and once it has `ended`
     to where the console ended then. Another command of the bot (its trainer) may print there meanwhile, so
@@ -637,6 +887,12 @@ def _output(run: _Run, ended: bool) -> str:
 def _result(kind: str, text: str, extra: dict[str, Any]) -> dict[str, Any] | None:
     if kind == "eval":
         return read_eval(text, extra["first"], extra["second"])
+    if kind == "measure":
+        seen = measure.view(RunFolder(Path(extra["folder"])))
+        return {
+            **seen,
+            "headline": seen["verdict"]["headline"] if seen["measured"] else "The drills are done.",
+        }
     if kind == "skills":
         return read_skills(text)
     if kind == "gauntlet":
@@ -663,7 +919,10 @@ def _result(kind: str, text: str, extra: dict[str, Any]) -> dict[str, Any] | Non
         return read_export(text, extra["folder"])
     if kind == "pack":
         notes = [_pack_note(line[len("Note: ") :]) for line in text.splitlines() if line.startswith("Note: ")]
-        return {"file": extra["file"], "folder": extra["folder"], "notes": notes}
+        size = 0
+        with contextlib.suppress(OSError):
+            size = Path(extra["file"]).stat().st_size
+        return {"file": extra["file"], "folder": extra["folder"], "notes": notes, "bytes": size}
     return None
 
 
@@ -856,6 +1115,15 @@ def _settings(folder: RunFolder) -> NitroConfig:
         raise ValueError(f"{folder.root.name}'s settings cannot be read: fix them first") from None
 
 
+def _saved_at(folder: RunFolder) -> dict[str, float]:
+    """When each save was made, by its agent steps."""
+    found = {}
+    for save in bots.saves_of(folder):
+        with contextlib.suppress(OSError):
+            found[str(int(save.name))] = (save / "state.pt").stat().st_mtime
+    return found
+
+
 def _saves(folder: RunFolder) -> list[int]:
     return [int(p.name) for p in folder.complete_checkpoints()]
 
@@ -905,12 +1173,15 @@ def _network(folder: RunFolder) -> dict[str, Any] | None:
     """The bot's hidden layers as its settings have them, and why `nitro surgery` cannot widen them ("" when
     it can). None when its settings cannot be read."""
     try:
-        model = folder.load_settings().model
+        config = bots.listed_settings(folder)[0]  # asked for every 5 s
     except (ConfigError, OSError, ValueError, KeyError):
         return None
+    if config is None:
+        return None
+    model = config.model
     name = folder.root.name
     problem = ""
-    if not folder.complete_checkpoints():
+    if not bots.saves_of(folder):
         problem = f"{name} has no save yet: widening starts from a save"
     elif model.uses_attention:
         problem = f"{name} has attention networks: only plain networks can be widened"
@@ -956,15 +1227,17 @@ def _tasks() -> list[dict[str, str]]:
     return found
 
 
+_BACK = 512  # rows read at once going back over the newest
+
+
 def _since(m: bots.Metrics, seconds: float) -> tuple[int, float]:
     """The first row of the newest `seconds` of training in `m`, and the seconds of training from it to the
     newest row: each row's steps over its speed, added up from the newest back."""
     steps, speed = m.columns.get("agent_steps"), m.columns.get("steps_per_second")
     if steps is None or speed is None or not m.count:
         return 0, 0.0
-    covered, row = 0.0, m.count - 1
     if seconds > SPANS["hour"] * 2:  # a day can be 200,000 rows: the kept ones, spread over the run, will do
-        rows = m.rows_from(0)
+        covered, rows = 0.0, m.rows_from(0)
         table = m.values(["agent_steps", "steps_per_second"], rows)
         k = len(rows) - 1
         while k > 0 and covered < seconds:
@@ -974,12 +1247,27 @@ def _since(m: bots.Metrics, seconds: float) -> tuple[int, float]:
                 covered += (now - before) / rate
             k -= 1
         return rows[k], covered
-    while row > 0 and covered < seconds:
-        gained, rate = steps[row] - steps[row - 1], speed[row]
-        if gained > 0 and rate > 0:  # an empty cell (nan) is neither
-            covered += gained / rate
-        row -= 1
-    return row, covered
+    return m.once("since", None, lambda: _back(m, (600.0, 3600.0, 4200.0)))[seconds]
+
+
+def _back(m: bots.Metrics, spans: Sequence[float]) -> dict[float, tuple[int, float]]:
+    """For each of `spans` (seconds, the shortest first), `_since` read row by row from the newest back."""
+    found = {}
+    covered, row, first = 0.0, m.count - 1, m.count
+    steps: list[float | None] = []
+    speed: list[float | None] = []
+    for seconds in spans:
+        while row > 0 and covered < seconds:
+            if row <= first:  # the next rows back, read together
+                first = max(0, row - _BACK)
+                table = m.values(["agent_steps", "steps_per_second"], range(first, row + 1))
+                steps, speed = table["agent_steps"], table["steps_per_second"]
+            now, before, rate = steps[row - first], steps[row - first - 1], speed[row - first]
+            if now is not None and before is not None and rate is not None and now > before and rate > 0:
+                covered += (now - before) / rate
+            row -= 1
+        found[seconds] = (row, covered)
+    return found
 
 
 def _range(folder: RunFolder, m: bots.Metrics, span: str) -> tuple[int, dict[str, Any]]:
@@ -995,10 +1283,24 @@ def _range(folder: RunFolder, m: bots.Metrics, span: str) -> tuple[int, dict[str
 
 
 def _paid_alike(one: RunFolder, two: RunFolder) -> str:
-    """Whether two bots' settings pay the same rewards, whatever order they are written in."""
-    configs = [bots.listed_settings(folder)[0] for folder in (one, two)]
-    paid = [None if c is None else sorted(map(repr, c.active_rewards)) for c in configs]
-    return "unknown" if None in paid else "same" if paid[0] == paid[1] else "differ"
+    """Whether two bots were paid by the same rewards, whatever order they are written in."""
+    paid = [_paid_by(folder) for folder in (one, two)]
+    if None in paid:
+        return "unknown"
+    before, after = ({"rewards": rewards} for rewards in paid)
+    return "differ" if settings_history.changes(before, after) else "same"
+
+
+def _paid_by(folder: RunFolder) -> list[Any] | None:
+    """The rewards a bot trains with now, or trained with last: those of its newest save. Its settings file
+    can have been changed since; it counts for a bot without a save (or one that does not say). None when
+    neither can be read."""
+    if bots.running(folder) is None and (saves := folder.complete_checkpoints()):
+        rewards = bots.saved_settings(saves[-1] / "state.pt").get("rewards")
+        if isinstance(rewards, list):
+            return rewards
+    config = bots.listed_settings(folder)[0]
+    return None if config is None else list(all_settings(config)["rewards"])
 
 
 def _trend(m: bots.Metrics) -> dict[str, float] | None:
@@ -1017,5 +1319,5 @@ def _trend(m: bots.Metrics) -> dict[str, float] | None:
 
 
 def _mean(m: bots.Metrics, column: str, first: int, end: int) -> float | None:
-    values = [v for row in range(first, end) if (v := m.value(column, row)) is not None]
+    values = [v for v in m.values([column], range(first, end))[column] if v is not None]
     return sum(values) / len(values) if values else None

@@ -128,7 +128,7 @@ def test_saves_record_it_and_saves_from_before_read_as_off(tmp_path: Path) -> No
     with pytest.raises(ConfigError, match=r"env\.ball_prediction: was \[0\.5, 1\.0, 2\.0, 3\.0\] when"):
         folder.load_settings(state)
     # A save from before the setting existed had no prediction.
-    folder.settings.write_text("", encoding="utf-8")
+    folder.settings.write_text("[env]\nteam_size = 1\n", encoding="utf-8")
     old = {"settings": fixed_settings(folder.load_settings())}
     del old["settings"]["env.ball_prediction"]
     assert folder.load_settings(old).env.ball_prediction == ()

@@ -25,6 +25,7 @@ from nitro import (
     ending,
     exploiter_folders,
     exploiters,
+    first_hour,
     fp16_sums,
     lessons,
     multigpu,
@@ -37,6 +38,7 @@ from nitro import (
     tracking,
     transfer,
 )
+from nitro.config.loader import ConfigError
 from nitro.config.schema import NitroConfig, RunConfig
 from nitro.config.state_setters import StateSetter, metrics_label
 from nitro.envs import EnvPool
@@ -358,14 +360,18 @@ def build(
     teachers = None
     if lesson_packages:
         active = config.active_lessons
-        teachers = lessons.Teachers(
-            lesson_packages,
-            [lesson.pull for lesson in active],
-            device,
-            fp16,
-            [lesson.pull_cap for lesson in active],
-            [lesson.scale_apart for lesson in active],
-        )
+        # The teachers' networks draw their starts before their weights are loaded: not from the numbers a
+        # save just gave back, or a resumed run would play on with others than the run that saved.
+        drawn = torch.random.fork_rng(devices=[device] if device.type == "cuda" else [], enabled=bool(state))
+        with drawn:
+            teachers = lessons.Teachers(
+                lesson_packages,
+                [lesson.pull for lesson in active],
+                device,
+                fp16,
+                [lesson.pull_cap for lesson in active],
+                [lesson.scale_apart for lesson in active],
+            )
     trainer = Trainer(
         games,
         model,
@@ -517,6 +523,10 @@ def shown_warnings(warnings: list[str]) -> list[str]:
     """Warnings as the Console tab and the progress report show them: in the window, the settings by the names
     the Settings tab gives them."""
     return [plain_words(warning) or warning for warning in warnings] if in_window() else warnings
+
+
+# Set when the stop asked for is the dashboard's Apply: the bot starts again with the changed settings.
+APPLYING = threading.Event()
 
 
 class TrainingRun:
@@ -786,6 +796,7 @@ class TrainingRun:
         self.warming_up = True  # the first iteration after the games are (re)built
         self.memory_checked = False  # the card's memory is checked once, after the first iteration
         self.saved_at_steps = state["agent_steps"] if state else -1
+        self.to_the_step = False  # the run ends at a given step (or is timed): no early first save
         self.copy_so_far: dict[str, Any] | None = None  # set: its saves hold an unfinished copy
         self.cards = cards_run.Leader(self) if config.run.cards > 1 else None  # starts at the first iteration
         log.info("Networks run on %s.", self.device_note)
@@ -1372,19 +1383,21 @@ class TrainingRun:
 
     def _save_due(self, since_save: float) -> bool:
         """Every run.checkpoint_steps agent steps when set (a save whenever a multiple is passed), else
-        every run.checkpoint_minutes."""
+        every run.checkpoint_minutes, the first one sooner."""
         every = self.config.run.checkpoint_steps
         if every:
             return self.agent_steps // every > max(self.saved_at_steps, 0) // every
-        return since_save >= 60 * self.config.run.checkpoint_minutes
+        saved = self.saved_at_steps > 0 or self.to_the_step  # a copy of replays is a save at 0 steps
+        return since_save >= 60 * first_hour.save_minutes(self.config, saved)
 
     def _next_save(self, since_save: float) -> str:
         every = self.config.run.checkpoint_steps
         if every:
             left = (self.agent_steps // every + 1) * every - self.agent_steps
             return f"in {console.steps_text(left)} agent steps (every {console.steps_text(every)})"
-        minutes = self.config.run.checkpoint_minutes
-        return f"in about {max(60 * minutes - since_save, 0) / 60:.0f} min (every {minutes:g} min)"
+        saved = self.saved_at_steps > 0 or self.to_the_step
+        left = max(60 * first_hour.save_minutes(self.config, saved) - since_save, 0) / 60
+        return f"in about {left:.0f} min (then every {self.config.run.checkpoint_minutes:g} min)"
 
     def _console(self, rows: list[dict[str, Any]], speed: float, running: float, since_save: float) -> str:
         """The console's line or report (run.console) for the iterations since the last one."""
@@ -1416,6 +1429,7 @@ class TrainingRun:
     def run(self, stop: threading.Event, until_steps: int | None = None) -> None:
         """Trains until `stop` is set (or `until_steps` agent steps), then saves and writes the report."""
         self._refuse_missing()  # before anything plays or is tracked
+        self.to_the_step = until_steps is not None
         began = last_save = last_report = last_print = time.monotonic()
         printed_steps = self.agent_steps
         since_print: list[dict[str, Any]] = []
@@ -1448,12 +1462,34 @@ class TrainingRun:
                     self.checkpoint()
                     last_save = time.monotonic()
             # Nothing new to save when the last iteration was also a periodic save.
-            if self.saved_at_steps != self.agent_steps:
+            if self.saved_at_steps != self.agent_steps and not self._begins_anew():
                 self.checkpoint(continue_after=False)
         except BaseException:
             self._finish(tracker, quietly=True)
             raise
         self._finish(tracker, quietly=False)
+
+    def _begins_anew(self) -> bool:
+        """Whether this stop is for an Apply that changes what the networks are (their size, what they see)
+        before the bot's first save: a save now would fit no settings, so none is made and the bot starts from
+        the beginning with the change (the Apply dialog says so first)."""
+        if not APPLYING.is_set() or self.folder.complete_checkpoints():
+            return False
+        try:
+            self.folder.load_settings()
+        except (ConfigError, OSError, ValueError):  # nothing to begin with: what there is is saved
+            return False
+        made = {
+            "settings": fixed_settings(self.written),
+            "learner": True,
+            "all_settings": {"state_setters": list(self.config.state_setters)},
+        }
+        try:
+            self.folder.load_settings(made)
+        except ConfigError:
+            print("It had no save yet, so it begins again from the start with the changes.", flush=True)
+            return True
+        return False
 
     def _finish(self, tracker: tracking.Tracker, quietly: bool) -> None:
         """Stops the other cards, writes the report and closes the run's files, every step even when one

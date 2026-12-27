@@ -5,7 +5,7 @@ function kindOf(name) {
   return ((S.rw && S.rw.catalog) || []).find(k => k.name === name) || { name, title: name, about: "", params: [], every_step: false, group: false };
 }
 
-S.rwNerd = {}; S.rwCatNerd = {}; S.rwCatGroup = ""; S.rwMoveOpen = null;
+S.rwPast = {}; S.rwNerd = {}; S.rwCatNerd = {}; S.rwCatGroup = ""; S.rwMoveOpen = null;
 ICON.grip = '<svg width="14" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="3" r="1.6"/><circle cx="10" cy="3" r="1.6"/><circle cx="4" cy="8" r="1.6"/><circle cx="10" cy="8" r="1.6"/><circle cx="4" cy="13" r="1.6"/><circle cx="10" cy="13" r="1.6"/></svg>';
 const GUIDE_NAMES = { "reward.weight": "Weight", "reward.zero_sum": "Zero-sum", "reward.zero_sum.team_spirit": "Team spirit", "reward.zero_sum.opponent_scale": "Opponent share", "reward.shares": "Sorting and hiding in what each reward pays", "start.weight": "Weight (share of games)" };
 
@@ -30,7 +30,7 @@ function searchWords(query) {
 // Words players use for what the rewards call something else: the word they say, the rewards that are about it.
 const SHOOTING = { word: "shot", names: ["velocity_ball_to_goal", "velocity_ball_to_goal_aligned"] };
 const DEFENDING = { word: "defen", names: ["last_man", "out_of_position", "behind_ball", "align_ball_goal"] };
-const PLAYER_WORDS = { shoot: SHOOTING, shoots: SHOOTING, shooting: SHOOTING, defend: DEFENDING, defending: DEFENDING, defense: DEFENDING, defence: DEFENDING };
+const PLAYER_WORDS = { shoot: SHOOTING, shoots: SHOOTING, shooting: SHOOTING, defend: DEFENDING, defending: DEFENDING, defense: DEFENDING, defence: DEFENDING, defender: DEFENDING, goalie: DEFENDING, goalkeeper: DEFENDING, keeper: DEFENDING, scoring: SHOOTING, score: SHOOTING };
 // Whether a reward matches a search, the same in the Add reward list and in the bot's rewards: the search as
 // typed, or each of its words, in its name in the file, its plain title, what it pays for or the file it comes
 // from (`more`: other words of its own).
@@ -79,6 +79,7 @@ const entriesOf = held => held.rewards || held.starts;
 function takeOut(held, i, title, undo) {
   const [e] = entriesOf(held).splice(i, 1), gone = { from: e.from, view: copyOf(e.view), at: i };
   (held.gone = held.gone || []).push(gone);
+  if (held === S.rw) (S.rwPast[S.bot] = S.rwPast[S.bot] || []).push(gone.view);
   toast(`${title} removed`, false, { label: "Undo", run: () => {
     if ((held === S.rw || held === S.st) && held.gone.includes(gone)) return undo(gone);
     toast("Too late to undo that here: the list has changed since.", true);
@@ -107,10 +108,12 @@ function goneBefore(held, same) {
   const gone = (held.gone || []).filter(g => same(g.view)).pop();
   if (gone) return gone;
   const from = unusedFrom(held, entriesOf(held), same);
-  return from == null ? null : { from, view: held.original[from] };
+  if (from != null) return { from, view: held.original[from] };
+  const past = held === S.rw && (S.rwPast[S.bot] || []).filter(same).pop();  // taken out and applied since the window opened
+  return past ? { from: null, view: copyOf(past) } : null;
 }
 // What is open on the cards is kept by their place in the list: forgotten when the places change.
-function forgetPlaces() { S.rwNotesOpen = {}; S.rwAbout = {}; S.rwNerd = {}; S.rw.sides = {}; }
+function forgetPlaces() { S.rwAbout = {}; S.rwNerd = {}; S.rw.sides = {}; }
 function undoRemove(gone) {
   if (addedCopies(S.rw.rewards.concat([gone])).length) return toast(`${viewKind(gone.view).title} is in the list already.`);
   const i = putBack(S.rw, gone);
@@ -152,22 +155,39 @@ function renderRewards(box) {
       ${rewardsUntouched() ? '<div class="muted" data-rw-ready>These rewards are ready to use. You do not have to change anything.</div>' : ""}
       <div class="settings-tools">
         <label class="search"><span class="sr">Search rewards</span>${ICON.search}<input id="rw-search" class="field" type="search" placeholder="Search rewards" title="Searches the names, what each pays for, and the folder names. Escape clears it." value="${esc(S.rwQuery)}"></label>
-        <button type="button" class="btn primary small" data-act="rw-add">+ Add reward</button>
-        <button type="button" class="btn small" data-act="rw-folder-new" title="Group rewards on this page. Only changes how this list looks: no Apply needed, training stays the same.">+ New folder</button>
-        <button type="button" class="btn small" data-act="rw-load">Load a reward set</button>
-        <button type="button" class="btn small" data-act="rw-save">Save as a reward set</button>
+        <button type="button" class="btn primary small" data-act="rw-teach" title="Pick what it should learn: the rewards and starts for it are added">Teach it something</button>
+        <button type="button" class="btn small" data-act="rw-add">+ Add reward</button>
         <button type="button" class="btn small rw-narrow" data-act="rw-shares" title="Goes down to each reward's share and to Try these rewards">See what they pay</button>
-        <button type="button" class="btn small ghost" data-act="rw-guide">How the reward options work</button>
+        <span class="rw-tools"><button type="button" class="btn small ghost" id="rw-tools" data-act="rw-tools" aria-haspopup="menu" aria-expanded="false">More…</button><span class="rw-menu" role="menu" id="rw-tools-menu" hidden>
+          <button type="button" role="menuitem" data-act="rw-load">Load a reward set</button>
+          <button type="button" role="menuitem" data-act="rw-save">Save or share these rewards</button>
+          <button type="button" role="menuitem" data-act="rw-history" title="Every Apply is kept: see what changed, and go back to before it">Changes you made</button>
+          <button type="button" role="menuitem" data-act="rw-guide">How the options work</button>
+          <button type="button" role="menuitem" data-act="rw-folder-new" title="Group rewards on this page: only how this list looks">New folder…</button></span></span>
       </div>
       <div class="muted" style="font-size:13px;">${S.rw.in_file ? "" : "This bot uses the default rewards (its settings list none); a change writes them all into its settings. "}${rewardsSwitchTransfer() ? `It starts from ${esc(S.data.start.source)} taking everything: applying new rewards switches it to ${esc(S.data.start.source)}'s policy only (Settings tab, Start from another bot). ` : ""}Changes wait until you press Apply. Folders and order are for this page only and save at once.</div>
+      ${fileMovedHTML(S.rw, "rewards")}
       ${(S.rw.general || []).length ? problemListHTML(S.rw.general, S.rw.general_paths) : ""}
-      <div id="rw-dups"></div>
+      <div id="rw-none"></div><div id="rw-dups"></div>
       <div id="rw-list" class="rw-list"></div>
     </div>
     <aside class="rw-aside" aria-label="What each reward pays"><div id="rw-aside"></div><div id="rw-try"></div></aside>
   </div>`;
   renderRewardList(); renderShares(); loadTry();
 }
+// The file's rewards (or starts) changed while changes to them wait here: those no longer fit it.
+function fileMovedHTML(st, what) {
+  return st.file_changed ? troubleHTML({ why: `${st.file_changed}, so your waiting changes to them no longer fit. The ${what} below are the file's.` }, { look: "warn", attrs: "data-file-moved", more: `<button type="button" class="btn small strong" data-act="use-files" data-what="${what}">Use the file's</button>` }) : "";
+}
+ACTIONS["use-files"] = async el => {
+  const bot = S.bot, out = await call("drop_waiting", bot, el.dataset.what);
+  if (out.error) return toast(out, true);
+  const data = await call("bot", bot);
+  if (S.bot !== bot) return;
+  if (el.dataset.what === "rewards") { rwSeq++; S.rw = null; } else { stSeq++; S.st = null; }
+  if (!data.error) S.data = data;
+  return render();
+};
 function renderRewardList() {
   const list = $("#rw-list");
   if (!list || !S.rw || !S.rw.rewards) return;
@@ -190,7 +210,9 @@ function renderRewardList() {
   const loose = cards(p.loose, { id: "", hit: false });
   const looseHead = p.folders.length && (loose || !q) ? `<div class="rw-loose-head" data-rwdrop=""><span class="name">Not in a folder</span><span class="tag">${p.loose.length}</span></div>` : "";
   const looseHint = p.folders.length && !p.loose.length && !q ?'<div class="rw-drop-hint">Drag a reward here to take it out of its folder.</div>' : "";
-  const html = folders || loose || looseHint ? folders + looseHead + `<div class="rw-loose" data-rwdrop="">${loose || looseHint}</div>` : '<div class="empty">No reward matches that search.</div>';
+  const html = folders || loose || looseHint ? folders + looseHead + `<div class="rw-loose" data-rwdrop="">${loose || looseHint}</div>` : q ? '<div class="empty">No reward matches that search.</div>' : "";
+  const paid = S.rw.rewards.some(e => e.view.enabled !== false);
+  put($("#rw-none"), paid ? "" : `<div class="banner warn" role="alert"><span><b>Nothing pays this bot.</b> ${S.rw.rewards.length ? "Every reward is switched off" : "It has no rewards"}, so it would train without learning anything. Pick what it should learn, or add rewards yourself.</span></div>`);
   keepFocus(() => put(list, html));
   renderDuplicates();
   builtAfterRender();
@@ -296,6 +318,7 @@ function foldFolder(id, open) {
 }
 // Shows the reward at place `i`: out of a closed folder and past the search, scrolled to and lit up.
 async function jumpToReward(i) {
+  if (!S.rw || !(S.rw.rewards || [])[i]) return;  // the file moved on: its banner says so
   const key = rewardKey(i), f = folderOf(key);
   if (S.rwQuery && !rewardShown(S.rw.rewards[i])) { S.rwQuery = ""; const box = $("#rw-search"); if (box) box.value = ""; }
   if (f && f.collapsed) foldFolder(f.id, true);
@@ -353,7 +376,7 @@ function rwCheck(i, key, on, label, title) {
   const id = `rw-${i}-${key.replace(/\W/g, "-")}`;
   return `<label class="rw-opt" for="${id}" ${title ? `title="${esc(title)}"` : ""}><input id="${id}" type="checkbox" data-rw="${i}" data-k="${esc(key)}" ${on ? "checked" : ""}>${esc(label)}</label>`;
 }
-// A reward's "Nerd explanation": a written text when there is one, then its name and settings as the file
+// A reward's exact explanation: a written text when there is one, then its name and settings as the file
 // holds them and its block to copy (`view`: the reward as the card has it now).
 function rewardBlock(k, view) {
   const lines = ["[[rewards]]", `name = ${JSON.stringify(k.name)}`, `weight = ${tomlValue("float", view.weight) || "1.0"}`];
@@ -372,9 +395,9 @@ function rewardNerdHTML(k, view) {
   const settings = [["weight", "A number · default 1.0 · what the reward's pay is multiplied by"]]
     .concat((k.params || []).map(p => [p.path, about(p)]))
     .concat([["zero_sum", "Left out, or { team_spirit = 0 to 1, opponent_scale = 0 or more }"], ["enabled", "true or false · default true"]]);
-  return `<div class="nerd"><span class="cap">Nerd explanation</span>
-    ${k.notes ? `<div class="nerd-text"><p>${codeMarks(esc(k.notes))}</p></div>` : ""}
+  return `<div class="nerd">
     ${k.nerd ? `<div class="nerd-text">${nerdTextHTML(k.nerd)}</div>` : ""}
+    ${k.notes ? `<div class="nerd-text"><p>${codeMarks(esc(k.notes))}</p></div>` : ""}
     <dl class="facts">
       <div><dt class="cap">Name in the file</dt><dd><span class="mono">${esc(k.name)}</span>, in a <span class="mono">[[rewards]]</span> block of the bot's settings file</dd></div>
       <div><dt class="cap">Paid</dt><dd>${k.every_step ? "On every step" : k.group ? "When every one of its parts pays" : "On the steps where it happens"}</dd></div>
@@ -384,14 +407,14 @@ function rewardNerdHTML(k, view) {
   </div>`;
 }
 // The settings of a reward with many of them that its card leaves behind "Show … more settings": those at their
-// default. One shown stays shown when its value returns to the default, until "Show fewer settings".
+// default, or as Teach it something sets them. One shown stays shown when its value returns to the default, until "Show fewer settings".
 const MANY_SETTINGS = 10;
-function foldedSettings(e, key, params) {
+function foldedSettings(e, key, params, taught) {
   if (params.length <= MANY_SETTINGS) return [];
   const kept = S.rwKept[key] = S.rwKept[key] || {}, values = e.view.params || {};
   params.forEach(p => {
     const v = values[p.path];
-    if (v != null && v !== "" && !sameValue(v, p.default) || (e.problems || []).some(w => w.startsWith(p.label + ":"))) kept[p.path] = true;
+    if (v != null && v !== "" && !sameValue(v, p.default) && !(taught && sameValue(v, taught[p.path])) || (e.problems || []).some(w => w.startsWith(p.label + ":"))) kept[p.path] = true;
   });
   return params.filter(p => !kept[p.path]);
 }
@@ -424,6 +447,8 @@ function someNames(names) {
   const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
   return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
 }
+// More's text, with when it pays.
+function paidWhen(k) { return [k.more, k.every_step ? "It is paid on every step, all game long, so a small weight adds up." : ""].filter(Boolean).join("\n\n"); }
 function usualWeightHTML(k) {
   return `<div class="rw-say">${k.usual ? `Weight: ${esc(k.usual)}.` : "Weight: no usual number yet. Press Try these rewards to see its share."}</div>`;
 }
@@ -433,7 +458,7 @@ function rewardHTML(e, i, place) {
   const share = shareOf(e.label);
   const note = (S.data.notes || {})[noteKey(i)] || "";
   const zs = v.zero_sum, params = k.params || [];
-  const folded = foldedSettings(e, place.key, params), more = !!S.rwMore[place.key];
+  const folded = foldedSettings(e, place.key, params, k.taught), more = !!S.rwMore[place.key];
   const partNames = (v.parts || []).map(p => p.name);
   const partChoices = ((S.rw.catalog) || []).filter(c => !c.group && !partNames.includes(c.name));
   const q = S.rwQuery, menu = S.rwMoveOpen === place.key;
@@ -441,32 +466,32 @@ function rewardHTML(e, i, place) {
     <div class="head">
       <span class="iconbtn grip" role="button" tabindex="0" id="rw-${i}-grip" draggable="true" data-rwgrip="${esc(place.key)}" title="Drag to move it, or press the up and down arrow keys" aria-label="Move ${esc(k.title)}: drag it, or press the up and down arrow keys">${ICON.grip}</span>
       <input class="sw" type="checkbox" id="rw-${i}-enabled" data-rw="${i}" data-k="enabled" ${on ? "checked" : ""} aria-label="${esc(k.title)} on or off">
-      <div class="who"><span class="title">${marked(k.title, q)}</span><span class="kind mono">${marked(v.name, q)}</span>${fresh ? '<span class="badge new">new</span>' : changed ? '<span class="badge hot">changed</span>' : ""}${on ? "" : '<span class="badge">off</span>'}${k.every_step ? '<span class="badge" title="Paid on every step">every step</span>' : ""}${ownBadge(k)}${extraCopies().has(i) ? '<span class="tag bad" title="The same reward is listed above too">extra copy</span>' : ""}</div>
+      <div class="who"><span class="title">${marked(k.title, q)}</span><span class="kind mono codename">${marked(v.name, q)}</span>${fresh ? '<span class="badge new">new</span>' : changed ? '<span class="badge hot">changed</span>' : ""}${on ? "" : '<span class="badge">off</span>'}${ownBadge(k)}${extraCopies().has(i) ? '<span class="tag bad" title="The same reward is listed above too">extra copy</span>' : ""}</div>
       ${share ? `<span class="sharechip${alerted(e.label) ? " warn" : ""}" title="Share of all reward paid, ${esc(windowWords())}">${pct(share.share)}</span>` : ""}
       ${changed && !fresh ? `<button type="button" class="iconbtn" data-rwundo="${i}" title="Undo the changes to this reward" aria-label="Undo the changes to ${esc(k.title)}">${ICON.reset}</button>` : ""}
       <button type="button" class="iconbtn" data-rwdel="${i}" title="Remove this reward" aria-label="Remove ${esc(k.title)}">${ICON.trash}</button>
     </div>
     ${k.about ? `<div class="about${S.rwAbout[i] ? " full" : ""}">${marked(k.about, q)}</div>` : ""}
     <div class="links">
-      ${k.more || (k.about || "").length > 150 ? `<button type="button" class="more" data-rwabout="${i}" aria-expanded="${!!S.rwAbout[i]}">${S.rwAbout[i] ? "Show less" : "See more"}</button>` : ""}
-      <button type="button" class="more" data-rwnerd="${i}" aria-expanded="${!!S.rwNerd[i]}">${S.rwNerd[i] ? "Close the nerd explanation" : "Nerd explanation"}</button>
-      ${S.rwNotesOpen[i] ? "" : `<button type="button" class="more" data-rwnote="${i}">${note ? "Change the note" : "Add a note"}</button>`}
-      <span class="rw-move"><button type="button" class="more" id="rw-${i}-move" data-rwmove="${esc(place.key)}" aria-haspopup="menu" aria-expanded="${menu}">Move to…</button>${menu ? moveMenuHTML(i, place) : ""}</span>
+      ${v.known ? playButton(`data-rwplay="${i}"`, k.title) : ""}
+      ${place.folders.length || menu ? `<span class="rw-move"><button type="button" class="more" id="rw-${i}-move" data-rwmove="${esc(place.key)}" aria-haspopup="menu" aria-expanded="${menu}">Move to…</button>${menu ? moveMenuHTML(i, place) : ""}</span>` : ""}
+      <button type="button" class="more" data-rwabout="${i}" aria-expanded="${!!S.rwAbout[i]}">${S.rwAbout[i] ? "Less" : "More"}</button>
     </div>
-    ${S.rwAbout[i] && k.more ? `<div class="guide">${guideHTML(k.more)}</div>` : ""}
-    ${S.rwNerd[i] ? rewardNerdHTML(k, v) : ""}
+    ${note && !S.rwAbout[i] ? `<div class="notetext">${esc(note)}</div>` : ""}
+    ${S.rwAbout[i] && on ? `<div>${ownPlayButton(e.label)}</div>` : ""}
+    ${S.rwAbout[i] ? moreBoxHTML({ text: paidWhen(k), key: noteKey(i), note, name: k.title, exact: "rwnerd", at: String(i), exactOpen: S.rwNerd[i], exactHTML: () => rewardNerdHTML(k, v) }) : ""}
     ${!v.known ? `<div class="rw-problems">'${esc(v.name)}' is not a reward NitroLearn knows.</div>` : ""}
     ${fresh ? usualWeightHTML(k) : shareGuessHTML(e)}
     <div class="rw-grid">
       ${rwInput(i, "weight", v.weight, "Weight", `title="${esc((S.rw.help || {}).weight || "")}"`)}
       ${params.filter(p => more || !folded.includes(p)).map(p => { const set = (v.params || {})[p.path], shown = set == null ? p.default : set;  // a setting left out of the file takes its default
         return p.kind === "bool" ? rwCheck(i, "params." + p.path, !!shown, p.label, p.help) : rwInput(i, "params." + p.path, set, p.label + (p.nullable && p.default == null ? " (optional)" : ""), `title="${esc(p.help)}"` + (set == null && p.default != null ? ` placeholder="${esc(p.default)}"` : "")); }).join("")}
-      ${rwCheck(i, "zero_sum.on", !!zs, "Zero-sum", (S.rw.help || {}).zero_sum || "Shares the reward with teammates and subtracts what the opponents get, so it cannot be farmed when it helps nobody.")}
+      ${rwCheck(i, "zero_sum.on", !!zs, "Take off what the opponents earn (zero-sum)", (S.rw.help || {}).zero_sum || "Shares the reward with teammates and subtracts what the opponents get, so it cannot be farmed when it helps nobody.")}
     </div>
     ${folded.length ? `<div class="links"><button type="button" class="more" id="rw-${i}-more" data-rwmore="${esc(place.key)}" aria-expanded="${more}">${more ? "Show fewer settings" : `Show ${folded.length} more setting${folded.length === 1 ? "" : "s"}`}</button></div>` : ""}
-    ${zs ? `<div class="rw-sub"><span class="lead">Zero-sum: team spirit 0 = each player keeps their own reward, 1 = the team shares its average. The opponents' average is subtracted, times the opponent share.</span>
+    ${zs ? `<div class="rw-sub"><span class="lead">What the opponents earn from this is taken off. With teammates, team spirit shares it: 0 = each car keeps its own, 1 = all cars of the team get the same.</span>
       ${rwInput(i, "zero_sum.team_spirit", zs.team_spirit, "Team spirit (0 to 1)", `title="${esc((S.rw.help || {})["zero_sum.team_spirit"] || "")}"`)}
-      ${rwInput(i, "zero_sum.opponent_scale", zs.opponent_scale, "Opponent share", `title="${esc((S.rw.help || {})["zero_sum.opponent_scale"] || "")}"`)}
+      ${rwInput(i, "zero_sum.opponent_scale", zs.opponent_scale, "How much to take off (1 = all)", `title="${esc((S.rw.help || {})["zero_sum.opponent_scale"] || "")}"`)}
     </div>` : ""}
     ${k.built ? builtEditorHTML(v, i) : ""}
     ${k.group ? `<div class="rw-sub"><span class="lead">Parts: pays only when every part is positive (an "and"). At least two.</span>
@@ -474,8 +499,6 @@ function rewardHTML(e, i, place) {
       <select class="field" style="width:auto;" id="rw-${i}-part-add" data-rw="${i}" data-k="parts.add" aria-label="Add a part"><option value="">+ add a part…</option>${partChoices.map(c => `<option value="${esc(c.name)}">${esc(c.title)}</option>`).join("")}</select>
     </div>` : ""}
     ${(e.problems || []).length ? `<div class="rw-problems" role="alert">${e.problems.map(p => `<span>${esc(p)}</span>`).join("")}</div>` : ""}
-    ${note && !S.rwNotesOpen[i] ? `<div class="notetext">${esc(note)}</div>` : ""}
-    ${S.rwNotesOpen[i] ? `<div class="notebox"><textarea class="field" id="rw-note-${i}" aria-label="Note for ${esc(k.title)}">${esc(draftOr(noteKey(i), note))}</textarea><div class="row"><button type="button" class="btn small primary" data-rwnotesave="${i}">Save note</button><button type="button" class="btn small" data-rwnoteclose="${i}">Close</button>${noteStateHTML(noteKey(i))}</div></div>` : ""}
   </section>`;
 }
 
@@ -488,12 +511,12 @@ function folderTag(label) {
 function zeroSumLine(r) {
   const e = ((S.rw && S.rw.rewards) || []).find(x => x.label === r.label);
   if (!e || !e.view.zero_sum || r.own_share == null) return "";
-  return `<span class="line" title="Zero-sum mixes in the teammates' and opponents' pay, so what the bots earn from it themselves can be larger or smaller than what it pays in the end.">Before zero-sum: ${pct(r.own_share)} (earns ${fmt(r.own_per_step)} a step)</span>`;
+  return `<span class="line" title="Zero-sum mixes in the teammates' and opponents' pay, so what the bots earn from it themselves can be larger or smaller than what it pays in the end.">Before zero-sum: ${pct(r.own_share)}</span>`;
 }
 function windowWords() { return "the last " + ((WINDOWS.find(w => w[0] === S.rwWindow) || [0, ""])[1] || "").toLowerCase().replace("last ", ""); }
 // How the two reward lists are sorted and filtered: view only. Kept in the browser's storage and in the
 // dashboard's preferences, as pywebview's private window forgets its storage when it closes.
-const RW_SORTS = [["share", "Share of reward"], ["fires", "How often it triggers"], ["raw", "Size before its weight"], ["az", "A–Z"]];
+const RW_SORTS = [["share", "Share of reward"], ["fires", "How often it happens"], ["raw", "Size before its weight"], ["az", "A–Z"]];
 const CONTINUOUS_RATE = 0.5;  // a reward the catalog does not mark "every step" counts as continuous above this
 const VIEW_KEY = "nitro.rewardView";
 function rwView() {
@@ -548,7 +571,7 @@ function arrange(list) {
 function viewControls(id) {
   const v = botView();
   return `<div class="rw-view"><label class="row" style="gap:6px;" for="${id}-sort">Sort by <select id="${id}-sort" class="field" data-rwsort="1">${RW_SORTS.map(([k, l]) => `<option value="${k}" ${rwView().sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    <label class="rw-opt" for="${id}-cont" title="Hides rewards marked &quot;every step&quot; (paid on every step, like speed toward the ball) and any other reward that fires on more than ${Math.round(CONTINUOUS_RATE * 100)}% of the steps. View only: training still pays them."><input id="${id}-cont" type="checkbox" data-rwcont="1" ${v.hideContinuous ? "checked" : ""}>Hide continuous rewards</label></div>`;
+    <label class="rw-opt" for="${id}-cont" title="Hides rewards paid on every step (like speed toward the ball) and any other reward that fires on more than ${Math.round(CONTINUOUS_RATE * 100)}% of the steps. View only: training still pays them."><input id="${id}-cont" type="checkbox" data-rwcont="1" ${v.hideContinuous ? "checked" : ""}>Hide continuous rewards</label></div>`;
 }
 function hiddenLine(view) {
   const n = view.hidden.length;
@@ -557,11 +580,24 @@ function hiddenLine(view) {
   const list = n && S.rwShowHidden ? `<div class="chips">${view.hidden.map(r => `<button type="button" class="chip" data-rwunhide="${esc(r.label)}" title="Show it again">${esc(rewardTitle(r.label))} ↺</button>`).join("")}<button type="button" class="chip" data-rwunhide="">Show all</button></div>` : "";
   return said || n ? `<div class="muted rw-hidden">${said}${button}${list}</div>` : "";
 }
-// How often a reward fires before its weight: in a minute of one car's play, with the share of steps when high.
+// How often what a reward pays for happens, in a minute of one car's play.
 function firesLine(r) {
   if (r.fires_per_minute == null) return "";
-  const x = r.fires_per_minute, share = r.fire_rate >= 0.1 ? ` (${pct(r.fire_rate)} of steps)` : "";
-  return `fires ${num(x, x >= 10 ? 0 : x >= 1 ? 1 : 2)} a minute${share}`;
+  if (r.fire_rate > 0.9) return "pays all the time";
+  const x = r.fires_per_minute;
+  return x > 0 ? `paid ${num(x, x >= 10 ? 0 : x >= 1 ? 1 : 2)} times a minute` : "never paid";
+}
+// What a reward pays and charges one car in a minute of play: together its share, so the rows compare. The exact
+// numbers on a pause of the mouse.
+function payWords(r) {
+  const scale = r.fire_rate ? r.fires_per_minute / r.fire_rate : r.paid_per_step ? r.paid_per_minute / r.paid_per_step : 0;  // decisions a minute
+  const net = r.paid_per_step * scale, all = Math.max((r.size_per_step || 0) * scale, Math.abs(net));
+  const n = x => x >= 10 ? num(x, 0) : x >= 1 ? num(x, 1) : num(x, 2);
+  const exact = `Pays ${fmt(r.paid_per_step)} on average at each of the bot's decisions${r.raw_per_step == null ? "" : `, ${fmt(r.raw_per_step)} before its weight`}`;
+  const words = !all ? "paid nothing" : Math.abs(net) < 1e-6 * all ? `one side wins what the other loses, ${n(all)} a minute`
+    : Math.abs(net) > 0.95 * all ? `${net > 0 ? "pays" : "charges"} ${n(Math.abs(net))} a minute`
+    : `pays ${n((all + net) / 2)} and charges ${n((all - net) / 2)} a minute`;
+  return `<span title="${esc(exact)}">${words}</span>`;
 }
 function hideButton(r) { return `<button type="button" class="iconbtn hide" data-rwhide="${esc(r.label)}" title="Hide from these lists (view only)" aria-label="Hide ${esc(rewardTitle(r.label))}">${ICON.eyeOff}</button>`; }
 function renderShares() {
@@ -572,23 +608,38 @@ function renderShares() {
   box.innerHTML = `<section class="card pad rw-panel">
     <div class="heading"><h3>What each reward pays</h3></div>
     <div class="seg" data-seg="rwwin">${WINDOWS.map(([s, l]) => `<button type="button" data-v="${s}" aria-pressed="${S.rwWindow === s}">${l}</button>`).join("")}</div>
-    <div class="muted" style="font-size:12.5px;">Each reward's share of all reward paid over ${esc(windowWords())} of training, by size (a penalty counts too), after zero-sum; a zero-sum reward also shows its share before it. One share that dominates, or shoots up, can mean the bot farms it instead of playing. "Fires" counts how often it pays before its weight, so a small weight does not hide how often it happens.</div>
-    ${all.length && (S.rw.changes || []).length ? '<div class="rw-say">Your waiting changes are not in these numbers yet.</div>' : ""}
-    ${alerts.map(a => `<div class="banner warn" style="font-size:13px;">${esc(a.text)}</div>`).join("")}
+    <div class="muted" style="font-size:12.5px;">How much of all the pay each reward made up over ${esc(windowWords())} of training (what a penalty takes counts too). One that towers over the rest may be farmed instead of played for.</div>
+    ${all.length && (S.rw.changes || []).length ? '<div class="rw-say">Your waiting changes are not in these numbers yet.</div>' : all.length && sh.older ? '<div class="rw-say" id="rw-older">These numbers are from before the last change to its settings. They follow once it trains with it.</div>' : ""}
+    ${alerts.map(a => `<div class="banner warn" style="font-size:13px;"><span>${esc(a.text)}</span>${ownPlayButton(a.label)}</div>`).join("")}
     ${all.length ? viewControls("rw-sh") : ""}
     ${all.length && sh.fires_note ? `<div class="muted" style="font-size:12px;">${esc(sh.fires_note)}</div>` : ""}
     ${all.length ? hiddenLine(view) : ""}
     ${ranked.length ? `<div class="shares">${ranked.map(r => {
         const trend = r.share_before == null ? "" : r.share > r.share_before * 1.25 + 0.01 ? '<span class="up" title="Up since the window before">▲</span>' : r.share < r.share_before * 0.8 - 0.01 ? '<span class="down" title="Down since the window before">▼</span>' : "";
-        const pays = r.paid_per_step, fires = firesLine(r);
+        const fires = firesLine(r);
         return `<div class="share hideable"><span class="n">${esc(rewardTitle(r.label))}</span><span class="pct num" title="${of}">${trend} ${pct(r.share)}</span>${hideButton(r)}
           <div class="bar${alerted(r.label) ? " warn" : ""}"><span style="width:${Math.max(1, Math.min(100, r.share * 100)).toFixed(1)}%"></span></div>
-          <span class="line">${folderTag(r.label)}${Math.abs(pays) < 1e-9 && r.size_per_step > 0 ? "evens out between the teams" : (pays >= 0 ? "pays " : "costs ") + fmt(Math.abs(pays)) + " a step"}${r.share_before != null ? " · was " + pct(r.share_before) : ""}${fires ? " · " + fires : ""}</span>${zeroSumLine(r)}</div>`;
+          <span class="line">${folderTag(r.label)}${payWords(r)}${r.share_before != null ? " · before: " + pct(r.share_before) : ""}${fires ? " · " + fires : ""}</span>${zeroSumLine(r)}${r.share >= 0.1 ? ownPlayButton(r.label) : ""}</div>`;
       }).join("")}</div>
       <div class="muted" style="font-size:12px;">Over ${num(sh.seconds, 0)} s of training (${steps(sh.agent_steps)} steps)${sh.updated ? ", updated " + esc(ago(sh.updated)) : ""}.</div>`
       : all.length ? `<div class="muted">Every reward is hidden.</div>` : `<div class="muted">${esc(sh.note || "No training yet.")}</div>`}
   </section>`;
 }
+// After a try: the weight that would bring a reward that towers over the rest down to a third, if the bot plays the same.
+function tameHTML(ranked) {
+  const top = [...ranked].sort((a, b) => b.share - a.share)[0], i = top ? S.rw.rewards.findIndex(e => e.label === top.label) : -1;
+  const v = i >= 0 && S.rw.rewards[i].view, weight = v && builtNumber(v.weight);
+  if (!v || top.share < 0.5 || top.share > 0.995 || typeof weight !== "number") return "";
+  const to = Number((weight * (1 - top.share) / top.share / 2).toPrecision(2));
+  return `<div class="rw-say">${esc(rewardTitle(top.label))} is ${pct(top.share)} of the pay. If it should lead less: at weight ${to} it would be about a third, if the bot plays the same. <button type="button" class="more" data-rwtame="${i}:${to}">Set ${to}</button></div>`;
+}
+on("click", t => {
+  if (!t.dataset.rwtame) return SKIP;
+  const [i, to] = t.dataset.rwtame.split(":").map(Number), e = S.rw.rewards[i];
+  if (!e) return;
+  e.view.weight = to;
+  return stageRewards().then(() => { if (S.tab === "rewards") jumpToReward(i); });
+});
 // The rewards tried on the frozen bot.
 async function loadTry() {
   const bot = S.bot;
@@ -616,12 +667,12 @@ function renderTry() {
   if (!box || !S.rwTry || S.rwTry.bot !== S.bot) return;
   const t = S.rwTry, r = t.result, b = S.data || {};
   const busy = b.status === "training" || b.status === "copying" || b.status === "starting";
-  const why = busy ? "Stop the bot first: it is running." : !b.saves ? (b.copy_first ? "Press Copy replays first: the check plays the copied bot." : "It has no save yet.") : "";
+  const why = busy ? "It is training. Press Stop and save first: nothing is lost, and it carries on from there afterwards." : !b.saves ? (b.copy_first ? "Press Copy replays first: the check plays the copied bot." : "It has no save yet.") : "";
   const all = r && r.ranked ? r.ranked : [], view = arrange(all), tried = view.rows;
   const counted = all.some(x => x.fires_per_minute != null);
   put(box, `<section class="card pad rw-panel">
     <div class="heading"><h3>Try these rewards</h3></div>
-    <div class="muted" style="font-size:12.5px;">The bot as last saved plays itself, learning nothing (both networks frozen), and this says what each reward above would pay it, waiting changes included. Balance the weights here before training. Nothing of the bot changes.</div>
+    <div class="muted" style="font-size:12.5px;">The bot plays itself for a moment, and you see what each reward here would pay it, waiting changes included. It learns nothing and nothing of it changes.</div>
     <div class="row">
       <select id="rw-try-steps" class="field" style="width:auto;" aria-label="How long to play" ${t.playing ? "disabled" : ""}>${TRY_STEPS.map(([v, l]) => `<option value="${v}" ${S.rwTrySteps === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <button type="button" class="btn primary small" data-act="rw-try" ${t.playing || why ? "disabled" : ""}>${t.playing ? "Playing…" + (t.progress != null ? " " + Math.round(t.progress * 100) + "%" : "") : "Try these rewards"}</button>
@@ -632,30 +683,38 @@ function renderTry() {
     ${r && t.changed && !t.playing ? `<div class="rw-say"><b>The rewards changed since this try.</b>${why ? "" : " Try again."}</div>` : ""}
     ${t.error && !t.playing ? troubleHTML(t, { bot: S.bot, key: S.bot + ":try" }) : ""}
     ${(r && r.alerts || []).map(a => `<div class="banner${a.level === "warning" ? " warn" : ""}" style="font-size:13px;"><span>${esc(a.text)}</span></div>`).join("")}
+    ${all.length && !t.playing && !t.changed ? tameHTML(all) : ""}
     ${all.length ? viewControls("rw-try") : ""}
-    ${all.length && !counted ? `<div class="muted" style="font-size:12px;">Trigger counts appear once the check is tried with this version of NitroLearn.</div>` : ""}
+    ${all.length && !counted ? `<div class="muted" style="font-size:12px;">How often each happens appears once the rewards are tried with this version of NitroLearn.</div>` : ""}
     ${all.length ? hiddenLine(view) : ""}
     ${tried.length ? `<div class="shares">${tried.map(x => `<div class="share hideable"><span class="n">${esc(rewardTitle(x.label))}</span><span class="pct num" title="${view.filtered ? "share of shown rewards" : "share of all reward paid"}">${pct(x.share)}</span>${hideButton(x)}
         <div class="bar"><span style="width:${Math.max(1, Math.min(100, x.share * 100)).toFixed(1)}%"></span></div>
-        <span class="line">${folderTag(x.label)}${Math.abs(x.paid_per_step) < 1e-9 && x.size_per_step > 0 ? "evens out between the teams" : (x.paid_per_step >= 0 ? "pays " : "costs ") + fmt(Math.abs(x.paid_per_step)) + " a step, " + fmt(Math.abs(x.paid_per_minute)) + " a minute"} · before its weight ${fmt(x.raw_per_step)} a step${firesLine(x) ? " · " + firesLine(x) : ""}</span></div>`).join("")}</div>` : all.length ? `<div class="muted">Every reward is hidden.</div>` : ""}
+        <span class="line">${folderTag(x.label)}${payWords(x)}${firesLine(x) ? " · " + firesLine(x) : ""}</span></div>`).join("")}</div>` : all.length ? `<div class="muted">Every reward is hidden.</div>` : ""}
     ${all.length ? `<div class="muted" style="font-size:12px;">${esc(r.bot)} as saved at ${steps(r.saved_steps)} steps, over ${steps(r.agent_steps)} steps (${num(r.minutes_of_play, 0)} minutes of one car's play), ${esc(ago(r.when))}.</div>` : ""}
   </section>`);
 }
 async function refreshShares() {
   if (S.view !== "bot" || S.tab !== "rewards" || !S.rw || !S.rw.rewards) return;
   const out = await call("reward_shares", S.bot, S.rwWindow);
-  if (!out.error && S.rw) { S.rw.shares = out; renderShares(); }
+  if (out.error || !S.rw) return;
+  S.rw.shares = out; renderShares();
+  // The cards' shares too, unless someone is at work in the list.
+  const list = $("#rw-list");
+  if (list && !list.contains(document.activeElement) && !S.rwMoveOpen && !rwDrag) renderRewardList();
 }
 function newView(k) {
-  const view = { name: k.name, known: true, enabled: true, weight: 1, zero_sum: null, params: {} };
+  const view = { name: k.name, known: true, enabled: true, weight: k.begins || 1, zero_sum: null, params: {} };
   (k.params || []).forEach(p => { view.params[p.path] = k.own ? null : p.default; });  // a reward of one's own: its defaults, unwritten
   if (k.group) view.parts = [];
   if (k.built) newBuiltView(view);
   return view;
 }
+// "1,5" as most of Europe writes it: 1.5. "1,500" stays, as it can mean a thousand and a half (rewards._number).
+function decimalDot(raw) { return typeof raw === "string" && /^\s*[-+]?(0,\d+|\d+,(\d{1,2}|\d{4,}))\s*$/.test(raw) ? raw.trim().replace(",", ".") : raw; }
 function rewardEdit(i, key, raw) {
   const e = S.rw.rewards[i];
   if (!e) return;
+  raw = decimalDot(raw);
   const v = e.view;
   if (key === "enabled") v.enabled = !!raw;
   else if (key === "weight") v.weight = raw;
@@ -681,6 +740,7 @@ function stageRewards() {
     if (seq !== rwSeq || S.bot !== bot || !S.rw || !S.rw.rewards) return;
     const out = await call("stage_rewards", bot, S.rw.rewards.map(e => ({ from: e.from, view: e.view })));
     if (seq !== rwSeq || S.bot !== bot) return;
+    if (out.file_changed && out.error) { S.rw = null; if (S.tab === "rewards") renderTab(); }  // its banner has the button
     if (out.error) return toast(out, true);
     Object.assign(S.rw, out);
     S.data.reward_changes = out.changes || [];
@@ -696,17 +756,17 @@ function addRewardModal() {
     <label class="search" style="max-width:none;"><span class="sr">Search the rewards</span>${ICON.search}<input id="rw-cat-q" class="field" type="search" placeholder="Search (boost, touch, aerial, …)"></label>
     <div class="seg" id="rw-cat-groups" role="group" aria-label="Which rewards to list"></div>
     <div class="catalog" id="rw-catalog"></div>
-    <div class="muted" style="font-size:12.5px;">"Trick moves" pay for one trick move each; "More rewards" are the others. Both come with NitroLearn. "Yours" are compiled in from your own Rust files (Resources page).</div>
-    <div class="foot"><button type="button" class="btn" data-close="1">Close</button></div>`);
+    <div class="muted" style="font-size:12.5px;">Rewards of your own, in Rust, are added on the Resources page.</div>
+    <div class="foot"><button type="button" class="btn" data-act="rw-python" title="Paste a reward you wrote for RLGym or GigaLearn, or choose its file">From code (RLGym, GigaLearn)…</button><button type="button" class="btn" data-close="1">Close</button></div>`);
   $(".modal").classList.add("wide");
   renderCatalog();
   $("#rw-cat-q").focus();
 }
 // Built in, then the rewards that come with NitroLearn (each file a family) in their two groups, then the
 // user's own files.
-const CATALOG_GROUPS = [["builtin", "Built in"], ["moves", "Trick moves (they come with NitroLearn)"], ["library", "More rewards (they come with NitroLearn)"], ["own", "Your own Rust files"]];
+const CATALOG_GROUPS = [["builtin", "Built in"], ["moves", "Trick moves"], ["library", "More rewards"], ["own", "Your own Rust files"]];
 function catalogGroup(k) { return !k.own || k.source === "example" ? "builtin" : k.source === "library" ? (k.trick_move ? "moves" : "library") : "own"; }
-function ownBadge(k) { return !k.own || k.source === "example" ? "" : k.source === "library" ? `<span class="badge new" title="${esc(k.file || "")}">${k.trick_move ? "trick move" : "comes with NitroLearn"} · ${esc(k.family || "")}</span>` : `<span class="badge new" title="${esc(k.file || "")}">yours</span>`; }
+function ownBadge(k) { return !k.own || k.source === "example" ? "" : k.source === "library" ? `<span class="badge codename" title="${esc(k.file || "")}">${esc(k.family || "")}</span>` : `<span class="badge new" title="${esc(k.file || "")}">yours</span>`; }
 // The rewards the search finds, in every group.
 function catalogKinds() { return ((S.rw && S.rw.catalog) || []).filter(k => rewardMatches(k, S.rwCatQuery)); }
 // The Add reward list and the row that picks one group of it, each with how many rewards the search finds.
@@ -726,23 +786,27 @@ function catalogHTML() {
   // A reward the bot has already: shown as Added, and picking it shows the bot's own (an "all of" group can
   // be added again with other parts).
   const added = k => !k.group && !k.repeatable && used.has(k.name);
-  const noted = k => !!k.more || (k.about || "").length > 150;
   const item = k => `<div class="catalog-item${added(k) ? " added" : ""}"><button type="button" class="catalog-pick" ${added(k) ? `data-rwjump="${esc(k.name)}" title="Already in this bot: show it"` : `data-rwadd="${esc(k.name)}" title="Add ${esc(k.title)}"`}>
-      <span class="row" style="gap:8px;"><b>${marked(k.title, q)}</b><span class="kind mono muted" style="font-size:11.5px;">${marked(k.name, q)}</span>${k.every_step ? '<span class="badge">every step</span>' : ""}${k.group ? '<span class="badge">group</span>' : ""}${ownBadge(k)}${added(k) ? '<span class="tag strong">✓ Added</span>' : used.has(k.name) ? '<span class="badge">in use</span>' : ""}</span>
+      <span class="row" style="gap:8px;"><b>${marked(k.title, q)}</b><span class="kind mono muted codename" style="font-size:11.5px;">${marked(k.name, q)}</span>${k.group ? '<span class="badge">group</span>' : ""}${ownBadge(k)}${added(k) ? '<span class="tag strong">✓ Added</span>' : used.has(k.name) ? '<span class="badge">in use</span>' : ""}</span>
       <span class="about${S.rwCatMore[k.name] ? " full" : ""}">${marked(k.about, q)}</span><span class="pick-word" aria-hidden="true">${added(k) ? "Show it in the list" : "+ Add to this bot"}</span></button>
-      <span class="links">${noted(k) ? `<button type="button" class="more" data-rwcatmore="${esc(k.name)}" aria-expanded="${!!S.rwCatMore[k.name]}">${S.rwCatMore[k.name] ? "Show less" : "See more"}</button>` : ""}<button type="button" class="more" data-rwcatnerd="${esc(k.name)}" aria-expanded="${!!S.rwCatNerd[k.name]}">${S.rwCatNerd[k.name] ? "Close the nerd explanation" : "Nerd explanation"}</button></span>
-      ${k.more && S.rwCatMore[k.name] ? `<div class="guide" style="max-width:none;">${guideHTML(k.more)}</div>` : ""}
-      ${S.rwCatNerd[k.name] ? rewardNerdHTML(k, newView(k)) : ""}</div>`;
-  const html = CATALOG_GROUPS.filter(([g]) => !chosen || g === chosen).map(([g, title]) => {
-    const list = kinds.filter(k => catalogGroup(k) === g);
+      <span class="links">${k.group || k.built ? "" : playButton(`data-rwcatplay="${esc(k.name)}"`, k.title)}<button type="button" class="more" data-rwcatmore="${esc(k.name)}" aria-expanded="${!!S.rwCatMore[k.name]}">${S.rwCatMore[k.name] ? "Less" : "More"}</button></span>
+      ${S.rwCatMore[k.name] ? `${paidWhen(k) ? `<div class="guide" style="max-width:none;">${guideHTML(paidWhen(k))}</div>` : ""}<div><button type="button" class="more" data-rwcatnerd="${esc(k.name)}" aria-expanded="${!!S.rwCatNerd[k.name]}">${S.rwCatNerd[k.name] ? "Hide the exact explanation" : "Exact explanation"}</button></div>${S.rwCatNerd[k.name] ? rewardNerdHTML(k, newView(k)) : ""}` : ""}</div>`;
+  // Searched by its name: those first, whatever group they are in.
+  const named = q.trim() && !chosen ? kinds.filter(k => matchRank(k, q) === 0) : [], first = named.length && named.length <= 8 ? named : [];
+  const best = first.length ? `<div class="catalog-head">Best matches <span class="muted">${first.length}</span></div>` + first.map(item).join("") : "";
+  const html = best + CATALOG_GROUPS.filter(([g]) => !chosen || g === chosen).map(([g, title]) => {
+    const list = kinds.filter(k => catalogGroup(k) === g && !first.includes(k));
     if (g === "library" || g === "moves") list.sort((a, b) => (a.family || "").localeCompare(b.family || "") || a.name.localeCompare(b.name));
     if (q.trim()) list.sort((a, b) => matchRank(a, q) - matchRank(b, q));
     return list.length ? `<div class="catalog-head">${esc(title)} <span class="muted">${list.length}</span></div>` + list.map(item).join("") : "";
   }).join("");
   const found = html + builtTemplatesHTML(q, chosen), note = searchNote(q);
-  return (note ? `<div class="rw-none"><span>${note}</span>${OWN_BUTTON}</div>` : "")
+  const teach = searchWords(q).some(w => TEACH_WORDS.test(w)) && !chosen ? `<div class="rw-none"><span>Want it to learn this? The rewards and the practice for it come with one choice.</span><button type="button" class="btn small primary" data-act="rw-teach">Teach it something</button></div>` : "";
+  return teach + (note ? `<div class="rw-none"><span>${note}</span>${OWN_BUTTON}</div>` : "")
     + (found || `<div class="rw-none"><span>Nothing by that name${chosen ? " here" : ""}.</span>${note ? "" : OWN_BUTTON}<button type="button" class="btn small" data-act="rw-cat-all">Show all</button></div>`);
 }
+// Words of what Teach it something offers (goals.py).
+const TEACH_WORDS = /^(flick|musty|mustie|aerial|dribbl|sav(e|ing)|shoot|shot|kickoff|pass|reset|land|recover)/;
 const OWN_BUTTON = '<button type="button" class="btn small strong" data-rwadd="built">Build your own (no code)</button>';
 // What to say of a search for something no ready reward pays for, or that is easiest to build.
 function searchNote(query) {
@@ -757,11 +821,12 @@ async function rewardSetModal() {
   if (out.error) return toast(out, true);
   const sets = (out.files || []).filter(f => f.kind === "rewards");
   // Grouped as the Add reward list: the two groups that come with NitroLearn, then added or saved.
-  const setGroups = [["Trick moves", s => s.built_in && s.trick_move], ["More reward sets", s => s.built_in && !s.trick_move], ["Added or saved", s => !s.built_in]];
-  const settingItem = s => `<div class="catalog-item" style="cursor:default;"><span class="row" style="gap:8px;"><b>${esc(s.title)}</b>${s.built_in ? `<span class="badge new">${s.trick_move ? "trick move · " : ""}comes with NitroLearn</span>` : ""}<span class="mono muted" style="font-size:11.5px;">${esc(s.path)}</span></span><span class="about">${esc(s.about)}</span>${(out.notes || {})["file:" + s.id] ? `<span class="notetext" style="margin-top:0;">${esc(out.notes["file:" + s.id])}</span>` : ""}${s.problem ? `<span class="about" style="color:var(--bad-text);">${esc(s.problem)}</span>` : `<span class="row"><button type="button" class="btn small strong" data-rwset="${esc(s.id)}" data-how="replace">Use these instead</button><button type="button" class="btn small" data-rwset="${esc(s.id)}" data-how="add">Add them to this bot's</button></span>`}</div>`;
+  const setGroups = [["For one move", s => s.built_in && s.trick_move], ["More sets", s => s.built_in && !s.trick_move], ["Added or saved", s => !s.built_in]];
+  const named = s => esc(s.about).replace(/\b[a-z]\w*_\w+\b/g, name => esc(kindOf(name).title));  // rewards by their titles
+  const settingItem = s => `<div class="catalog-item" style="cursor:default;"><span class="row" style="gap:8px;"><b>${esc(wordsOf(s.title))}</b><span class="mono muted codename" style="font-size:11.5px;">${esc(s.path)}</span></span><span class="about">${named(s)}</span>${(out.notes || {})["file:" + s.id] ? `<span class="notetext" style="margin-top:0;">${esc(out.notes["file:" + s.id])}</span>` : ""}${s.problem ? `<span class="about" style="color:var(--bad-text);">${esc(s.problem)}</span>` : `<span class="row"><button type="button" class="btn small strong" data-rwset="${esc(s.id)}" data-how="add">Add them to this bot's</button><button type="button" class="btn small" data-rwset="${esc(s.id)}" data-how="replace" title="Takes out every reward the bot has now, the goal's too">Use only these</button></span>`}</div>`;
   const setList = setGroups.map(([title, test]) => { const list = sets.filter(test); return list.length ? `<div class="catalog-head">${esc(title)} <span class="muted">${list.length}</span></div>` + list.map(settingItem).join("") : ""; }).join("");
   modal(`<h2 class="display">Load a reward set</h2>
-    <div class="muted">Reward sets are added on the Resources page, or saved from a bot here. Loading one is a change like any other: it waits for Apply.</div>
+    <div class="muted">Several rewards at once. To teach a move, Teach it something is quicker: it adds the practice games too. Sets of your own come from Save as a reward set or the Resources page. Everything waits for Apply.</div>
     <div class="catalog">${setList || '<div class="muted">No reward sets yet.</div>'}</div>
     <div class="foot"><button type="button" class="btn" data-close="1">Close</button></div>`);
   $(".modal").classList.add("wide");
@@ -784,13 +849,15 @@ async function useRewardSet(ident, how) {
   S.rw.rewards = list;
   forgetPlaces();
   await stageRewards(); renderRewards($("#tab"));
+  const goal = list.some(e => e.view.name === "goal"), hadGoal = (S.rw.original || []).some(v => v.name === "goal" && v.enabled !== false);
+  if (how === "replace" && hadGoal && !goal) toast("The Goal reward went with the others: this set teaches one move, not whole games. Add it back with + Add reward if the bot should go on playing to win.", true);
   const skipped = left.length ? ` Left out, as ${how === "replace" ? "the set lists them twice" : "this bot has them already"}: ${left.join(", ")}.` : "";
   toast((how === "replace" ? "Reward set loaded in place of the bot's rewards; Apply to keep it." : `Reward set added (${fresh} reward${fresh === 1 ? "" : "s"}); Apply to keep it.`) + skipped);
 }
 function saveSetModal() {
   modal(`<h2 class="display">Save as a reward set</h2>
     <label class="f">Name<span class="h">Saved in my-settings\\reward-sets, and listed on the Resources page.</span><input id="rs-name" class="field" type="text" autocomplete="off" value="${esc(S.bot)} rewards"></label>
-    <div class="muted" style="font-size:13px;">It saves the rewards as this tab shows them, waiting changes included.</div>
+    <div class="muted" style="font-size:13px;">One small file, for your other bots or for a friend. It holds the rewards as this tab shows them, waiting changes included.</div>
     <div class="foot"><button type="button" class="btn" data-close="1">Cancel</button><button type="button" class="btn primary" data-act="rw-save-go">Save</button></div>`);
 }
 
@@ -818,14 +885,27 @@ ACTIONS["rw-shares"] = () => {
   $("#rw-aside").scrollIntoView({ block: "start" });
 };
 ACTIONS["rw-guide"] = () => guideModal("How the reward options work", Object.entries((S.rw && S.rw.guide) || {}).map(([k, v]) => [GUIDE_NAMES[k] || k, v]));
+function rwToolsMenu(open) {
+  const menu = $("#rw-tools-menu"), button = $("[data-act=rw-tools]");
+  if (!menu || menu.hidden === !open) return;
+  menu.hidden = !open; button.setAttribute("aria-expanded", String(open));
+  if (open) menu.querySelector("button").focus();
+}
+ACTIONS["rw-history"] = () => showSetPage("~changes");
+ACTIONS["rw-tools"] = () => rwToolsMenu($("#rw-tools-menu").hidden);
+document.addEventListener("click", e => { if (!e.target.closest || !e.target.closest("[data-act=rw-tools]")) rwToolsMenu(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !($("#rw-tools-menu") || { hidden: true }).hidden) { rwToolsMenu(false); $("[data-act=rw-tools]").focus(); } });
 ACTIONS["rw-load"] = () => rewardSetModal();
+ACTIONS["rw-sets-folder"] = async () => { const out = await call("open_folder", "", "reward-sets"); if (out.error) toast(out, true); };
 ACTIONS["rw-save"] = () => saveSetModal();
 ACTIONS["rw-folder-new"] = () => folderModal("");
 ACTIONS["rw-folder-go"] = t => folderGo(t);
 ACTIONS["rw-save-go"] = async () => {
   const out = await call("save_reward_set", S.bot, $("#rs-name").value.trim(), S.rw.rewards.map(e => ({ from: e.from, view: e.view })));
   if (out.error) return toast(out, true);
-  closeModal(); return toast("Saved " + out.saved + ".");
+  modal(`<h2 class="display">Saved</h2><p>To give these rewards to a friend, send them this small file:</p><p class="mono" style="overflow-wrap:anywhere;">${esc(out.saved)}</p>
+    <p class="muted">Your friend puts it in with <b>Add a file…</b> on the Resources page. After that it is under More…, Load a reward set, on every bot's Rewards tab. You add a friend's file the same way.</p>
+    <div class="foot"><button type="button" class="btn" data-act="rw-sets-folder">Show the file</button><button type="button" class="btn primary" data-close="1">Done</button></div>`);
 };
 on("click", t => {
   if (t.dataset.rwset) return useRewardSet(t.dataset.rwset, t.dataset.how);
@@ -878,12 +958,6 @@ on("click", t => {
   if (t.dataset.rwcatgroup != null) { S.rwCatGroup = t.dataset.rwcatgroup; return renderCatalog(); }
   if (t.dataset.rwcatmore != null) { const n = t.dataset.rwcatmore, box = $("#rw-catalog"), top = box.scrollTop; S.rwCatMore[n] = !S.rwCatMore[n]; box.innerHTML = catalogHTML(); box.scrollTop = top; return; }
   if (t.dataset.rwcatnerd != null) { const n = t.dataset.rwcatnerd, box = $("#rw-catalog"), top = box.scrollTop; S.rwCatNerd[n] = !S.rwCatNerd[n]; box.innerHTML = catalogHTML(); box.scrollTop = top; return; }
-  if (t.dataset.rwnote != null) { S.rwNotesOpen[t.dataset.rwnote] = true; renderRewardList(); const ta = $("#rw-note-" + t.dataset.rwnote); if (ta) ta.focus(); return; }
-  if (t.dataset.rwnoteclose != null) { delete S.rwNotesOpen[t.dataset.rwnoteclose]; delete S.drafts[noteKey(+t.dataset.rwnoteclose)]; return renderRewardList(); }
-  if (t.dataset.rwnotesave != null) {
-    const i = +t.dataset.rwnotesave, ta = $("#rw-note-" + i);
-    return call("set_note", S.bot, noteKey(i), ta ? ta.value : "").then(out => { if (out.error) return toast(out, true); if (out.note) toast(out.note); S.data.notes = out.notes; delete S.rwNotesOpen[i]; delete S.drafts[noteKey(i)]; renderRewardList(); });
-  }
   if (t.dataset.rwpartdel) {
     const [i, j] = t.dataset.rwpartdel.split(":").map(Number), v = S.rw.rewards[i].view, was = v.parts;
     v.parts = was.filter((p, n) => n !== j);
@@ -899,7 +973,6 @@ on("change", el => {
   return SKIP;
 });
 on("input", el => {
-  if (el.id && el.id.startsWith("rw-note-")) { const key = noteKey(+el.id.slice(8)); S.drafts[key] = el.value; autosaveNote(key, el.value); }
   if (el.id === "rw-search") { S.rwQuery = el.value; renderRewardList(); }
   if (el.id === "rw-cat-q") { S.rwCatQuery = el.value; renderCatalog(); }
 });

@@ -47,6 +47,8 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 
+from nitro import swap
+
 REPO = "AverageCoderx/NitroLearn"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 ARCHIVE = f"https://github.com/{REPO}/archive/refs/tags/v{{version}}.zip"
@@ -579,89 +581,67 @@ def same_content(one: bytes, other: bytes) -> bool:
     return one.replace(b"\r\n", b"\n") == other.replace(b"\r\n", b"\n")
 
 
-def _write(target: Path, source: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".update-part")
-    shutil.copyfile(source, part)
-    with contextlib.suppress(OSError):
-        shutil.copymode(source, part)
-    os.replace(part, target)
-
-
 def copy_release(root: Path, new: Path, old: Path | None, backup: Path, say: Say = print) -> Copied:
-    """Copies the release's files (`new`) over `root`, and removes the old release's (`old`) files that the
-    new one no longer has. The user's paths (`Kept`) are left alone. A file that differs from the old
-    release (or from the new one when the old one is not at hand) is the user's change: it is copied into
-    `backup` first. Text files are compared without regard to line endings (`same_content`), and one that
-    differs from the new release only in them is left as it is. Without `old` nothing is removed."""
+    """Puts the release's files (`new`) in place in `root` and removes the old release's (`old`) files that
+    the new one no longer has, all at once (`nitro.swap`: an OSError means that nothing changed). The user's
+    paths (`Kept`) are left alone. A file that differs from the old release (or from the new one when the old
+    one is not at hand) is the user's change: it is copied into `backup` first. Text files are compared
+    without regard to line endings (`same_content`), and one that differs from the new release only in them is
+    left as it is. Without `old` nothing is removed."""
     kept = Kept.read(root / ".gitignore", new / ".gitignore")
     out = Copied(backup=str(backup))
 
-    def copy(file: Path) -> None:
+    def keep_changed(rel: str, theirs: Path | None) -> None:
+        """Copies `rel` into the backup when it is not as the old release has it (`theirs`)."""
+        if (
+            theirs is None
+            or not theirs.is_file()
+            or not same_content(theirs.read_bytes(), (root / rel).read_bytes())
+        ):
+            saved = backup / rel
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / rel, saved)
+            out.replaced.append(rel)
+
+    files: list[str] = []
+    # The file that says the folder's version (Cargo.toml) goes last.
+    version = new / "Cargo.toml"
+    for file in sorted((p for p in new.rglob("*") if p.is_file()), key=lambda p: (p == version, p)):
         rel = file.relative_to(new).as_posix()
+        target = root / rel
         if kept.covers(rel):
             out.kept.append(rel)
-            return
-        target = root / rel
-        if target.is_dir() or any(parent.is_file() for parent in target.parents if root in parent.parents):
+        elif target.is_dir() or any(parent.is_file() for parent in target.parents if root in parent.parents):
             out.kept.append(rel)  # a file or folder of the user's stands where the release has one
-            return
-        if target.is_file():
-            current = target.read_bytes()
-            if same_content(current, file.read_bytes()):
-                return
-            base = None if old is None else old / rel
-            if base is None or not base.is_file() or not same_content(base.read_bytes(), current):
-                saved = backup / rel
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, saved)
-                out.replaced.append(rel)
-            out.changed.append(rel)
-        else:
+        elif not target.is_file():
             out.added.append(rel)
-        _write(target, file)
-
-    # The file that says the folder's version (Cargo.toml) goes last, after the removals: an update stopped
-    # part way leaves the folder at its old version, so the next update finishes it.
-    version = new / "Cargo.toml"
-    for file in sorted(path for path in new.rglob("*") if path.is_file() and path != version):
-        copy(file)
-    if old is not None:
-        remove_dropped(root, new, old, kept, backup, out)
-    if version.is_file():
-        copy(version)
+            files.append(rel)
+        elif not same_content(target.read_bytes(), file.read_bytes()):
+            keep_changed(rel, None if old is None else old / rel)
+            out.changed.append(rel)
+            files.append(rel)
+    dropped = [] if old is None else _dropped(root, new, old, kept)
+    for rel in dropped:
+        assert old is not None
+        keep_changed(rel, old / rel)
+    out.removed = swap.swap(root, new, files, dropped)
     gone = f"removed {len(out.removed)} the new version no longer has" if out.removed else "removed none"
     say(f"Copied {len(out.changed)} changed and {len(out.added)} new files; {gone}.")
     return out
 
 
-def remove_dropped(root: Path, new: Path, old: Path, kept: Kept, backup: Path, out: Copied) -> None:
-    """Removes from `root` the files the old release shipped and the new one does not (names compared
-    without regard to case, as Windows does), never the user's paths; a removed file the user had changed
-    is copied into `backup` first. Folders left empty by it go too."""
+def _dropped(root: Path, new: Path, old: Path, kept: Kept) -> list[str]:
+    """The files in `root` that the old release shipped and the new one does not (names compared without
+    regard to case, as Windows does), never the user's paths."""
     shipped = {path.relative_to(new).as_posix().lower() for path in new.rglob("*") if path.is_file()}
+    found = []
     for file in sorted(path for path in old.rglob("*") if path.is_file()):
         rel = file.relative_to(old).as_posix()
         target = root / rel
         if rel.lower() in shipped or kept.covers(rel) or target.is_symlink() or not target.is_file():
             continue
-        try:
-            if not same_content(target.read_bytes(), file.read_bytes()):
-                saved = backup / rel
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, saved)
-                out.replaced.append(rel)
-            target.unlink()
-        except OSError:
-            continue  # in use: it stays, as before
-        out.removed.append(rel)
-        for folder in target.parents:
-            if folder == root or root not in folder.parents:
-                break
-            try:
-                folder.rmdir()  # only an empty one
-            except OSError:
-                break
+        found.append(rel)
+    return found
 
 
 INSTALLED_BUT = 2  # tools/install_steps.py's CHECK_FAILED
@@ -712,46 +692,65 @@ def update_files(
         return copy_release(root, new, old, root / REPLACED / installed, say)
     except OSError as err:
         where = Path(err.filename).name if err.filename else "a file"
-        what = (
-            "the disk is full. Free some space" if full(err) else f"{where} could not be written. Close any "
-        )
-        what += "" if full(err) else "program that may be using it (an editor, for example)"
-        raise UpdateError(
-            f"The update stopped part way: {what}, then update again: that finishes it. Your bots and "
-            "settings were not touched.",
-            str(err),
-        ) from None
+        if swap.cut_short(root):
+            raise UpdateError(
+                f"The update stopped part way: another program (an antivirus, an editor) holds {where}. "
+                "Restart the PC, then open NitroLearn: it finishes the update by itself. Your bots are safe.",
+                str(err),
+            ) from None
+        held = f"Another program (an antivirus, an editor) holds {where}. {SAFE} Close it, then update again."
+        why = f"The disk is full. {SAFE} Free some space, then update again." if full(err) else held
+        raise UpdateError(why, str(err)) from None
     finally:
-        for folder in (work / "new", work / "old"):
+        for folder in (work / "old",) if swap.cut_short(root) else (work / "new", work / "old"):
             shutil.rmtree(folder, ignore_errors=True)
 
 
 # ---------- Windows' Apps list ----------
 
-# NitroLearn-Setup's own entry in Windows' Apps list (installer/NitroLearn.iss: its AppId, with "_is1").
-APPS_LIST_KEY = (
-    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C1E5A42-3B7D-4F2A-9E61-6D0B7C2F4A19}_is1"
-)
+# NitroLearn-Setup's own entries in Windows' Apps list (installer/NitroLearn.iss, EntryId): its AppIdentity,
+# for a second folder with a mark after it, then "_is1".
+APPS_LIST = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+APPS_LIST_ENTRY = "{8C1E5A42-3B7D-4F2A-9E61-6D0B7C2F4A19}"
 
 
 def show_version_in_apps_list(root: Path, version: str, registry: Any = None) -> bool:
     """Windows, after an update of a folder NitroLearn-Setup installed: the version Windows' Apps list shows
-    follows (DisplayVersion in Setup's own per-user entry, only when that entry is for this folder). True
-    when it was changed."""
+    follows (DisplayVersion in Setup's own per-user entry for this folder; another folder's is left alone).
+    True when it was changed."""
     if registry is None:
         if not WINDOWS:
             return False
         import winreg as registry
     try:
-        access = registry.KEY_QUERY_VALUE | registry.KEY_SET_VALUE
-        with registry.OpenKey(registry.HKEY_CURRENT_USER, APPS_LIST_KEY, 0, access) as key:
-            location = str(registry.QueryValueEx(key, "InstallLocation")[0])
-            if _same_folder(location, str(root)):
-                registry.SetValueEx(key, "DisplayVersion", 0, registry.REG_SZ, version)
-                return True
+        with registry.OpenKey(registry.HKEY_CURRENT_USER, APPS_LIST) as listed:
+            names = [registry.EnumKey(listed, i) for i in range(registry.QueryInfoKey(listed)[0])]
     except OSError:
-        pass
-    return False
+        return False
+    access = registry.KEY_QUERY_VALUE | registry.KEY_SET_VALUE
+    changed = False
+    for name in names:
+        if not (name.startswith(APPS_LIST_ENTRY) and name.endswith("_is1")):
+            continue
+        try:
+            with registry.OpenKey(registry.HKEY_CURRENT_USER, f"{APPS_LIST}\\{name}", 0, access) as key:
+                location = str(registry.QueryValueEx(key, "InstallLocation")[0])
+                if _same_folder(location, str(root)):
+                    registry.SetValueEx(key, "DisplayVersion", 0, registry.REG_SZ, version)
+                    changed = True
+        except OSError:
+            continue
+    return changed
+
+
+def compile_code(root: Path) -> None:
+    """Has Python prepare NitroLearn's files (its `__pycache__`), so the first start of the new version need
+    not. Files that did not change are skipped; when it fails, that start does it as before."""
+    code = root / "python" / "nitro"
+    if code.is_dir():
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            words = [sys.executable, "-m", "compileall", "-q", str(code)]
+            subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
 
 
 def _same_folder(one: str, other: str) -> bool:
@@ -974,6 +973,7 @@ def command(
     except UpdateError as err:
         return stopped(err)
     show_version_in_apps_list(root, done.new)
+    compile_code(root)
     mode = installer or ("window" if WINDOWS else "now")
     data: dict[str, object] = {"old": done.old, "new": done.new, "how": done.how, **asdict(done.copied)}
     steps = installer_command(root, dev=developer_install())
@@ -991,8 +991,8 @@ def command(
         lambda cmd, cwd: subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL).returncode
     )
     code = runner(steps, root)
-    found = code == INSTALLED_BUT  # it is installed; its final check found something
-    if code != 0 and not found:
+    to_fix = code == INSTALLED_BUT  # it is installed; its final check found something
+    if code != 0 and not to_fix:
         say(
             f"NitroLearn {done.new} is here, but its last step did not finish. Your bots are safe. In "
             "NitroLearn, press Check this PC, then Repair NitroLearn."
@@ -1000,7 +1000,7 @@ def command(
         keep({**data, "installer": "failed"})
         return 1
     say(f"Updated from {done.old} to {done.new}. Close NitroLearn and open it again to use it.")
-    if found:
+    if to_fix:
         say("The final check found something to fix: press Check this PC.")
     keep({**data, "installer": "done"})
     return 0

@@ -129,6 +129,7 @@ def test_the_dashboard_scores_a_chosen_game_and_opens_it_with_the_chart(
             tab = opened(browser, Bridge(api), problems)
             tab.click("#main [data-bot=my-bot]")
             tab.click("[data-act=watch]")
+            tab.click("details.watch-part > summary")
             tab.click("[data-act=watch-score]")
             tab.wait_for_function(f"{STARTED} && NV.rewards.state.ready", timeout=180_000)
             assert tab.evaluate("NV.rec.title") == f"{game.name} scored with my-bot's rewards"
@@ -136,6 +137,7 @@ def test_the_dashboard_scores_a_chosen_game_and_opens_it_with_the_chart(
             tab.keyboard.press("Escape")
             tab.wait_for_function("window.NV === null")
             tab.click("[data-act=watch]")
+            tab.click("details.watch-part > summary")
             tab.wait_for_selector("[data-rec=scored]")
             assert "Last scored:" in tab.text_content(".modal")
         finally:

@@ -94,6 +94,24 @@ def test_the_run_is_found_by_name_or_path_and_its_save_by_steps(tmp_path: Path) 
         find_source(StartFromConfig(run="two"), runs)
 
 
+def test_a_save_that_newer_ones_pushed_out_is_replaced_by_the_next(tmp_path: Path) -> None:
+    """A new bot named its source's newest save; the source trained on, and the new bot could never start."""
+    saved_run(tmp_path, "one", config(), (100, 200, 300))
+    runs = tmp_path / "runs"
+    folder = RunFolder(runs / "one")
+    shutil.rmtree(folder.checkpoints / f"{100:012d}")
+    found = find_source(StartFromConfig(run="one", at=100), runs)
+    assert found is not None and found.state["agent_steps"] == 200
+    assert found.label == "one at 200 agent steps (newer saves pushed out the one at 100: this is the next)"
+    with pytest.raises(TransferError, match="no save at 150 agent steps"):  # never one: a slip, said
+        find_source(StartFromConfig(run="one", at=150), runs)
+    (folder.root / "timeline.jsonl").unlink()  # a bot of an older version: its charts know the step
+    with pytest.raises(TransferError, match="no save at 100 agent steps"):
+        find_source(StartFromConfig(run="one", at=100), runs)
+    folder.metrics.write_text("agent_steps,iteration\n100,1\n200,2\n", encoding="utf-8")
+    assert find_source(StartFromConfig(run="one", at=100), runs).state["agent_steps"] == 200  # type: ignore[union-attr]
+
+
 def source_of(settings: NitroConfig, seed: int = 1) -> tuple[Source, Learner]:
     trained = learner(settings, seed)
     trained.reward_scaler.moments.count.fill_(1.0)
@@ -229,7 +247,7 @@ def test_train_from_a_smaller_bot_says_what_matching_does_with_the_value_network
 ) -> None:
     from nitro import cli
 
-    monkeypatch.setattr(cli, "_run", lambda *_: 0)  # everything up to the training itself
+    monkeypatch.setattr(cli, "_run", lambda *_, **__: 0)  # everything up to the training itself
     saved_run(tmp_path, "older", config(), (100,), actions=90)
     settings = tmp_path / "bigger.toml"
 
@@ -282,7 +300,9 @@ def test_a_run_from_a_smaller_bot_reads_its_corrected_settings_file_again(
     from nitro import cli
 
     started: list[NitroConfig] = []
-    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)  # stops before a save
+    monkeypatch.setattr(
+        cli, "_run", lambda config, *_, **__: started.append(config) or 1
+    )  # stops before a save
     saved_run(tmp_path, "older", config(), (100, 200), actions=90)
     runs, file = tmp_path / "runs", tmp_path / "my own" / "bigger.toml"
     file.parent.mkdir()
@@ -340,7 +360,7 @@ def test_the_command_a_changed_run_is_given_starts_from_the_bot_its_file_names_n
     from nitro import cli
 
     started: list[NitroConfig] = []
-    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)
+    monkeypatch.setattr(cli, "_run", lambda config, *_, **__: started.append(config) or 1)
     for name in ("older", "other"):
         saved_run(tmp_path, name, config(), (100, 200), actions=90)
     runs, file = tmp_path / "runs", tmp_path / "mine.toml"
@@ -389,7 +409,7 @@ def test_an_update_of_a_starter_reaches_a_run_from_a_smaller_bot_without_its_lay
     from nitro import cli
 
     started: list[NitroConfig] = []
-    monkeypatch.setattr(cli, "_run", lambda config, *_: started.append(config) or 1)
+    monkeypatch.setattr(cli, "_run", lambda config, *_, **__: started.append(config) or 1)
     monkeypatch.setattr("nitro.runs.PROJECT", tmp_path)
     saved_run(tmp_path, "older", config(), (100,), actions=90)
     preset = tmp_path / "configs" / "presets" / "starter.toml"

@@ -1,23 +1,36 @@
 # Bringing a GigaLearn bot over
 If you trained a bot with GigaLearn, NitroLearn can take it over so it keeps training here as the same bot,
-not a new one copied from it. Press **+ New bot**, then **From a GigaLearn bot**. Choose the bot's
-saves (its checkpoints folder) and its project folder (the one with your main `.cpp` file), press **Check
-what comes over** to see the report, give it a name, and press **Make the bot**. When it is made you can start
-training it straight away.
+not a new one copied from it:
+
+1. Press **+ New bot**, then **Bring a bot over**.
+2. Choose the folder of your GigaLearn project. NitroLearn finds its saves and its code by itself. If the folder
+   holds several bots, the one trained last is taken; pick another in the list.
+3. Read what comes over, then press **Next** and **Make the bot**.
+
+Your old bot stays where it is, unchanged.
 
 What comes over: the networks with their trained weights and Adam's running averages, what the bot sees
 (GigaLearn's `AdvancedObs`, `DefaultObs`, or the community `AdvancedObsPadderGGL`), its actions and their
 masks, its rewards with their weights, its learning settings and how its rewards were scaled, starting at the
 step count GigaLearn had reached. It acts with the lowest action delay (1 tick), with which a bot reacts
 fastest in a real game, whatever delay it was trained with. Before anything is written, NitroLearn plays a few
-short games and checks that the new bot chooses exactly as the GigaLearn bot does ("Parity check PASSED"); if
-it does not, nothing is made.
+short games and checks that the new bot chooses exactly as the GigaLearn bot does; if it does not, nothing is
+made.
 
-The report says what came over exactly, what is close but not quite the same, and what you have to port by
-hand: rewards, observations or action parsers you wrote yourself in C++ (with the file and line where they
-are), and GigaLearn's shot, save and assist rewards, which need game events NitroLearn's simulator does not
-have. A bot with its own observation or action parser, or with sigmoid networks, cannot be brought over: the
-import says so and writes nothing. The report is kept in the bot's folder as `imported.txt`.
+## Your own rewards come with it
+Rewards you wrote yourself in C++ are read line by line and turned into rewards NitroLearn can pay at full speed.
+There is nothing to build, and you can open and change them in the bot's **Rewards** tab. NitroLearn checks each
+one: it plays a few short games and compares, at a few thousand moments, what your code pays with what the new
+reward pays. A reward that would pay something else is left out, and the report says which.
+
+Some things have no match here. The report then gives the reward, its file and its line, and the reason: what the
+players pressed (`prevAction`), each boost pad on its own, GigaLearn's shot, save, assist and pass detection,
+`GetAllRewards`, `while` loops and small functions written inside a formula. The bot trains without those
+rewards, so read that part of the report first.
+
+## What cannot come over
+A bot with its own observation or action parser, or with sigmoid networks, cannot be brought over: the import
+says so and writes nothing. The report is kept in the bot's folder as `imported.txt`.
 
 ## Your settings under their names here
 The import does all of this for you. The table is for typing your old numbers into a new bot by hand. The

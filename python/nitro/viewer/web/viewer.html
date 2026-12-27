@@ -47,15 +47,68 @@
     for (let waited = 0; !poll() && waited < 10000; waited += 100) await new Promise((done) => setTimeout(done, 100));
     if (!poll()) return notice("This game can only be watched live in NitroLearn. Open NitroLearn, then press Watch it play and Watch live.");
     options.live = (cursor) => window.pywebview.api.viewer_poll(cursor);
+    // Its window cannot download: a saved clip goes through the bridge too.
+    const api = window.pywebview.api;
+    if (api.clip_open) options.clip = { open: (name) => api.clip_open(name), write: (id, piece) => api.clip_write(id, piece),
+      close: (id, keep) => api.clip_close(id, keep), show: (id) => api.clip_show(id) };
     // A live game's scene is built once its first frames are here: the first picture is due from then.
     NV.on("building", () => guard.arm());
   } else {
     guard.arm();
   }
+  if (data.film) return filming(data, options);
   NV.on("drawn", () => guard.started());
   // The page is shown once before the work of starting the view begins.
   await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
   await NV.start(data, options);
+  // The small window that films a clip for the app (nitro.viewer.film): it shows how far it is, and no game.
+  async function filming(data, options) {
+    guard.settle();
+    const cover = document.createElement("div");
+    cover.className = "nv-film";
+    cover.innerHTML = '<div class="nv-menu-title">Making your clip</div><div class="nv-clip-bar"><i></i></div>' +
+      '<p role="status">Getting ready…</p><button type="button" class="nv-tool">Cancel</button>';
+    host.append(cover);
+    const [, bar, note, stop] = cover.children;
+    const bridge = () => window.pywebview && window.pywebview.api && window.pywebview.api.film_said && window.pywebview.api;
+    for (let waited = 0; !bridge() && waited < 30000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+    const api = bridge();
+    if (!api) return (note.textContent = "This page belongs to NitroLearn. Save the clip from there.");
+    let given = false;
+    const give = () => (given = true);
+    stop.addEventListener("click", give);
+    try {
+      await api.film_said(0);
+      NV.store = { load: () => ({ ...data.film.prefs }), save: () => {} };
+      await NV.start(data, options);
+      let told = 0;
+      const video = await NV.clip.make(data.film, (share) => {
+        bar.firstChild.style.width = `${Math.round(share * 100)}%`;
+        note.textContent = `${Math.round(share * 100)}% done. You can go on using NitroLearn; keep this window open.`;
+        if (performance.now() - told > 300) {
+          told = performance.now();
+          api.film_said(share).then((answer) => answer.stop && give());
+        }
+        return !given;
+      });
+      if (!video) return await api.film_cancel();
+      const PIECE = 384 * 1024;
+      for (let at = 0; at < video.size; at += PIECE) {
+        const text = await new Promise((done, fail) => {
+          const reader = new FileReader();
+          reader.onload = () => done(String(reader.result).split(",")[1] || "");
+          reader.onerror = () => fail(reader.error);
+          reader.readAsDataURL(video.slice(at, at + PIECE));
+        });
+        const answer = await api.film_write(text);
+        if (answer && answer.error) throw new Error(answer.error);
+      }
+      note.textContent = "Saved.";
+      await api.film_end("");
+    } catch (error) {
+      await api.film_end((error && error.message) || String(error));
+    }
+  }
 })().catch((error) => window.NV_GUARD.fail(error));
 </script>
 </body>

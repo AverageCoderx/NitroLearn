@@ -373,10 +373,12 @@ def test_the_start_log_has_no_user_name(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
 def test_the_shortcuts_command_is_watched_and_a_console_start_is_not(tmp_path: Path) -> None:
     """`python -m nitro dashboard` with no window parts, as a real process: silent with no stderr (pythonw's
-    way) but for the log, and in a console as it always was."""
+    way) but for the log, and in a console as it always was. Its error box is left out: on Windows it would
+    wait for a click."""
     runs = tmp_path / "runs"
     code = (
-        "import runpy, sys; sys.modules['webview'] = None; "
+        "import runpy, sys; from nitro import windowless; windowless._user32 = None; "
+        "sys.modules['webview'] = None; "
         "sys.argv = ['nitro', 'dashboard', '--runs', {!r}]; {}runpy.run_module('nitro', run_name='__main__')"
     )
     log = runs / windowless.LOG
@@ -710,4 +712,5 @@ def test_a_pc_without_webview2_is_told_before_an_empty_window(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setitem(sys.modules, "webview", fake_webview(calls))
     monkeypatch.setattr(winapp, "goes_for_webview2", lambda: True)
+    monkeypatch.setattr(winapp, "_try_lock", lambda fd: True)  # the lock of this name's system is not here
     assert app.run(ROOT, tmp_path / "runs") == 0 and calls == [], "gone to get it: no window"

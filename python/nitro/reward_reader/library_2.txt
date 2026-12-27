@@ -1,0 +1,188 @@
+# RLGym 2's own rewards (rlgym-rocket-league and rlgym-tools; Apache-2.0, see nitro/rlgym_reference/NOTICE.md),
+# written again here as short as the reader needs them. Read as text, never run.
+import math
+
+import numpy as np
+
+from rlgym.rocket_league.common_values import *
+
+
+class RewardFunction:
+    def reset(self, agents, initial_state, shared_info):
+        pass
+
+
+class TouchReward(RewardFunction):
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        return {agent: 1.0 if state.cars[agent].ball_touches > 0 else 0.0 for agent in agents}
+
+
+class GoalReward(RewardFunction):
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        return {agent: self._get_reward(agent, state) for agent in agents}
+
+    def _get_reward(self, agent, state):
+        if state.goal_scored:
+            return 1 if state.scoring_team == state.cars[agent].team_num else -1
+        return 0
+
+
+class CombinedReward(RewardFunction):
+    def __init__(self, *rewards_and_weights):
+        pairs = [v if isinstance(v, tuple) else (v, 1.0) for v in rewards_and_weights]
+        self.reward_fns = [p[0] for p in pairs]
+        self.weights = [p[1] for p in pairs]
+
+    def reset(self, agents, initial_state, shared_info):
+        for reward_fn in self.reward_fns:
+            reward_fn.reset(agents, initial_state, shared_info)
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        combined = {agent: 0.0 for agent in agents}
+        for reward_fn, weight in zip(self.reward_fns, self.weights):
+            rewards = reward_fn.get_rewards(agents, state, is_terminated, is_truncated, shared_info)
+            for agent in agents:
+                combined[agent] += rewards[agent] * weight
+        return combined
+
+
+class AdvancedTouchReward(RewardFunction):
+    def __init__(self, touch_reward=1.0, acceleration_reward=0.0, use_touch_count=True):
+        self.touch_reward = touch_reward
+        self.acceleration_reward = acceleration_reward
+        self.prev_ball = None
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_ball = initial_state.ball
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        rewards = {agent: 0 for agent in agents}
+        for agent in agents:
+            if state.cars[agent].ball_touches > 0:
+                change = np.linalg.norm(state.ball.linear_velocity - self.prev_ball.linear_velocity)
+                rewards[agent] = self.touch_reward + change / BALL_MAX_SPEED * self.acceleration_reward
+        self.prev_ball = state.ball
+        return rewards
+
+
+class VelocityPlayerToBallReward(RewardFunction):
+    def __init__(self, include_negative_values=True):
+        self.include_negative_values = include_negative_values
+        self.prev_state = None
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_state = initial_state
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        dt = (state.tick_count - self.prev_state.tick_count) / TICKS_PER_SECOND
+        rewards = {}
+        for agent in agents:
+            car = state.cars[agent].physics
+            car_to_ball = state.ball.position - car.position
+            car_to_ball = car_to_ball / np.linalg.norm(car_to_ball)
+            reward = np.dot(car_to_ball, car.linear_velocity) / CAR_MAX_SPEED * dt
+            rewards[agent] = reward if self.include_negative_values else max(0, reward)
+        self.prev_state = state
+        return rewards
+
+
+class BoostKeepReward(RewardFunction):
+    def __init__(self, reward_per_second=1.0, activation_fn=lambda x: math.sqrt(0.01 * x)):
+        self.reward_per_tick = reward_per_second / TICKS_PER_SECOND
+        self.activation_fn = activation_fn
+        self.prev_ticks = None
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_ticks = initial_state.tick_count
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        mul = self.reward_per_tick * (state.tick_count - self.prev_ticks)
+        rewards = {agent: self.activation_fn(state.cars[agent].boost_amount) * mul for agent in agents}
+        self.prev_ticks = state.tick_count
+        return rewards
+
+
+class BoostChangeReward(RewardFunction):
+    def __init__(self, gain_weight=1.0, lose_weight=1.0, activation_fn=lambda x: math.sqrt(0.01 * x)):
+        self.gain_weight = gain_weight
+        self.lose_weight = lose_weight
+        self.activation_fn = activation_fn
+        self.prev_values = None
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_values = {a: self.activation_fn(initial_state.cars[a].boost_amount) for a in agents}
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        rewards = {}
+        for agent in agents:
+            value = self.activation_fn(state.cars[agent].boost_amount)
+            delta = value - self.prev_values[agent]
+            rewards[agent] = delta * self.gain_weight if delta > 0 else delta * self.lose_weight
+            self.prev_values[agent] = value
+        return rewards
+
+
+class WavedashReward(RewardFunction):
+    def __init__(self, scale_by_acceleration=True):
+        self.scale_by_acceleration = scale_by_acceleration
+        self.prev_state = None
+        self.prev_acceleration = None
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_state = initial_state
+        self.prev_acceleration = {agent: 0 for agent in agents}
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        rewards = {}
+        for agent in agents:
+            car, prev_car = state.cars[agent], self.prev_state.cars[agent]
+            wavedash = (car.on_ground and not prev_car.on_ground) and (
+                car.is_flipping or prev_car.is_flipping
+            )
+            rewards[agent] = 0
+            if not self.scale_by_acceleration:
+                rewards[agent] = 1 if wavedash else 0
+                continue
+            if car.is_flipping and not prev_car.is_flipping:
+                self.prev_acceleration[agent] = np.linalg.norm(
+                    car.physics.linear_velocity - prev_car.physics.linear_velocity
+                )
+            if wavedash:
+                rewards[agent] = self.prev_acceleration[agent] / CAR_MAX_SPEED
+                self.prev_acceleration[agent] = 0
+            elif not car.is_flipping:
+                self.prev_acceleration[agent] = 0
+        self.prev_state = state
+        return rewards
+
+
+class FlipResetReward(RewardFunction):
+    def __init__(self, obtain_flip_weight=1.0, hit_ball_weight=1.0):
+        self.obtain_flip_weight = obtain_flip_weight
+        self.hit_ball_weight = hit_ball_weight
+
+    def reset(self, agents, initial_state, shared_info):
+        self.prev_state = initial_state
+        self.has_reset = set()
+        self.has_flipped = set()
+
+    def get_rewards(self, agents, state, is_terminated, is_truncated, shared_info):
+        rewards = {k: 0.0 for k in agents}
+        for agent in agents:
+            car = state.cars[agent]
+            if car.ball_touches > 0 and car.has_flip and not self.prev_state.cars[agent].has_flip:
+                car_ball = state.ball.position - car.physics.position
+                if np.dot(-car.physics.up, car_ball / np.linalg.norm(car_ball)) > 0.5**0.5:
+                    self.has_reset.add(agent)
+                    rewards[agent] = self.obtain_flip_weight
+            elif car.on_ground:
+                self.has_reset.discard(agent)
+                self.has_flipped.discard(agent)
+            elif car.is_flipping and agent in self.has_reset:
+                self.has_reset.remove(agent)
+                self.has_flipped.add(agent)
+            if car.ball_touches > 0 and agent in self.has_flipped:
+                self.has_flipped.remove(agent)
+                rewards[agent] = self.hit_ball_weight
+        self.prev_state = state
+        return rewards

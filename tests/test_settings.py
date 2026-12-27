@@ -91,7 +91,7 @@ def test_settings_that_depend_on_each_other_are_checked() -> None:
         ("rewards[0].max_speed_kph", 4, "must be larger than min_speed_kph", None)
     ]
     assert issues_of('[[state_setters]]\nname = "kickoff"\nweight = 0\n') == [
-        ("state_setters", 1, "at least one state setter needs a weight above 0", None)
+        ("state_setters", 1, "at least one start needs a weight above 0, or no game can begin", None)
     ]
 
 
@@ -164,3 +164,15 @@ def test_settings_with_no_reward_switched_on_are_warned_about() -> None:
     assert not any("nothing to learn from" in note for note in parse("").advice()), "the default rewards"
     on = parse('[[rewards]]\nname = "goal"\nenabled = false\n[[rewards]]\nname = "air"\n')
     assert not any("nothing to learn from" in note for note in on.advice())
+
+
+@pytest.mark.parametrize(("minibatches", "fine"), [(64, True), (65, False)])
+def test_more_minibatches_than_the_data_holds_is_refused_by_name(minibatches: int, fine: bool) -> None:
+    """It was a page of Python errors once the games were built."""
+    text = "[env]\nnum_arenas = 32\nteam_size = 1\n"
+    text += f"[ppo]\nsteps_per_iteration = 100\nminibatches = {minibatches}\n"
+    if fine:  # 100 steps are rounded up to two decisions of every car: 128
+        parse_toml(text, NitroConfig, file=Path("x.toml"), base_dir=Path.cwd())
+        return
+    with pytest.raises(ConfigError, match=r"ppo.minibatches: is too many for 128 steps .* 64 at most"):
+        parse_toml(text, NitroConfig, file=Path("x.toml"), base_dir=Path.cwd())

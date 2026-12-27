@@ -54,6 +54,15 @@ def number(metric: str, value: float, more: int = 0) -> str:
     return _short(value, more)
 
 
+def beside(metric: str, value: float, bar: float) -> tuple[str, str]:
+    """A score and its bar as people read them. A near miss needs its decimals: "45%" beside a bar of 45%
+    makes no sense."""
+    more = 0
+    while value != bar and more < 3 and number(metric, value, more) == number(metric, bar, more):
+        more += 1
+    return number(metric, value, more), number(metric, bar, more)
+
+
 def _short(value: float, decimals: int) -> str:
     text = f"{value:,.{decimals}f}"
     return text.rstrip("0").rstrip(".") if decimals else text
@@ -64,15 +73,12 @@ def line(
 ) -> str:
     """A drill's result: 'Touch a ball at rest: over the bar - seconds to touch 1.9s (bar: at most 3s)'."""
     has = value >= bar if higher_is_better else value <= bar
-    # A near miss needs its decimals: '45% (bar: at least 45%)' with 'not yet' makes no sense.
-    more = 0
-    while value != bar and more < 3 and number(metric, value, more) == number(metric, bar, more):
-        more += 1
+    shown = beside(metric, value, bar)
     extras = "".join(f"; {_OTHERS.get(m, _plain(m))} {number(m, v)}" for m, v in others.items())
     return (
         f"{SKILLS.get(task, _plain(task))}: {'over the bar' if has else 'not yet'} - "
-        f"{MEASURES.get(metric, _plain(metric))} {number(metric, value, more)} "
-        f"(bar: {'at least' if higher_is_better else 'at most'} {number(metric, bar, more)}){extras}"
+        f"{MEASURES.get(metric, _plain(metric))} {shown[0]} "
+        f"(bar: {'at least' if higher_is_better else 'at most'} {shown[1]}){extras}"
     )
 
 

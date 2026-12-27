@@ -20,45 +20,30 @@ function warmupHTML(d) {
   </section>`;
 }
 
-// ---------- the report card ----------
-function gauntletHTML(d) {
-  const card = d.gauntlet;
-  if (!card || !(card.lines || []).length) return "";
-  const rows = card.lines.map(x => `<li>${esc(x.text)}</li>`).join("");
-  return `<section class="card pad" aria-label="Report card against the scripted opponents">
-    <div class="heading"><h3>Report card</h3><span class="muted" style="font-size:13px;">the save at ${steps(card.agent_steps)} agent steps${card.when ? `, played ${esc(card.when)}` : ""}</span></div>
-    <ul style="margin:6px 0 4px 18px;font-size:13.5px;">${rows}</ul>
-    <div class="muted" style="font-size:12.5px;">Its share of the goals against fixed scripted players, from kickoffs, with the 95% range.</div>
-    <div class="row"><button type="button" class="btn small" data-tool="gauntlet">Make it again</button></div>
-  </section>`;
-}
-
 function drawCopyCharts() {
+  if (!S.data) return;  // drawn a frame later: its page may be left by then
   const cc = copyCharts(S.data.copy);
   document.querySelectorAll("canvas[data-cpchart]").forEach(cv => { if (cc[+cv.dataset.cpchart]) drawChart(cv, cc[+cv.dataset.cpchart], +cv.dataset.cpchart); });
 }
-// The tab's frame: the warm-up and copy blocks and the charts (31_charts.js) on the left, the tools on the
-// right (below them in a narrow window). Each part is written again only when it changed.
+// The tab's frame: the warm-up and copy blocks, the charts (31_charts.js) on the left, the saves
+// (31_saves.js) and the most used tools on the right (below them in a narrow window). Each part is written again only when it changed.
 function renderOverview(box) {
-  box.innerHTML = `<div class="overview"><div class="ov-main"><div id="ov-blocks"></div><div id="ov-coach"></div><section id="telemetry" aria-label="Training charts"></section></div><aside id="ov-tools" aria-label="Tools"></aside></div>`;
+  box.innerHTML = `<div class="overview"><div class="ov-main"><div id="ov-coach"></div><div id="ov-measure"></div><div id="ov-blocks"></div><section id="telemetry" aria-label="Training charts"></section></div><aside class="ov-side"><section id="ov-saves" aria-label="Saves"></section><section id="ov-plan" aria-label="Skills"></section><section id="ov-tools" aria-label="Tools"></section></aside></div>`;
   fillOverview();
   loadCharts();
+  loadSaves();
   refreshCoach();
+  loadLately();
+  loadMeasured();
 }
-// One quiet line when the Coach (38_coach.js) has hints, nothing otherwise: no hints is no proof that all is well.
-function coachLineHTML() {
-  const hints = (S.coach && S.coach.hints) || [];
-  if (!hints.length) return "";
-  return `<div class="banner"><div class="grow">The Coach has ${hints.length === 1 ? "a hint" : hints.length + " hints"}: <b>${esc(hints[0].title)}</b></div><button type="button" class="btn small" id="ov-coach-open" data-tab="coach">Open the Coach</button></div>`;
-}
-function drawCoachLine() { keepFocus(() => put($("#ov-coach"), coachLineHTML())); }
 function fillOverview() {
   if (!$("#telemetry") || !S.data) return;
   let blocks = false;
-  keepFocus(() => { blocks = put($("#ov-blocks"), warmupHTML(S.data) + copyProgressHTML(S.data) + gauntletHTML(S.data) + multiModelHTML(S.data)); });
-  drawCoachLine();
+  keepFocus(() => { blocks = put($("#ov-blocks"), firstStepsHTML(S.data) + warmupHTML(S.data) + copyProgressHTML(S.data) + multiModelHTML(S.data)); });
   fillTelemetry();
-  put($("#ov-tools"), toolsHTML());
+  drawCoach();
+  put($("#ov-tools"), toolsHTML(true));
+  loadMeasured();
   if (blocks) requestAnimationFrame(drawCopyCharts);
 }
 
@@ -66,6 +51,7 @@ function fillOverview() {
 function copyCharts(c) {
   if (!c) return [];
   const rounds = (c.rounds || []).filter(r => r.held_agreement != null);
+  if (rounds.length < 2) return [];  // one point is the figure above
   const versions = ((c.skill || {}).versions || []);
   return [
     { title: "Chooses as the players did", unit: "%", minSpan: 5, points: rounds.map(r => [r.replays_in_all, 100 * r.held_agreement]), help: "On replays it never learns from: how often its first choice is the player's." },
@@ -75,18 +61,19 @@ function copyCharts(c) {
 function copyProgressHTML(d) {
   const c = d.copy;
   if (!c && !d.copy_first) return "";
+  if (c && c.finished && d.agent_steps) return "";  // it trains on its own games now
   const n = x => Number(x || 0).toLocaleString("en-US");
-  if (!c) return `<section class="card pad" style="display:flex;flex-direction:column;gap:8px;"><h3>Learning from replays</h3><div class="muted" style="font-size:13px;">Not started yet. <b>Copy replays</b> (above) converts the replays and copies them into the bot, then saves and stops. Its settings are on the Settings tab (Learn from replays); the progress shows here.</div></section>`;
+  if (!c) return `<section class="card pad" style="display:flex;flex-direction:column;gap:8px;"><h3>Learning from replays</h3><div class="muted" style="font-size:13px;">${d.status === "copying" ? "Getting the replays ready." : "Not started yet. <b>Copy replays</b> (above) converts the replays and copies them into the bot, then saves and stops."} Its settings are on the Settings tab (Learn from replays); the progress shows here.</div></section>`;
   const copying = d.status === "copying", done = !!c.finished;
-  const share = c.limit ? Math.min(1, (c.learned || 0) / c.limit) : 0;
+  const share = done ? 1 : c.limit ? Math.min(1, (c.learned || 0) / c.limit) : 0;
   const pill = done ? "Done" : copying ? "Copying now" : "Stopped";
   const left = c.seconds_left != null && copying ? (c.seconds_left < 60 ? "under a minute" : "about " + duration(c.seconds_left)) : "–";
-  const doneAt = c.seconds_left != null && copying ? "Done about " + new Date(Date.now() + c.seconds_left * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const doneAt = c.seconds_left != null && copying ? "Done about " + clock(new Date(Date.now() + c.seconds_left * 1000)) : "";
   const rounds = c.rounds || [], last = [...rounds].reverse().find(r => r.held_agreement != null);
   const skill = c.skill || {}, versions = skill.versions || [], newest = versions[versions.length - 1];
   const saved = d.copy_so_far && !done ? `Saved part-way at ${n(d.copy_so_far.learned)} replays: Watch it play, Make RLBot bot and Try these rewards (once it is stopped) use that save.${c.save_every ? ` It saves again every ${n(c.save_every)} replays.` : ""}`
     : c.save_every && !done ? `The copy so far is saved as the bot's save every ${n(c.save_every)} replays, so it can be watched or have rewards tried on it part-way.` : "";
-  const doing = done ? `Done: ${n(c.learned)} replays copied${c.learned < c.limit ? ` (all the folders had of the ${c.games || "chosen"} size)` : ""}. Try rewards on it (Rewards tab), then Start training from the copy.`
+  const doing = done ? `Done: it learned from ${n(c.learned)} replays${c.held_back ? `; ${n(c.held_back)} more were kept back to test it` : ""}. Try rewards on it (Rewards tab), then Start training from the copy.`
     : copying ? `Now ${esc(c.doing || "working")}. Stopping it (Stop and save) or turning the PC off is safe: Copy replays carries on from its last finished round.`
     : `Stopped after ${n(c.learned)} of ${n(c.limit)} replays. Copy replays carries on from its last finished round.`;
   const stat = (k, v, title, sub) => `<div class="stat"${title ? ` title="${esc(title)}"` : ""}><div class="k">${k}</div><div class="v display">${v}</div>${sub ? `<div class="muted" style="font-size:12px;">${esc(sub)}</div>` : ""}</div>`;
@@ -98,15 +85,14 @@ function copyProgressHTML(d) {
   }).join("");
   return `<section class="card pad" style="display:flex;flex-direction:column;gap:12px;" aria-label="Learning from replays">
     <div class="row"><h3 class="grow">Learning from replays</h3><span class="pill ${copying ? "copying" : done ? "training" : ""}">${pill}</span></div>
-    <div><div class="row" style="justify-content:space-between;font-size:13px;margin-bottom:6px;"><span>${n(c.learned)} of ${n(c.limit)} ${esc(c.games || "")} replays learned</span><span class="mono">${(100 * share).toFixed(1)}%</span></div>
+    <div><div class="row" style="justify-content:space-between;font-size:13px;margin-bottom:6px;"><span>${n(c.learned)}${done ? "" : ` of ${n(c.limit)}`} ${esc(c.games || "")} replays learned</span><span class="mono">${(100 * share).toFixed(1)}%</span></div>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(100 * share)}"><span style="width:${(100 * share).toFixed(1)}%"></span></div>
       <div class="muted" style="font-size:13px;margin-top:6px;">${doing}</div>${saved ? `<div class="muted" style="font-size:13px;margin-top:4px;">${esc(saved)}</div>` : ""}</div>
     <div class="cp-stats">
-      ${stat("Time left", left, "", doneAt)}
-      ${stat("Replays a minute", copying && c.per_minute ? num(c.per_minute, 0) : "–", "Replays converted and made ready a minute this start")}
+      ${copying ? stat("Time left", left, "", doneAt) + stat("Replays a minute", c.per_minute ? num(c.per_minute, 0) : "–", "Replays converted and made ready a minute this start") : ""}
       ${stat("Rounds", n(rounds.length), "Learned a batch of replays at a time")}
-      ${stat("Chooses as the players did", last ? (100 * last.held_agreement).toFixed(1) + "%" : "–", `On ${n(c.held_back)} replays it never learns from: how often its first choice is the player's`)}
-      ${stat("Skill rating", newest && versions.length > 1 ? newest.mu.toFixed(1) : "–", "Against its earlier versions; where the copy started is 25")}
+      ${stat("Chooses as the players did", last ? (100 * last.held_agreement).toFixed(1) + "%" : "–", `On ${n(c.held_back)} replays it never learns from: how often its first choice is the player's`, c.untrained != null ? `a new bot: ${(100 * c.untrained).toFixed(1)}%` : "")}
+      ${newest && versions.length > 1 ? stat("Skill rating", newest.mu.toFixed(1), "Against its earlier versions; where the copy started is 25") : ""}
       ${c.failed ? stat("Could not be used", n(c.failed), "Replays the converter could not read") : ""}
     </div>
     ${cc.length ? `<div class="cp-charts">${cc.map((ch, i) => `<div><div class="row" style="justify-content:space-between;font-size:13px;"><b>${esc(ch.title)}</b><span class="mono">${fmt(ch.points[ch.points.length - 1][1])}${ch.unit}</span></div><canvas data-cpchart="${i}" role="img" aria-label="${esc(ch.title)} over replays learned"></canvas><div class="muted" style="font-size:12px;display:flex;justify-content:space-between;"><span>${n(ch.points[0][0])}</span><span>replays learned</span><span>${n(ch.points[ch.points.length - 1][0])}</span></div><div class="muted" style="font-size:12px;">${esc(ch.help)}</div></div>`).join("")}</div>` : ""}
@@ -166,4 +152,6 @@ TAB_REFRESH.overview = () => {
   fillOverview();
   loadCharts();
   refreshCoach();
+  loadSaves();
+  loadLately();
 };

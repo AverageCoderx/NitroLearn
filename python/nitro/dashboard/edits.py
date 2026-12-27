@@ -3,12 +3,16 @@ when). The file keeps its comments and layout: only the changed lines change."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import os
 import re
+import secrets
 import time
+import tomllib
 from collections.abc import Iterable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +22,7 @@ from tomlkit.items import Table
 from nitro import problems as nitro_problems
 from nitro.config.loader import ConfigError, ConfigIssue, parse_toml
 from nitro.config.schema import NitroConfig
-from nitro.dashboard import describe
+from nitro.dashboard import describe, layout
 
 
 class EditError(ValueError):
@@ -80,10 +84,18 @@ def convert(item: dict[str, Any], raw: Any) -> Any:
 _GROUPED = re.compile(r"[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?([eE][+-]?\d+)?")
 
 
+# An amount as people and this page write it: 2k, 1.5M, 500 million, 8.1B.
+_SHORT = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*(k|thousand|m|mio|million|b|bn|billion)", re.IGNORECASE)
+_TIMES = {"k": 10**3, "t": 10**3, "m": 10**6, "b": 10**9}
+
+
 def ungrouped(raw: Any) -> str:
-    """`raw` without its digit-group marks (_ or a thousands comma). Any other comma is a decimal comma
-    (0,0003), which is refused rather than read as a much bigger number."""
+    """`raw` without its digit-group marks (_ or a thousands comma), a short amount (2k, 1.5M) written out.
+    Any other comma is a decimal comma (0,0003), which is refused rather than read as a much bigger number."""
     text = str(raw).strip().replace("_", "")
+    if short := _SHORT.fullmatch(text):
+        amount = Decimal(short[1]) * _TIMES[short[2][0].lower()]
+        return f"{amount:f}".rstrip("0").rstrip(".") if amount % 1 else str(int(amount))
     if "," in text:
         if not _GROUPED.fullmatch(text):
             raise EditError("use a dot for the decimal point (0.0003, not 0,0003)")
@@ -198,6 +210,22 @@ def said(issue: ConfigIssue, path: str) -> str:
     return f"{describe.title(about) or about}{' ' if text.startswith('must ') else ': '}{text}"
 
 
+_NEEDS = re.compile(r"\b((?:[a-z]\w*\.)?[a-z]\w*) = ('[^']*'|\"[^\"]*\"|true|false|\[\]|\d+(?:\.\d+)?)")
+
+
+def partners(found: Iterable[ConfigIssue], path: str) -> dict[str, Any]:
+    """The other settings that the problems `found`, met on setting `path`, say it needs, with the values they
+    name ("needs run.precision = 'fp16'")."""
+    out: dict[str, Any] = {}
+    for issue in found:
+        section = issue.path.partition(".")[0]
+        for name, value in _NEEDS.findall(issue.message):
+            other = name if "." in name else f"{section}.{name}"
+            if other != path and other in layout.SETTINGS:
+                out.setdefault(other, tomllib.loads(f"x = {value}")["x"])
+    return out
+
+
 # Where a value many times the one before is more often a slip of the decimal point than meant.
 _SLIPS = frozenset(
     {
@@ -206,6 +234,11 @@ _SLIPS = frozenset(
     }
 )
 SLIP = 10  # times
+# What a bot with saves learned to play with: changed later, it plays worse until it has learned the new one.
+_LEARNED = {
+    "env.tick_skip": "Everything it learned was learned at {old} ticks per decision.",
+    "env.action_delay": "Everything it learned was learned with a delay of {old}.",
+}
 BIG_NETWORKS = 100_000_000  # parameters
 
 
@@ -218,6 +251,9 @@ def cautions(
     out = {}
     for path in paths:
         old, new = _value(now, path), _value(then, path)
+        if path in _LEARNED and saves and new != old:
+            learned = _LEARNED[path].format(old=old)
+            out[path] = f"{learned} It plays worse at first and has to get used to the new one."
         if path in _SLIPS and old and new and old > 0 and new > 0:
             times = max(new / old, old / new)
             if times >= SLIP * 0.999:  # 10 times, whatever the rounding
@@ -255,18 +291,27 @@ def _value(config: NitroConfig, path: str) -> Any:
 
 
 def save(file: Path, text: str) -> None:
-    """Writes `text` to `file` in one step, so a crash never leaves half a settings file. Windows can refuse
-    the swap for a moment while another program (a virus scanner) reads the file: tried again then."""
-    partial = file.with_name(file.name + ".partial")
-    partial.write_text(text, encoding="utf-8")
-    for attempt in range(10):
-        try:
-            os.replace(partial, file)
-            return
-        except PermissionError:
-            if attempt == 9:
-                raise
-            time.sleep(0.1)
+    """Writes `text` to `file` in one step, so a crash never leaves half a settings file. It is on the disk
+    before it takes the old one's place: a power cut never leaves an empty one. Two saves at once each write
+    their own. Windows can refuse the swap for a moment while another program (a virus scanner) reads the
+    file: tried again then."""
+    partial = file.with_name(f"{file.name}.{os.getpid()}-{secrets.token_hex(3)}.partial")
+    try:
+        with partial.open("w", encoding="utf-8") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        for attempt in range(10):
+            try:
+                os.replace(partial, file)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.1)
+    finally:
+        with contextlib.suppress(OSError):  # there only when it did not take the file's place
+            partial.unlink(missing_ok=True)
 
 
 def table_paths(text: str) -> set[str]:

@@ -1,0 +1,225 @@
+# RLGym 1's own rewards (rlgym and rlgym-sim's common_rewards, rlgym-tools' extra_rewards; Apache-2.0, see
+# nitro/rlgym_reference/NOTICE.md), written again here as short as the reader needs them. Read as text, never run.
+import numpy as np
+
+from rlgym.utils import math
+from rlgym.utils.common_values import *
+
+
+class RewardFunction:
+    def reset(self, initial_state):
+        pass
+
+    def get_reward(self, player, state, previous_action):
+        raise NotImplementedError
+
+
+class ConstantReward(RewardFunction):
+    def get_reward(self, player, state, previous_action):
+        return 1
+
+
+class VelocityReward(RewardFunction):
+    def __init__(self, negative=False):
+        self.negative = negative
+
+    def get_reward(self, player, state, previous_action):
+        return np.linalg.norm(player.car_data.linear_velocity) / CAR_MAX_SPEED * (1 - 2 * self.negative)
+
+
+class SaveBoostReward(RewardFunction):
+    def get_reward(self, player, state, previous_action):
+        return np.sqrt(player.boost_amount)
+
+
+class LiuDistancePlayerToBallReward(RewardFunction):
+    def get_reward(self, player, state, previous_action):
+        dist = np.linalg.norm(player.car_data.position - state.ball.position) - BALL_RADIUS
+        return np.exp(-0.5 * dist / CAR_MAX_SPEED)
+
+
+class VelocityPlayerToBallReward(RewardFunction):
+    def __init__(self, use_scalar_projection=False):
+        self.use_scalar_projection = use_scalar_projection
+
+    def get_reward(self, player, state, previous_action):
+        pos_diff = state.ball.position - player.car_data.position
+        speed = math.scalar_projection(player.car_data.linear_velocity, pos_diff)
+        return speed if self.use_scalar_projection else speed / CAR_MAX_SPEED
+
+
+class FaceBallReward(RewardFunction):
+    def get_reward(self, player, state, previous_action):
+        return np.dot(player.car_data.forward(), math.unitvec(state.ball.position - player.car_data.position))
+
+
+class TouchBallReward(RewardFunction):
+    def __init__(self, aerial_weight=0.0):
+        self.aerial_weight = aerial_weight
+
+    def get_reward(self, player, state, previous_action):
+        if player.ball_touched:
+            return ((state.ball.position[2] + BALL_RADIUS) / (2 * BALL_RADIUS)) ** self.aerial_weight
+        return 0
+
+
+class AlignBallGoal(RewardFunction):
+    def __init__(self, defense=1.0, offense=1.0):
+        self.defense = defense
+        self.offense = offense
+
+    def get_reward(self, player, state, previous_action):
+        ball, pos = state.ball.position, player.car_data.position
+        protecc, attacc = np.array(BLUE_GOAL_BACK), np.array(ORANGE_GOAL_BACK)
+        if player.team_num == ORANGE_TEAM:
+            protecc, attacc = attacc, protecc
+        defensive = self.defense * math.cosine_similarity(ball - pos, pos - protecc)
+        return defensive + self.offense * math.cosine_similarity(ball - pos, attacc - pos)
+
+
+def _objective(player, own_goal):
+    blue = player.team_num == BLUE_TEAM
+    if own_goal:
+        blue = not blue
+    return np.array(ORANGE_GOAL_BACK) if blue else np.array(BLUE_GOAL_BACK)
+
+
+class LiuDistanceBallToGoalReward(RewardFunction):
+    def __init__(self, own_goal=False):
+        self.own_goal = own_goal
+
+    def get_reward(self, player, state, previous_action):
+        dist = np.linalg.norm(state.ball.position - _objective(player, self.own_goal))
+        return np.exp(-0.5 * (dist - (BACK_NET_Y - BACK_WALL_Y + BALL_RADIUS)) / BALL_MAX_SPEED)
+
+
+class VelocityBallToGoalReward(RewardFunction):
+    def __init__(self, own_goal=False, use_scalar_projection=False):
+        self.own_goal = own_goal
+        self.use_scalar_projection = use_scalar_projection
+
+    def get_reward(self, player, state, previous_action):
+        pos_diff = _objective(player, self.own_goal) - state.ball.position
+        speed = math.scalar_projection(state.ball.linear_velocity, pos_diff)
+        return speed if self.use_scalar_projection else speed / BALL_MAX_SPEED
+
+
+class BallYCoordinateReward(RewardFunction):
+    def __init__(self, exponent=1):
+        self.exponent = exponent
+
+    def get_reward(self, player, state, previous_action):
+        if player.team_num == BLUE_TEAM:
+            return (state.ball.position[1] / (BACK_WALL_Y + BALL_RADIUS)) ** self.exponent
+        return (state.inverted_ball.position[1] / (BACK_WALL_Y + BALL_RADIUS)) ** self.exponent
+
+
+class ConditionalRewardFunction(RewardFunction):
+    def __init__(self, reward_func):
+        self.reward_func = reward_func
+
+    def reset(self, initial_state):
+        self.reward_func.reset(initial_state)
+
+    def get_reward(self, player, state, previous_action):
+        if self.condition(player, state, previous_action):
+            return self.reward_func.get_reward(player, state, previous_action)
+        return 0
+
+
+class RewardIfClosestToBall(ConditionalRewardFunction):
+    def __init__(self, reward_func, team_only=True):
+        super().__init__(reward_func)
+        self.team_only = team_only
+
+    def condition(self, player, state, previous_action):
+        dist = np.linalg.norm(player.car_data.position - state.ball.position)
+        for player2 in state.players:
+            if not self.team_only or player2.team_num == player.team_num:
+                if np.linalg.norm(player2.car_data.position - state.ball.position) < dist:
+                    return False
+        return True
+
+
+class RewardIfTouchedLast(ConditionalRewardFunction):
+    def condition(self, player, state, previous_action):
+        return state.last_touch == player.car_id
+
+
+class RewardIfBehindBall(ConditionalRewardFunction):
+    def condition(self, player, state, previous_action):
+        if player.team_num == BLUE_TEAM:
+            return player.car_data.position[1] < state.ball.position[1]
+        return player.car_data.position[1] > state.ball.position[1]
+
+
+class KickoffReward(RewardFunction):
+    def __init__(self):
+        self.vel_dir_reward = VelocityPlayerToBallReward()
+
+    def get_reward(self, player, state, previous_action):
+        if state.ball.position[0] == 0 and state.ball.position[1] == 0:
+            return self.vel_dir_reward.get_reward(player, state, previous_action)
+        return 0
+
+
+class JumpTouchReward(RewardFunction):
+    def __init__(self, min_height=92, exp=0.2):
+        self.min_height = min_height
+        self.exp = exp
+
+    def get_reward(self, player, state, previous_action):
+        if player.ball_touched and not player.on_ground and state.ball.position[2] >= self.min_height:
+            return ((state.ball.position[2] - 92) ** self.exp) - 1
+        return 0
+
+
+class MultiplyRewards(RewardFunction):
+    def __init__(self, *reward_functions):
+        self.reward_functions = reward_functions
+
+    def reset(self, initial_state):
+        for rew_func in self.reward_functions:
+            rew_func.reset(initial_state)
+
+    def get_reward(self, player, state, previous_action):
+        out = 1
+        for rew_func in self.reward_functions:
+            out = out * rew_func.get_reward(player, state, previous_action)
+        return out
+
+
+class DiffReward(RewardFunction):
+    def __init__(self, reward_function, negative_slope=1.0):
+        self.reward_function = reward_function
+        self.last_values = {}
+        self.negative_slope = negative_slope
+
+    def reset(self, initial_state):
+        self.reward_function.reset(initial_state)
+        self.last_values = {}
+
+    def get_reward(self, player, state, previous_action):
+        rew = self.reward_function.get_reward(player, state, previous_action)
+        last = self.last_values.get(player.car_id)
+        self.last_values[player.car_id] = rew
+        if last is not None:
+            ret = rew - last
+            return self.negative_slope * ret if ret < 0 else ret
+        return 0
+
+
+class CombinedReward(RewardFunction):
+    def __init__(self, reward_functions, reward_weights=None):
+        self.reward_functions = reward_functions
+        self.reward_weights = reward_weights if reward_weights is not None else [1] * len(reward_functions)
+
+    def reset(self, initial_state):
+        for func in self.reward_functions:
+            func.reset(initial_state)
+
+    def get_reward(self, player, state, previous_action):
+        total = 0
+        for func, weight in zip(self.reward_functions, self.reward_weights):
+            total += weight * func.get_reward(player, state, previous_action)
+        return total

@@ -316,12 +316,19 @@ def test_the_command_explains_what_it_cannot_watch(
     settings = tmp_path / "bot.toml"
     settings.write_text('[run]\ndevice = "cpu"\n', encoding="utf-8")
     RunFolder.create(runs, "my-bot", settings)
-    for mode in ([], ["--live"], ["--feed"]):
+    for mode in ([], ["--live"], ["--feed"], ["--vs-bot", "somewhere"]):
         assert main(["watch", "my-bot", "--runs", str(runs), *mode]) == 1
         assert "no save yet" in capsys.readouterr().err
-    with pytest.raises(SystemExit):
-        main(["watch", "my-bot", "--runs", str(runs), "--vs-bot", "somewhere"])
-    assert "unrecognized arguments: --vs-bot" in capsys.readouterr().err
+
+
+def test_an_outside_bot_records_one_game_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`--vs-bot` records one game: it refuses the live window, the feed and following new saves
+    before any outside bot is started."""
+    folder = saved_run(tmp_path, 500)
+    runs = folder.root.parent
+    for mode in (["--live"], ["--feed"], ["--follow"]):
+        assert main(["watch", "my-bot", "--runs", str(runs), "--vs-bot", "somewhere", *mode]) == 1
+        assert "--vs-bot records one game" in capsys.readouterr().err
 
 
 def test_the_help_tells_what_live_does_and_keeps_the_feed_to_itself(
@@ -331,7 +338,8 @@ def test_the_help_tells_what_live_does_and_keeps_the_feed_to_itself(
         main(["watch", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "--live" in text and "a window of its own" in text and "nothing is served on any port" in text
-    assert "--feed" not in text and "127.0.0.1" not in text and "--vs-bot" not in text
+    assert "--feed" not in text and "127.0.0.1" not in text
+    assert "--vs-bot" in text and "outside RLBot v5 bot" in text
 
 
 @NEEDS_MESHES

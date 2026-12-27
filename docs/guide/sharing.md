@@ -1,38 +1,34 @@
 # Sharing bots
 
-There are three ways to pass a bot on, depending on what the other person (or computer) will do with it.
+What do you want the other person, or the other computer, to do with the bot?
 
-## To play it: share its RLBot folder
+## Play it: send its RLBot folder
 
-Make the bot's RLBot bot (**Make RLBot bot** on its page; see [Playing your bot in RLBot](rlbot.md)). The
-folder `bots\<bot>` holds everything RLBot v5 needs: zip it and send it. The other person does not need
-NitroLearn, Python or a graphics card; they add the folder to RLBot v5 as a bot folder. Keep `NOTICES.md` in
-the folder when you share it: it holds the licence notices that go with the bot.
+1. On the bot's page open **Tools**, press **Make RLBot bot**, then **Make it**.
+2. Press **Open folder**, zip that folder and send it.
 
-Bots you train are yours to share, as long as they are never used online against real players
-(`BOTS-LICENSE.md` in NitroLearn's folder has the exact terms). Bot tournaments and RLBot matches are fine.
-The ready-trained bot that comes with NitroLearn, and any bot made from it, counts as one you trained.
+The other person needs RLBot v5 and Rocket League, but not NitroLearn, and no graphics card. Leave `NOTICES.md` in the folder: it
+holds the licences that go with the bot.
 
-## To keep training it: pack it
+The bots you train are yours to share, as long as nobody uses them online against real players. Bot tournaments and RLBot matches
+are fine. The same goes for the ready-trained bot that comes with NitroLearn, and for bots made from it.
 
-**Pack for another computer** on the bot's page puts the bot, its settings, its newest save and the data files
-its settings read, in one `.nitropack.zip` file in the `packs` folder. On the other computer, **Add a packed
-bot…** on the Bots page adds it, and it carries on from its newest save. The file names no folder of your
-computer: a path in the bot's settings or saves goes in relative to NitroLearn's folder or the bot's, or by
-its name alone. The arena files stay out (they are Rocket League's game files): the other computer downloads
-its own. Nothing is overwritten: a bot of the same name there is replaced only if you say so (the old one is
-kept aside), or added under a free name.
+## Keep training it: pack it
 
-## To share its settings only
+1. In the bot's **Tools** press **Pack into one file**, say who it is for, then press **Pack it**. You get one file.
+2. Take the file to the other computer. There, on the **Bots** page, press **Add a packed bot…** and choose it.
 
-A bot's settings file (`runs\<bot>\settings.toml`) or a reward set (the Rewards tab's **Save as a reward
-set**) is a small text file anyone can add on the **Resources** page with **Add a file…**, as a starting
-point for a new bot of their own.
+It carries on from its newest save. The file holds the bot, its settings and its newest save, and nothing about your computer. If
+there is a bot of the same name already, NitroLearn asks first, and moves the old one to **Deleted bots**, from where you can put it back. For someone else,
+your notes stay out. A bot that trains is paused while it is packed. A pack is also a good backup.
+
+## Its settings or rewards only
+
+In the **Rewards** tab, **Save as a reward set** makes a small file of the bot's rewards. The other person adds it on the
+**Resources** page with **Add a file…**. A bot's settings file works the same way: it becomes a starting point for a new bot.
 
 ## Training on a rented computer
 
-A bot can move to another machine with a bigger graphics card, train there and come back, carrying on from its
-newest save. On a rented Windows PC it is the same as above: install NitroLearn there and use **Add a packed
-bot…**. Most rented machines run Linux without a window and are used by typing;
-[All commands](commands.md#packing-and-training-on-a-rented-computer) has the lines for those. **Add a packed
-bot…** brings the bot back home.
+A bot can go to a rented computer with a better graphics card, train there and come home. On a rented Windows PC, install
+NitroLearn there and use a pack, as above. Most rented computers run Linux without a window; [All
+commands](commands.md#packing-and-training-on-a-rented-computer) is for those.

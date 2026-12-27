@@ -181,7 +181,7 @@ MORE: dict[str, str] = {
     "run.keep_checkpoints": (
         "What it does: How many of the newest saves stay in the run's checkpoints folder. Older ones are deleted as new ones arrive, except the milestone saves kept by run.milestone_steps.\n"
         "\n"
-        "When to change it: Raise it to be able to go back further, for example if you want to compare a few recent versions of the bot with Test against older saves (Tools tab), or watch one with Watch it play and its Which save. Lower it to save disk space.\n"
+        "When to change it: Raise it to be able to go back further, for example if you want to compare a few recent versions of the bot with Test it against another (Tools tab), or watch one with Watch it play and its Which save. Lower it to save disk space.\n"
         "\n"
         "How to use it: The default and the presets keep 5. The smallest allowed is 1. With checkpoint_steps = 200,000,000 and 5 kept, the newest billion steps stay.\n"
         "\n"
@@ -496,7 +496,7 @@ MORE: dict[str, str] = {
         "\n"
         "How to use it: 0 means never. The presets show 0.1 as a commented example. Floor contact is checked every tick, so a quick bounce is never missed. The random draw only happens on a landing and only for a chance between 0 and 1, so runs without it keep their random sequence.\n"
         "\n"
-        "Watch out for: Not measured yet: no comparison was run for match training; it is for your own full runs, judged with Test against older saves. In the aerial pilot the bot found aerial touches and then lost them after 10M steps; this cut-off making misses cheap is the first suspect."
+        "Watch out for: Not measured yet: no comparison was run for match training; it is for your own full runs, judged with Test it against another. In the aerial pilot the bot found aerial touches and then lost them after 10M steps; this cut-off making misses cheap is the first suspect."
     ),
     "model.shared": (
         "What it does: puts a set of layers in front of both networks, so the policy (which action to take) and the value network (how good the moment is) read the game through the same first layers before each goes its own way. Empty means two fully separate networks, the default in every preset.\n"
@@ -1253,7 +1253,7 @@ MORE: dict[str, str] = {
         "\n"
         'When to change it: if the bot\'s rating against its past versions stops rising, the training warning itself suggests trying "hardest". Otherwise keep the default.\n'
         "\n"
-        "How to use it: the draw is repeatable: it depends on the run's seed and the save number, so a resumed run meets the same past versions a straight run would. Compare rules between saves with Test against older saves (Tools tab).\n"
+        "How to use it: the draw is repeatable: it depends on the run's seed and the save number, so a resumed run meets the same past versions a straight run would. Compare rules between saves with Test it against another (Tools tab).\n"
         "\n"
         "Watch out for: the rules that lean hard on the strongest versions can give the bot mostly lost games.\n"
         "\n"
@@ -2126,7 +2126,7 @@ MORE: dict[str, str] = {
         "Measured: not measured."
     ),
     "reward.shares": (
-        "What it does: the list of what each reward pays, beside the rewards, can be sorted and filtered. Share of reward (the usual order) ranks by how much of all reward each pays. How often it triggers ranks by how many times a minute of one car's play it pays anything, before its weight, so a flick at weight 10 and a reset at weight 100 compare fairly. Size before its weight ranks by the reward's own value. A to Z sorts by name.\n"
+        "What it does: the list of what each reward pays, beside the rewards, can be sorted and filtered. Share of reward (the usual order) ranks by how much of all reward each pays. How often it happens ranks by how many times a minute of one car's play it pays anything, before its weight, so a flick at weight 10 and a reset at weight 100 compare fairly. Size before its weight ranks by the reward's own value. A to Z sorts by name.\n"
         "\n"
         "When to change it: to see which moves the bot actually does often, whatever the weights. An event reward (a goal, flick or reset) fires only when it happens, so its count is how often the bot does it; a continuous reward such as speed toward the ball fires on almost every step, so its count tells you little.\n"
         "\n"

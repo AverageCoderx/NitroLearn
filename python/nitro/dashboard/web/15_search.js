@@ -11,14 +11,19 @@ const COMMANDS = [];
 // The bot whose page is open, or null.
 function shownBot() { return S.view === "bot" && S.bot && S.data && S.data.name === S.bot ? S.data : null; }
 function goTo(view) { const b = document.querySelector(`.nav [data-go="${view}"]`); if (b) b.click(); }
-function showTab(tab) { const b = document.querySelector(`[role=tab][data-tab="${tab}"]`); if (b) b.click(); }
+function showTab(tab) {
+  const row = name => document.querySelector(`[role=tab][data-tab="${name}"]`);
+  if (tab === "coach") { row("overview").click(); return showPlan(); }
+  if (PRACTICE[tab]) S.practice = tab;
+  const b = row(rowTab(tab));
+  if (b) b.click();
+}
 function botIsBusy() { const b = shownBot(); return !!b && (b.status === "training" || b.status === "copying" || b.status === "starting"); }
 COMMANDS.push(
   { id: "new-bot", label: "New bot", keywords: "make create add wizard starter", about: "makes a new bot, step by step", run: () => ACTIONS.newbot() },
-  { id: "gigalearn", label: "Bring a GigaLearn bot over", keywords: "import-gigalearn gigalearn import port convert move checkpoint new bot", about: "keeps training it here", run: async () => { await ACTIONS.newbot(); if (S.wiz) pickKind("gigalearn"); } },
-  { id: "rlgym", label: "Bring an RLGym-PPO bot over", keywords: "import-rlgym rlgym ppo rlgym-learn python import port convert move checkpoint new bot", about: "keeps training it here", run: async () => { await ACTIONS.newbot(); if (S.wiz) pickKind("rlgym"); } },
+  { id: "bring", label: "Bring a bot over from GigaLearn or RLGym", keywords: "import-gigalearn gigalearn import-rlgym rlgym rlgym-ppo ppo rlgym-learn python import port convert move switch checkpoint new bot", about: "keeps training it here, with your own rewards", run: () => ACTIONS["bring-over"]() },
+  { id: "ready-bot", label: "Watch the ready-trained bot play", keywords: "ready trained bot example opponent play against download demo add", about: "a 1v1 bot that comes with NitroLearn", when: () => !!readyBot(), run: () => ACTIONS["ready-watch"]() },
   { id: "unpack", label: "Add a packed bot", keywords: "unpack import cloud another computer", about: "a bot from another computer", run: () => ACTIONS.unpack() },
-  { id: "ready-bot", label: "Add the ready-trained bot", keywords: "ready trained bot example opponent play against download", about: "a 1v1 bot to play against or train further", when: () => !!readyBot(), run: () => ACTIONS["ready-bot"]() },
   { id: "ladder", label: "Open the ladder", keywords: "ladder rating rank elo table best bot play everyone versus league", about: "rates your bots against each other", run: () => goTo("ladder") },
   { id: "open-rlbot", label: "Open RLBot", keywords: "match play real game rocket league", about: "plays your bot in a real match, offline", run: () => openRLBot() },
   { id: "install-rlbot", label: "Install RLBot v5", keywords: "install-rlbot rlbot download installer setup get", about: "opens RLBot's own installer", when: () => !rlbotFound() && onWindows(), run: () => { rlbotModal(); return ACTIONS["rlbot-install"](); } },
@@ -31,7 +36,7 @@ COMMANDS.push(
   { id: "stop", label: "Stop and save", keywords: "stop pause end training", about: "saves the bot, then stops training", when: () => { const b = shownBot(); return !!b && (b.status === "training" || b.status === "copying"); }, run: () => ACTIONS.stop() },
   { id: "watch", label: "Watch it play", keywords: "watch game match viewer see", about: "live, or a recorded game", when: () => !!shownBot() && shownBot().saves > 0, run: () => ACTIONS.watch() },
   { id: "export", label: "Make RLBot bot", keywords: "export rlbot bot folder", about: "to play it in Rocket League", when: () => !!shownBot() && shownBot().saves > 0 && !shownBot().exporting, run: () => ACTIONS.export() },
-  { id: "pack", label: "Pack for another computer", keywords: "pack cloud move file zip", about: "one file to take along", when: () => !!shownBot(), run: () => ACTIONS.pack() },
+  { id: "pack", label: "Pack into one file", keywords: "pack cloud move file zip give friend share send discord another computer other pc laptop", about: "for your other PC or a friend", when: () => !!shownBot(), run: () => ACTIONS.pack() },
   { id: "copy", label: "New bot from this one", keywords: "copy clone duplicate transfer learning", about: "its settings, with or without what it learned", when: () => !!shownBot(), run: () => ACTIONS.copy() },
   { id: "charts", label: "Add charts", keywords: "charts graphs telemetry plots add pin overview", about: "choose the charts on its Overview", when: () => !!shownBot(), run: () => { if (S.tab !== "overview") { S.tab = "overview"; renderBot(); } ACTIONS["ch-add"](); } },
   { id: "report", label: "Progress report", keywords: "report charts page html", about: "a page with every chart", when: () => !!shownBot() && !!shownBot().report, run: () => ACTIONS.report() },
@@ -72,7 +77,7 @@ const HELP_SAME = { faster: "slowly", speed: "slowly", full: "space", stuck: "im
 function helpWords(text) { return String(text).toLowerCase().replace(/['’]/g, "").split(/[^a-z0-9_.&+]+/).map(w => w.replace(/^\.+|\.+$/g, "")).filter(Boolean); }
 // The handbook's best answers: each word typed (but the small ones) starts a word of the label or of the page's
 // title, or is said in the text there. With `some`, an answer whose label or title has any of the
-// words, whole, will do. A page comes before its parts.
+// words, whole, will do. A page comes before its parts, a question before other parts that fit as well.
 function helpResults(query, some) {
   const typed = helpWords(query.replace(/\b(not|never|isn['’]?t|doesn['’]?t|won['’]?t) (learn|improv)\w*/i, "useful")), known = typed.filter(w => !HELP_FILLER.has(w));
   const words = (known.length ? known : typed).map(w => [w, w.length > 3 ? w.replace(/s$/, "") : w, HELP_SAME[w] || w]);
@@ -80,7 +85,7 @@ function helpResults(query, some) {
   const found = (S.helpIndex || []).map(entry => {
     const each = words.map(forms => starts(entry.named, forms) ? 100 : starts(entry.titled, forms) ? 40 : !some && forms.some(f => entry.said.has(f) || entry.said.has(f + "ing")) ? 20 : 0);
     const sum = each.reduce((all, n) => all + n, 0);
-    return [!some && each.includes(0) ? 0 : sum && !entry.hint ? sum + 1 : sum, entry];
+    return [!some && each.includes(0) ? 0 : sum && (!entry.hint || /\?$/.test(entry.label)) ? sum + 1 : sum, entry];
   });
   return found.filter(([n]) => n > 0).sort((a, b) => b[0] - a[0]).map(([, entry]) => entry);
 }
@@ -88,7 +93,10 @@ function finderEntries() {
   const b = shownBot();
   const bots = ((S.home && S.home.bots) || []).map(x => Object.assign(finderEntry("Bots", x.name, statusLine(x), [x.name, statusLine(x)], () => openBot(x.name)), { livery: x.livery }));
   const pages = FINDER_PAGES.map(([view, label, about, words]) => finderEntry("Pages", label, about, [label, about + " " + words], () => goTo(view)));
-  if (b && typeof TABS === "object") Object.entries(TABS).forEach(([tab, label]) => pages.push(finderEntry("Pages", `${b.name} · ${label}`, "", [label, b.name + " " + tab], () => showTab(tab))));
+  if (b && typeof TABS === "object") {
+    const tabs = [...Object.entries(TABS).filter(([tab]) => tab !== "practice"), ...practiceParts().map(tab => [tab, PRACTICE[tab][0], "practice"]), ["coach", "Skills and coach", "plan hints stages"]];
+    tabs.forEach(([tab, label, words]) => pages.push(finderEntry("Pages", `${b.name} · ${label}`, "", [label, `${b.name} ${tab} ${words || ""}`], () => showTab(tab))));
+  }
   const actions = COMMANDS.filter(c => !c.when || c.when()).map(c => {
     const label = typeof c.label === "function" ? c.label() : c.label;
     return finderEntry("Actions", label, c.about || "", [label, c.keywords], () => c.run());

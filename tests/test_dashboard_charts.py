@@ -501,7 +501,9 @@ def test_a_steady_speed_looks_steady_and_only_charts_near_the_window_are_drawn(t
     asked: list[list[str]] = []
     real: Any = api.bot_charts
 
-    def bot_charts(name: str, span: str = "all", ids: list[str] | None = None) -> dict[str, Any]:
+    def bot_charts(
+        name: str, span: str = "all", ids: list[str] | None = None, have: str = ""
+    ) -> dict[str, Any]:
         asked.append(ids or [])
         out: dict[str, Any] = real(name, span, ids)
         return out
@@ -587,28 +589,27 @@ def test_the_overview_points_to_the_coach_and_the_coach_sees_a_finished_skill_ch
             assert "Compared with high-rank" not in tab.text_content("#ov-blocks"), "nothing to compare yet"
 
             open_bot(tab, "certain")
-            hint = "#ov-coach >> text=The Coach has a hint: It has become almost certain"
+            hint = "#ov-coach >> text=It has become almost certain"
             tab.wait_for_selector(hint)
             tab.click(".nav [data-go=home]")
             open_bot(tab, "certain")
             tab.wait_for_selector(hint, timeout=10_000)  # opened again within the minute
-            tab.click("#ov-coach-open")
-            tab.wait_for_selector("#coach-page >> text=Run a skill check")
-            tab.click(".tabs [data-tab=overview]")
+            assert "Nine short drills" in tab.text_content("#ov-plan")
             skills(
                 RunFolder(runs / "certain"),
                 [(5_000_000, {"ball_touch": 2.0, "recovery": 1.0, "boost_pickup": 50.0})],
             )
-            tab.click(".tabs [data-tab=coach]")
-            tab.wait_for_selector("#coach-page >> text=Ready for shooting: basics is done")
-
-            # On the open tab: read again when a skill check ends, not on every refresh.
-            skills(RunFolder(runs / "certain"), [(6_000_000, {"ball_touch": 9.0})])
-            tab.evaluate("S.tools.jobs = {}; TAB_REFRESH.coach()")
+            # Read again when a skill check ends, not on every refresh; under its open dialog too.
+            tab.evaluate("S.tools.jobs = {}; TAB_REFRESH.overview()")
             tab.wait_for_timeout(300)
-            assert "Ready for shooting" in tab.text_content("#coach-page")
-            tab.evaluate("S.tools.jobs = { skills: { state: 'done' } }; TAB_REFRESH.coach()")
-            tab.wait_for_selector("#coach-page >> text=Working on: basics")
+            assert "Nine short drills" in tab.text_content("#ov-plan")
+            tab.evaluate("toolEnded(S.bot, 'skills', { state: 'stopped' })")
+            tab.wait_for_selector("#coach-verdict >> text=Ready for shooting: basics is done")
+            assert tab.locator("[data-stage=basics].done").count() == 1
+            assert "3 of 3" in tab.text_content("[data-stage=basics] summary")
+            assert tab.get_attribute("[data-stage=shooting]", "open") is not None, "the stage it is at"
+            tab.evaluate("showTab('notes'); showTab('coach')")
+            tab.wait_for_selector("#ov-plan [data-stage=basics]")
 
             tab.click("#coach-go-0")
             tab.wait_for_selector(".tabs [data-tab=settings][aria-selected=true]")

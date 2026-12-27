@@ -15,19 +15,20 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 from array import array
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
-from nitro import ending, problems
+from nitro import ending, first_hour, goback, problems, timeline
 from nitro import exploiter_folders as exploiters  # no PyTorch
-from nitro.config.loader import NOT_UTF8, ConfigError
+from nitro.config.loader import NOT_UTF8, ConfigError, ConfigIssue
 from nitro.config.schema import NitroConfig, StartFromConfig
-from nitro.dashboard import livery
-from nitro.dashboard.jobs import CONSOLE
-from nitro.runs import PRETRAIN_COPY, RunFolder, read_copy_progress, source_paths
+from nitro.dashboard import kept, livery, row_index
+from nitro.dashboard.jobs import CONSOLE, JOB_TOKEN
+from nitro.runs import _CHECKPOINT, PRETRAIN_COPY, RunFolder, read_copy_progress, source_paths
 
 RUNNING = "running.json"  # written by `nitro train` / `nitro resume` while they run (nitro.cli._run)
 STOP_REQUEST = "stop.request"  # asks a running bot to save and stop, as Ctrl+C once does
@@ -63,6 +64,8 @@ def _take_once(request: Path) -> str | None:
         if fresh:
             return None  # made, not written yet
         what = "stop"  # an empty request left behind: a Stop, as an unreadable one always was
+    if what.startswith("stop "):  # for a start by its job (ask_to_stop_start)
+        what = "stop"
     try:
         request.unlink(missing_ok=True)
     except PermissionError:
@@ -72,10 +75,38 @@ def _take_once(request: Path) -> str | None:
 
 def bot_folders(runs: Path) -> list[RunFolder]:
     """Every bot (run folder) in `runs`, newest first."""
+    return [folder for folder, _ in dated_folders(runs)]
+
+
+def dated_folders(runs: Path) -> list[tuple[RunFolder, float]]:
+    """`bot_folders`, each with when it last changed."""
     if not runs.is_dir():
         return []
-    folders = [RunFolder(p) for p in runs.iterdir() if p.is_dir() and (p / "run.json").is_file()]
-    return sorted(folders, key=_last_change, reverse=True)
+    found = (p for p in runs.iterdir() if p.is_dir())
+    folders = [folder for p in found if (folder := RunFolder(p)).info.is_file() or lost_info(folder)]
+    dated = [(folder, _last_change(folder)) for folder in folders]
+    return sorted(dated, key=lambda one: one[1], reverse=True)
+
+
+def lost_info(folder: RunFolder) -> bool:
+    """Whether a folder without run.json is a bot that lost it (deleted by hand or by an antivirus): it has a
+    settings file and a save. Its page offers to repair it; without this it would be gone from the list."""
+    return (
+        not folder.root.name.startswith(".")
+        and not folder.info.exists()
+        and folder.settings.is_file()
+        and bool(saves_of(folder))
+    )
+
+
+def blank(file: Path) -> bool:
+    """Whether a file is there and holds nothing, as a power cut can leave it. As a settings file it would
+    read as every setting at its default."""
+    try:
+        with file.open("rb") as handle:
+            return not handle.read(4096).strip(b"\0 \t\r\n\xef\xbb\xbf")
+    except OSError:
+        return False
 
 
 def _modified(file: Path) -> float:
@@ -86,8 +117,7 @@ def _modified(file: Path) -> float:
 
 
 def _last_change(folder: RunFolder) -> float:
-    times = [p.stat().st_mtime for p in (folder.metrics, folder.settings, folder.info) if p.is_file()]
-    return max(times, default=0.0)
+    return max(_modified(file) for file in (folder.metrics, folder.settings, folder.info))
 
 
 def running(folder: RunFolder) -> dict[str, Any] | None:
@@ -98,7 +128,53 @@ def running(folder: RunFolder) -> dict[str, Any] | None:
         pid, info["started"] = int(info["pid"]), float(info.get("started") or 0)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    if same_in_original(folder, info, RUNNING):
+        return None
     return info if pid_alive(pid) and _is_python(pid) else None
+
+
+def ask_to_stop_start(folder: RunFolder, token: str) -> None:
+    """Asks the trainer started with the job `token`, which still loads, not to train."""
+    (folder.root / STOP_REQUEST).write_text(f"stop {token}\n", encoding="utf-8")
+
+
+def start_was_stopped(folder: RunFolder) -> bool:
+    """Whether Stop was pressed for this very start before it trained: a request of its own job. Any other
+    request there is older than this start and means nothing."""
+    token = os.environ.get(JOB_TOKEN, "")
+    try:
+        return bool(token) and token in (folder.root / STOP_REQUEST).read_text(encoding="utf-8").split()
+    except (OSError, ValueError):
+        return False
+
+
+def _original(folder: RunFolder, info: dict[str, Any]) -> Path | None:
+    """The bot whose trainer wrote `info` (it names its folder in "bot"), when `folder` is a copy made of that
+    bot's folder; None otherwise, also when that bot is not there (this one was renamed)."""
+    name = info.get("bot")
+    if not isinstance(name, str) or name == folder.root.name:
+        return None
+    try:
+        other = folder.root.with_name(name)
+        # The same folder under another name: Windows takes capitals and small letters alike.
+        return other if (other / "run.json").is_file() and not other.samefile(folder.root) else None
+    except (OSError, ValueError):
+        return None
+
+
+def same_in_original(folder: RunFolder, info: dict[str, Any], file: str) -> bool:
+    """Whether `info`, read from the `file` in `folder`, came there with a copy of the bot's folder made while
+    it trained: the process it names is the original's, whose own `file` says so too."""
+    original = _original(folder, info)
+    if original is None:
+        return False
+    try:
+        theirs = json.loads((original / file).read_text(encoding="utf-8"))
+        return all(theirs.get(key) == info.get(key) for key in ("pid", "bot")) and (
+            float(theirs.get("started") or 0) == float(info.get("started") or 0)
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 _TRAINED_SINCE = 60.0  # seconds after its noted ending from which a bot's files say it trained again
@@ -123,6 +199,15 @@ def unsaid(folder: RunFolder, training: bool = False) -> problems.Problem | None
     return problems.from_output(text, 1, folder.root.name, training=trained)
 
 
+def _last_trained(folder: RunFolder, saves: Sequence[Path]) -> float:
+    """When training last wrote the bot's metrics or its newest save. Going back to a save cuts the metrics
+    too, and notes itself after that: no training."""
+    metrics = _modified(folder.metrics)
+    if metrics <= _modified(folder.root / goback.HISTORY):
+        metrics = 0.0
+    return max(metrics, _modified(saves[-1] / "state.pt") if saves else 0.0)
+
+
 def ended(folder: RunFolder, saves: Sequence[Path]) -> dict[str, Any] | None:
     """How the training of a bot that is not training last ended (`nitro.ending`): {"how", "at", "why",
     "save", "saved"}, the newest save it carries on from and when that was made. A running.json whose trainer
@@ -130,12 +215,13 @@ def ended(folder: RunFolder, saves: Sequence[Path]) -> dict[str, Any] | None:
     None when nothing says: a bot not started yet, or one last trained before this file, or since it by an
     older NitroLearn that does not write it."""
     found = ending.read(folder.root)
-    newest_change = max(_modified(folder.metrics), _modified(saves[-1] / "state.pt") if saves else 0.0)
+    newest_change = _last_trained(folder, saves)
     if found is not None and newest_change > found["at"] + _TRAINED_SINCE:
         found = None
     try:
         left = json.loads((folder.root / RUNNING).read_text(encoding="utf-8"))
-        started = float(left.get("started", 0))
+        # A copy made while the bot trained: that training was not this one's.
+        started = 0.0 if _original(folder, left) is not None else float(left.get("started", 0))
     except (OSError, ValueError, AttributeError, TypeError):
         started = 0.0
     if started and (found is None or found["at"] < started):
@@ -153,6 +239,13 @@ def ended(folder: RunFolder, saves: Sequence[Path]) -> dict[str, Any] | None:
     save = saves[-1] if saves else None
     made = _modified(save / "state.pt") if save is not None else None
     return {**found, "save": int(save.name) if save is not None else None, "saved": made}
+
+
+def _went_back(folder: RunFolder) -> bool:
+    """Whether it went back to a save (or got its training back) and has not trained since."""
+    turns = goback.history(folder.root)
+    starts = [line["at"] for line in timeline.read(folder.root) if line["what"] == timeline.START]
+    return bool(turns) and float(turns[-1]["at"]) > (starts[-1] if starts else 0.0) and "to" in turns[-1]
 
 
 def claim(folder: RunFolder, info: dict[str, Any]) -> bool:
@@ -177,10 +270,25 @@ def claim(folder: RunFolder, info: dict[str, Any]) -> bool:
             else:
                 if running(folder) is not None:
                     return False
-            marker.unlink(missing_ok=True)  # left behind by a trainer that ended
+            # Left behind by a trainer that ended. Taken away by renaming it: another one starting now may
+            # have done that already and written its own, which is then given back.
+            taken = marker.with_name(f"{RUNNING}.{os.getpid()}-{threading.get_ident()}")
+            try:
+                os.replace(marker, taken)
+            except FileNotFoundError:
+                continue
+            if taken.read_text(encoding="utf-8") != text:
+                os.replace(taken, marker)
+                return False
+            taken.unlink(missing_ok=True)
             continue
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write(json.dumps(info))
+        for taken in folder.root.glob(f"{RUNNING}.*"):  # the PC went off before one of these was deleted
+            pid = taken.name.removeprefix(f"{RUNNING}.").partition("-")[0]
+            if pid.isdigit() and not pid_alive(int(pid)):
+                with contextlib.suppress(OSError):
+                    taken.unlink()
         return True
     return False
 
@@ -292,6 +400,10 @@ def _kept(column: str) -> bool:
     return column in _KEPT or column.startswith(("raw_", "paid_", "own_abs_", "fired_", "replay_mix_"))
 
 
+_ANSWERS_KEPT = 8  # of one file (`Metrics.once`)
+T = TypeVar("T")
+
+
 @dataclass
 class Metrics:
     """A bot's metrics.csv as the dashboard needs it: the newest row whole, the columns its reward shares and
@@ -316,6 +428,24 @@ class Metrics:
     starts: array[int] = field(default_factory=lambda: array("q"))  # each counted row's first byte
     ends: array[int] = field(default_factory=lambda: array("q"))  # and the byte after its text
     parsed: dict[int, array[float]] = field(default_factory=dict)  # row -> its cells as numbers
+    seen: bytes = b""  # the last bytes read (`_before`)
+    header_mark: int = 0  # the header line's checksum
+    marks: list[tuple[int, int, int]] = field(default_factory=list)  # a long file's (`row_index.Rows`)
+    thin: dict[int, array[float]] = field(default_factory=dict)  # and its thinned rows' numbers
+    worked: dict[Any, tuple[Any, Any]] = field(default_factory=dict)  # answers from it as it is now (`once`)
+
+    def once(self, name: Any, about: Any, work: Callable[[], T]) -> T:
+        """What `work` makes of these rows and of `about`, kept under `name` until the file or `about`
+        changes: the page of a bot that does not train asks the same every few seconds. Not to be changed by
+        who gets it."""
+        mark = (self.identity, self.count, about)
+        held = self.worked.get(name)
+        if held is None or held[0] != mark:
+            if len(self.worked) >= _ANSWERS_KEPT:
+                self.worked.clear()
+            held = self.worked[name] = (mark, work())
+        found: T = held[1]
+        return found
 
     def value(self, column: str, row: int) -> float | None:
         """The column's number in `row`, None where empty, or where only a thinned copy is kept and `row`
@@ -336,27 +466,30 @@ class Metrics:
         fetched once (the charts ask for every chart's rows: millions of cells one by one took seconds).
         `every`: any row will do, also one the charts do not keep, read from the file for this call only."""
         with _PARSING:
-            if every:
-                parsed = self._parse(sorted(set(rows)))
-                table = [parsed[row] for row in rows]
-            else:
+            if not every:
                 self.prefetch(rows)
-                table = [self.numbers(row) for row in rows]
-        charted = [every or self._charted(row) for row in rows]
+            parsed = self._parse(sorted(set(rows))) if every else self.parsed
+            table = [parsed[row] for row in rows]
+        thin, tail = set(self.thin_rows), range(self.tail_first, self.count)
+        charted = [every or row in tail or row in thin for row in rows]
+        whole, width = all(charted), len(self.header)
+        # Many columns: every number side by side, so a column is one slice of them.
+        cells = array("d", b"".join(map(array.tobytes, table))) if len(columns) > 16 else None
         out: dict[str, list[float | None]] = {}
         for column in columns:
             index = self.columns[column]._index if column in self.columns else self.charted.get(column)
             if index is None:
                 out[column] = [None] * len(rows)
                 continue
-            found = [numbers[index] for numbers in table]
-            if column in self.columns:
-                out[column] = [v if math.isfinite(v) else None for v in found]
-            else:  # a chart's column: single precision, on its kept rows only
-                single = array("f", found).tolist()
-                out[column] = [
-                    v if ok and math.isfinite(v) else None for v, ok in zip(single, charted, strict=True)
-                ]
+            found = cells[index::width] if cells else array("d", [numbers[index] for numbers in table])
+            numbers = (found if column in self.columns else array("f", found)).tolist()
+            if column not in self.columns and not whole:  # a chart's column: on its kept rows only
+                numbers = [v if ok else math.nan for v, ok in zip(numbers, charted, strict=True)]
+            # One that is no number makes the sum none; a sum past the largest number only looks closer.
+            if math.isfinite(sum(numbers)):
+                out[column] = cast(list[float | None], numbers)
+            else:
+                out[column] = [v if math.isfinite(v) else None for v in numbers]
         return out
 
     def _charted(self, row: int) -> bool:
@@ -370,6 +503,20 @@ class Metrics:
         older = self.thin_rows[bisect.bisect_left(self.thin_rows, first) :]
         newest = range(max(first, self.tail_first), self.count)
         return [r for r in older if r < self.tail_first] + list(newest)
+
+    def keep_new(self, before: int) -> None:
+        """Chooses the rows kept for the charts among those from `before` on (0: among all of them, anew): of
+        a long file read at once, the rows neither thinned in nor among the newest are not."""
+        if not before:
+            self.stride, self.tail_first = _kept_at(self.count)
+            self.thin_rows = list(range(0, self.count, self.stride))
+            return
+        newest = self.count - 2 * _TAIL_ROWS
+        for row in range(before, self.count):
+            if row < newest and row % self.stride:
+                self._skip(row)
+            else:
+                self._keep(row)
 
     def numbers(self, row: int) -> array[float]:
         """Row `row`'s cells as numbers (0 = the oldest counted row)."""
@@ -417,6 +564,7 @@ class Metrics:
                 return
             if len(self.parsed) + len(wanted) > _ROWS_KEPT:
                 self.parsed.clear()
+                wanted = sorted(set(rows))  # those that were there too
             self.parsed.update(self._parse(wanted))
 
     def _parse(self, wanted: list[int]) -> dict[int, array[float]]:
@@ -425,6 +573,9 @@ class Metrics:
 
         if self.file is None or not wanted:
             return {}
+        if self.thin and any(row in self.thin for row in wanted):
+            known = {row: self.thin[row] for row in wanted if row in self.thin}
+            return known | self._parse([row for row in wanted if row not in known])
         width = len(self.header)
         starts = array("q", (self.starts[r] for r in wanted))
         ends = array("q", (self.ends[r] for r in wanted))
@@ -501,37 +652,108 @@ def _read(folder: RunFolder) -> Metrics:
         stat = file.stat()
     except OSError:
         return Metrics()
-    found = _CACHE.get(file)
+    found, fresh = _CACHE.get(file), False
     identity = (stat.st_dev, stat.st_ino, stat.st_mtime, stat.st_size)
     if found and found.identity == identity:
         return found
-    if found is None or found.identity[:2] != identity[:2] or stat.st_size < found.offset:
-        found = Metrics(file=file)  # a new or rewritten file
+    if (
+        found is None
+        or found.identity[:2] != identity[:2]
+        or stat.st_size < found.offset
+        or _before(file, found.offset) != found.seen
+        or (found.header and _header_mark(file) != found.header_mark)
+    ):
+        before, found, fresh = found, Metrics(file=file), True  # a new or rewritten file
+        if _read_header(found, file) and stat.st_size >= row_index.FROM:
+            _carry_on(found, before)
     if not found.header and not _read_header(found, file):
         found.identity = identity
         _CACHE[file] = found
         return found
     from nitro import _core
 
-    before = found.count
-    starts, ends, quoted, found.offset = _core.csv_rows(file, found.offset, len(found.header))
+    count, offset = found.count, found.offset
+    starts, ends, quoted, found.offset = _core.csv_rows(file, offset, len(found.header))
     _add_rows(found, array("q", starts), array("q", ends), set(quoted))
-    # A long file read at once: rows neither thinned in nor among the newest are not kept for the charts.
-    newest = found.count - 2 * _TAIL_ROWS
-    for row in range(before, found.count):
-        if row < newest and row % found.stride:
-            found._skip(row)
-        else:
-            found._keep(row)
-    if found.count > before:
+    if fresh:
+        found.keep_new(0)
+    elif found.count > count:
+        found.keep_new(count)
+    if found.count and (found.count > count or not found.last):
         found.last = found.cells(found.count - 1)
+    found.seen = _before(file, found.offset)
+    if found.offset - offset >= row_index.FROM:
+        _keep_rows(found, file)
     found.identity = identity
     _CACHE[file] = found
     return found
 
 
+def _kept_at(count: int) -> tuple[int, int]:
+    """The stride and the first of the newest rows kept (`Metrics.stride`, `tail_first`) once `count` rows
+    were read at once: what keeping or skipping them one by one comes to."""
+
+    def stride(rows: int) -> int:
+        found = 1
+        while -(-rows // found) > _THIN_ROWS:
+            found *= 2
+        return found
+
+    row = count - 2 * _TAIL_ROWS - 1  # the last one that may be skipped
+    while row > 0 and row % stride(row) == 0:
+        row -= 1
+    first = row + 1 if row > 0 else 0
+    while count - first >= 2 * _TAIL_ROWS:
+        first += _TAIL_ROWS
+    return stride(count), first
+
+
+def _carry_on(found: Metrics, before: Metrics | None) -> None:
+    """Takes over into `found` (its header read) the rows known of its file, from `before` or kept on disk,
+    that are still there, so only what follows them is read."""
+    assert found.file is not None
+    known: Metrics | row_index.Rows | None = before
+    count = 0
+    if before is not None and before.marks and before.header_mark == found.header_mark:
+        count = row_index.valid_rows(found.file, before.marks)
+    if not count:
+        known = row_index.load(found.file, found.header_mark, len(found.header))
+        count = row_index.valid_rows(found.file, known.marks) if known is not None else 0
+    if known is None or not count:
+        return
+    found.count, found.offset = count, next(at for row, at, _ in known.marks if row == count)
+    found.starts, found.ends = known.starts[:count], known.ends[:count]
+    found.marks = [mark for mark in known.marks if mark[0] <= count]
+    found.thin = {row: numbers for row, numbers in known.thin.items() if row < count}
+
+
+def _keep_rows(found: Metrics, file: Path) -> None:
+    """Marks the long file just read, reads the numbers of its thinned rows (the charts ask for them next) and
+    keeps all of it for the next start."""
+    found.marks = row_index.marks(file, found.starts, found.offset)
+    if not found.marks:  # cut meanwhile: the next call sees another file
+        return
+    found.thin = found._parse(found.thin_rows)
+    rows = row_index.Rows(found.header_mark, found.offset, found.starts, found.ends, found.marks, found.thin)
+    row_index.save(file, rows, len(found.header))
+
+
+def _before(file: Path, offset: int) -> bytes:
+    """The bytes just before `offset`: about the last row read, whose numbers no other training repeats."""
+    size = min(offset, 4096)
+    with file.open("rb") as handle:
+        handle.seek(offset - size)
+        return handle.read(size)
+
+
 def _text(line: bytes) -> str:
     return line.decode("utf-8", errors="replace").removesuffix("\r")
+
+
+def _header_mark(file: Path) -> int:
+    """The checksum of the header line."""
+    with file.open("rb") as handle:
+        return zlib.crc32(handle.readline())
 
 
 def _read_header(found: Metrics, file: Path) -> bool:
@@ -548,6 +770,7 @@ def _read_header(found: Metrics, file: Path) -> bool:
         if column not in found.columns and column != "iteration"
     }
     found.offset = len(line)
+    found.header_mark = zlib.crc32(line)
     return True
 
 
@@ -759,6 +982,21 @@ def latest_rounds(rounds: int) -> int:
 
 
 _SPEEDS: dict[Path, tuple[tuple[int, int, float, int], float | None]] = {}
+_TOUCHES: dict[Path, tuple[Any, float | None]] = {}
+
+
+def recent_touches(folder: RunFolder) -> float | None:
+    """Ball touches a minute over the newest rounds: after every start and save all games begin anew at once,
+    and in the round after that hardly a car has reached the ball. Read again when the metrics changed."""
+    found = ends(folder)
+    if "touches_per_minute" not in found.header or not found.last:
+        return None
+    known = _TOUCHES.get(folder.metrics)
+    if known is None or known[0] != found.identity:
+        at = found.header.index("touches_per_minute")
+        touches = [v for row in newest_rows(folder, LATEST_ROUNDS) if (v := number(row[at])) is not None]
+        known = _TOUCHES[folder.metrics] = (found.identity, sum(touches) / len(touches) if touches else None)
+    return known[1]
 
 
 def recent_speed(folder: RunFolder) -> float | None:
@@ -834,24 +1072,64 @@ class _ShapesOnly(pickle.Unpickler):
         return None
 
 
-_FACTS: dict[str, tuple[float, dict[str, Any]]] = {}  # save file -> (its mtime, save_facts)
+_SAVES: dict[Path, tuple[float, dict[str, Path]]] = {}  # checkpoints folder -> (when looked into, its saves)
+_LOOK_AGAIN = 60.0  # seconds after which every save of a bot is looked into again
 
 
-def save_facts(file: Path) -> dict[str, Any]:
-    """What the dashboard reads from a save (a checkpoint's state.pt) without PyTorch: its networks'
-    parameters, its agent steps and where its run started from. Read once per version of the file; {} for
-    one it cannot read."""
+def saves_of(folder: RunFolder) -> list[Path]:
+    """`folder.complete_checkpoints()` for what the pages show and ask for every few seconds: a bot has
+    hundreds of saves, and a finished save stays finished. The folder is listed each time, so a new save and a
+    deleted one show at once, and the newest save is looked into each time; an older one only every
+    `_LOOK_AGAIN` seconds (its folder still there, but its state.pt taken out by hand: it shows until then).
+    Not for work on the saves."""
+    place, now = folder.checkpoints, time.monotonic()
     try:
-        mtime = file.stat().st_mtime
+        names = sorted(name for name in os.listdir(place) if _CHECKPOINT.match(name))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    at, known = _SAVES.get(place, (now, {}))
+    if now - at >= _LOOK_AGAIN:
+        at, known = now, {}
+    found: list[Path] = []
+    for name in reversed(names):
+        path = known.get(name) if found else None
+        if path is None:
+            path = place / name
+            if not (path / "state.pt").is_file():
+                continue
+        found.append(path)
+    found.reverse()
+    _SAVES[place] = (at, {path.name: path for path in found})
+    return found
+
+
+_FACTS: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # save file -> (its time and size, save_facts)
+
+
+def save_facts(file: Path, settings: bool = False) -> dict[str, Any]:
+    """What the dashboard reads from a save (a checkpoint's state.pt) without PyTorch: its networks'
+    parameters, its agent steps and where its run started from. With `settings` also the fixed
+    settings it was made with. Read once per version of the file, those of a bot's save kept for the next
+    start; {} for one it cannot read."""
+    try:
+        stat = file.stat()
     except OSError:
         return {}
+    mark = (stat.st_mtime_ns, stat.st_size)
     known = _FACTS.get(str(file))
-    if known is None or known[0] != mtime:
-        try:
-            known = (mtime, _facts(_state(file, held=True)))
-        except OSError:  # held by another program: not kept, it can be over in a moment
-            return {}
-        _FACTS[str(file)] = known
+    if known is None or known[0] != mark or (settings and "settings" not in known[1]):
+        bot = file.parents[2] if file.name == "state.pt" and file.parents[1].name == "checkpoints" else None
+        place = kept.place(bot, "saves") if bot is not None and not settings else None
+        made_from = [file.parent.name, *mark, kept.code(sys.modules[__name__])]
+        facts = kept.read_json(place, made_from)
+        if facts is None:
+            try:
+                facts = _facts(_state(file, held=True))
+            except OSError:  # held by another program: not kept, it can be over in a moment
+                return {}
+            if facts:
+                kept.write_json(place, made_from, {k: v for k, v in facts.items() if k != "settings"})
+        known = _FACTS[str(file)] = (mark, facts)
     return known[1]
 
 
@@ -909,10 +1187,11 @@ def saved_settings(file: Path) -> dict[str, Any]:
     return flat if isinstance(flat, dict) else {}
 
 
-def network_size(folder: RunFolder) -> dict[str, int] | None:
+def network_size(folder: RunFolder, saves: Sequence[Path] | None = None) -> dict[str, int] | None:
     """The parameters of the networks in the bot's newest save: in all, and in the shared trunk (with the
-    attention encoder), the policy and the value network. None without a save, or one it cannot read."""
-    saves = folder.complete_checkpoints()
+    attention encoder), the policy and the value network. None without a save, or one it cannot read. `saves`:
+    its `complete_checkpoints` when known."""
+    saves = folder.complete_checkpoints() if saves is None else saves
     if not saves:
         return None
     found: dict[str, int] | None = save_facts(saves[-1] / "state.pt").get("parameters")
@@ -979,11 +1258,11 @@ def source_setting(name: str, at: int, runs: Path, path: str) -> Any:
     without PyTorch; None for no save, or a save without it."""
     for where in source_paths(name, runs):
         if (where / "state.pt").is_file():
-            return save_facts(where / "state.pt").get("settings", {}).get(path)
+            return save_facts(where / "state.pt", True).get("settings", {}).get(path)
         folder = RunFolder(where)
         if folder.info.is_file():
             saves = [p for p in folder.complete_checkpoints() if not at or int(p.name) == at]
-            return save_facts(saves[-1] / "state.pt").get("settings", {}).get(path) if saves else None
+            return save_facts(saves[-1] / "state.pt", True).get("settings", {}).get(path) if saves else None
     return None
 
 
@@ -1126,26 +1405,32 @@ def start_choices(runs: Path, own: str) -> list[dict[str, Any]]:
     return [
         {"value": f.root.name, "label": f.root.name, "saves": [int(p.name) for p in reversed(saves)]}
         for f in sorted(bot_folders(runs), key=lambda f: f.root.name.lower())
-        if f.root.name != own and (saves := f.complete_checkpoints())
+        if f.root.name != own and (saves := saves_of(f))
     ]
 
 
-def damaged(folder: RunFolder) -> str:
+def damaged(folder: RunFolder, saves: Sequence[Path] | None = None) -> str:
     """Which of the files a bot cannot be read without is missing or damaged (its settings file gone, its
-    run.json cut short, as by a power cut), in plain words; "" when both are there."""
+    run.json cut short, as by a power cut), in plain words; "" when both are there. `saves`: its
+    `complete_checkpoints` when known."""
+    if saves is None:
+        saves = folder.complete_checkpoints()
     if not folder.settings.is_file():
         what = f"Its file {folder.settings.name} is missing."
+    elif blank(folder.settings):
+        what = f"Its file {folder.settings.name} is empty, as a power cut can leave it."
     else:
         try:
             Path(json.loads(folder.info.read_text(encoding="utf-8"))["settings_dir"])
             return ""
         except (OSError, ValueError, KeyError, TypeError):
-            kept = "settings and saves are" if folder.complete_checkpoints() else "settings are"
+            kept = "settings and saves are" if saves else "settings are"
             return (
-                f"Its file {folder.info.name}, which says where its settings came from, is damaged. Its "
+                f"Its file {folder.info.name}, which says where its settings came from, is "
+                f"{'damaged' if folder.info.exists() else 'missing'}. Its "
                 f"{kept} still here. Repair this bot: that writes the file anew."
             )
-    kept = " Its saves are still in its folder." if folder.complete_checkpoints() else ""
+    kept = " Its saves are still in its folder." if saves else ""
     return f"{what}{kept} If you have a copy of that file, put it back in its folder."
 
 
@@ -1162,10 +1447,44 @@ def settings_words(folder: RunFolder, err: ConfigError) -> str:
         written = re.split(r"\s+#", written)[0]  # without the comment after it
         name = "" if not issue.path or issue.path.rpartition(".")[2] in written else f"{issue.path}: "
         said = issue.message.replace("this is not valid TOML: ", "NitroLearn cannot read this line: ")
+        if slip := _slip(lines, issue):
+            said = f"{slip}. {said}"
         out.append((f"Line {issue.line}:  {written}\n    " if written else "") + name + said)
         if issue.hint:
             out.append(f"    {issue.hint}")
     return "\n".join(out)
+
+
+def _slip(lines: list[str], issue: ConfigIssue) -> str:
+    """What to do about a line that cannot be read, when it is one of the usual slips of the pen; "" else."""
+    if "TOML says" not in issue.message or not issue.line or issue.line > len(lines):
+        return ""
+    if "Unclosed array" in issue.message:
+        return "a list in the lines before it misses its closing ]"
+    if "Cannot declare" in issue.message or "Cannot overwrite" in issue.message:
+        return "this is in the file twice: take one of the two out"
+    line = lines[issue.line - 1]
+    value = re.split(r"\s+#", line.partition("=")[2])[0].strip()
+    if re.fullmatch(r"-?\d+,\d+", value):
+        return f"use a dot for the decimal point: {value.replace(',', '.')}"
+    if re.search("[\u201c\u201d\u201e\u2018\u2019]", value):
+        return 'use straight quotes: "'
+    if value.count('"') % 2:
+        return 'a quote " is missing'
+    return ""
+
+
+def _with_slip(folder: RunFolder, err: ConfigError, said: str) -> str:
+    """`said` (`problems.mistakes`) with the answer to a usual slip in the line it names."""
+    try:
+        lines = folder.settings.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return said
+    for issue in err.issues:
+        unreadable = f"Line {issue.line} is not written the way a settings file is"
+        if unreadable in said and (slip := _slip(lines, issue)):
+            said = said.replace(unreadable, f"{unreadable}: {slip}", 1)
+    return said
 
 
 UNREADABLE = "One of its files is damaged, so NitroLearn cannot show it."
@@ -1197,10 +1516,14 @@ def listed_settings(folder: RunFolder) -> tuple[NitroConfig | None, str]:
         return known[1], known[2]
     config, problem = None, ""
     try:
-        config = folder.load_settings()
+        if blank(folder.settings):
+            problem = damaged(folder)
+        else:
+            config = folder.load_settings()
     except ConfigError as err:
         found = problems.from_error(err)
-        problem = found.text if NOT_UTF8 in str(err) else problems.mistakes(str(err))
+        words = _with_slip(folder, err, problems.mistakes(str(err)))
+        problem = found.text if NOT_UTF8 in str(err) else words
         _WORDS[folder.root] = settings_words(folder, err)
         _MENDS[folder.root] = _mends(folder, err)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
@@ -1247,7 +1570,7 @@ def problem_parts(folder: RunFolder, problem: str) -> dict[str, Any]:
         from nitro.dashboard import fixing
 
         folder_button = {"do": "open_bot_folder", "label": "Open its folder", **who}
-        if folder.settings.is_file():
+        if folder.settings.is_file() and not blank(folder.settings):
             repair = {"do": "repair_bot", "label": "Repair this bot", **who}
             return {"problem_actions": [repair, folder_button]}
         take = {**back, "label": "Take the settings of its last save"}
@@ -1260,14 +1583,17 @@ def problem_parts(folder: RunFolder, problem: str) -> dict[str, Any]:
     return {"problem_details": words, "problem_actions": actions}
 
 
-def summary(folder: RunFolder) -> dict[str, Any]:
-    """One bot as the dashboard lists it."""
-    saves = folder.complete_checkpoints()
+def summary(folder: RunFolder, changed: float | None = None) -> dict[str, Any]:
+    """One bot as the dashboard lists it. `changed`: when it last changed, when known (`dated_folders`)."""
+    saves = saves_of(folder)
     speed = recent_speed(folder)
     row = newest(folder)
     state = running(folder)
+    going_back = state is not None and state.get("command") == [goback.COMMAND]  # its saves move
+    if going_back:
+        state = None
     config, problem = listed_settings(folder)
-    so_far = folder.copy_so_far() if saves else None
+    so_far = folder.copy_so_far(saves) if saves else None
     own = [] if so_far is not None else saves  # a save of an unfinished copy is not its own networks
     copies = config is not None and config.pretrain.enabled
     copying = ((folder.root / "pretrained").is_dir() or copies) and not own
@@ -1282,23 +1608,25 @@ def summary(folder: RunFolder) -> dict[str, Any]:
         "problem": problem,
         **(problem_parts(folder, problem) if problem else {}),
         # Not a mistake in its settings: one of its files is missing, damaged or cannot be opened now.
-        "damaged": bool(problem and (problem.startswith(_LOCKED) or damaged(folder))),
+        "damaged": bool(problem and (problem.startswith(_LOCKED) or damaged(folder, saves))),
         "saves": len(saves),
         "newest_save": int(saves[-1].name) if saves else None,
         "agent_steps": agent_steps,
         "steps_per_second": speed,
         "reward_per_step": row.get("reward_per_step"),
-        "touches": row.get("touches_per_minute"),
-        "updated": _last_change(folder),
+        "touches": recent_touches(folder),
+        "updated": _last_change(folder) if changed is None else changed,
         "started_from": start["source"] if start["kind"] == "from" else "",
         "start": start,
         "start_word": start["word"],
         "copied_replays": (folder.root / "pretrained").is_dir(),
+        "going_back": going_back,
+        "set_aside": (folder.root / goback.FOLDER).is_dir(),
         # Its first start copies the replays, saves and stops; the next one trains.
         "copy_first": copies and not own,
         "copy_so_far": so_far,  # its save holds the copy part-way: {"learned", "limit"} replays
         "warmup": warmup(config, start, agent_steps) if own else None,
-        "parameters": network_size(folder) if saves else None,
+        "parameters": network_size(folder, saves) if saves else None,
         "livery": livery.read(folder.root),  # its emblem: {mark, main, contrast, flip, chosen, number}
         # Which exploiter phase it is in; empty with exploiters off.
         "exploiters": exploiter_line(folder.root, config, int(saves[-1].name) if saves else 0)
@@ -1306,6 +1634,7 @@ def summary(folder: RunFolder) -> dict[str, Any]:
         else "",
     }
     out["ended"] = None if state else ended(folder, saves)
+    out["went_back"] = not state and _went_back(folder)
     if state:
         out["running_since"] = state.get("started", 0)
         out["running_seconds"] = max(0.0, time.time() - float(state.get("started", time.time())))
@@ -1320,10 +1649,16 @@ def summary(folder: RunFolder) -> dict[str, Any]:
                 "observation": config.env.observation,
                 "ball_prediction": list(config.env.ball_prediction),
                 "encoder": config.model.encoder,
+                # The layers of a plain network, the policy's and the value's alike.
+                "brain": list(config.model.policy)
+                if config.model.encoder == "mlp"
+                and not config.model.shared
+                and config.model.policy == config.model.value
+                else None,
                 "gco": config.model.value_heads_apart,  # the GCO design: a value side with heads of its own
                 "obs_team_size": config.env.obs_team_size,
                 "sizes": watch_sizes(config),
-                "checkpoint_minutes": config.run.checkpoint_minutes,
+                "checkpoint_minutes": first_hour.save_minutes(config, any(int(p.name) > 0 for p in saves)),
                 "checkpoint_steps": config.run.checkpoint_steps,  # above 0: saves go by steps
             }
         )

@@ -4,8 +4,10 @@ kept), what each setting means, and whether a package can teach this bot. Reads 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
+import os
 import tomllib
 from pathlib import Path
 from typing import Any, get_type_hints
@@ -126,6 +128,27 @@ def fit(package: specialist.Package, bot: NitroConfig) -> dict[str, list[str]]:
     return {"problems": problems, "notes": notes}
 
 
+_PACKAGES: dict[Path, tuple[list[tuple[str, int, int]], specialist.Package]] = {}
+
+
+def _loaded(path: Path, folder: Path) -> specialist.Package:
+    """`specialist.load`, read and checked again only when a file of the package came, went or changed (its
+    size or time): the lists of packages are asked for every 2 seconds while one is checked."""
+    files = []
+    for place, _, names in os.walk(path):
+        for name in names:
+            file = os.path.join(place, name)
+            with contextlib.suppress(OSError):  # gone meanwhile
+                stat = os.stat(file)
+                files.append((file, stat.st_size, stat.st_mtime_ns))
+    files.sort()
+    known = _PACKAGES.get(path)
+    if known is None or known[0] != files:
+        _PACKAGES.pop(path, None)
+        known = _PACKAGES[path] = (files, specialist.load(str(path), folder))
+    return known[1]
+
+
 def packages(bot: NitroConfig | None, folder: Path | None = None) -> list[dict[str, Any]]:
     """Every package, its summary and (with `bot`) whether it can teach that bot."""
     if folder is None:
@@ -136,7 +159,7 @@ def packages(bot: NitroConfig | None, folder: Path | None = None) -> list[dict[s
         if not (path / "specialist.toml").is_file():
             continue
         try:
-            package = specialist.load(str(path), folder)
+            package = _loaded(path, folder)
         except specialist.PackageError as err:
             out.append({"name": path.name, "folder": str(path), "problem": str(err)})
             continue

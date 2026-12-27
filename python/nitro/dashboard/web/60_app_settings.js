@@ -241,6 +241,7 @@ function drawEditBuild() {
   put($("#edit-build"), editBuildHTML());
   buildTextDown();
 }
+ACTIONS["open-bots"] = async () => { const out = await call("open_folder", "", "bots"); if (out.error) toast(out, true); };
 ACTIONS["open-code"] = async () => { const out = await call("open_folder", "", "code"); if (out.error) toast(out, true); };
 ACTIONS["open-rewards-guide"] = async () => { const out = await call("open_folder", "", "rewards-guide"); if (out.error) toast(out, true); };
 
@@ -289,7 +290,7 @@ function prefsView() {
           ${row("Look", "Dark or light. The top band stays black in both.", `<div class="seg" data-seg="theme"><button type="button" data-v="dark" aria-pressed="${S.theme === "dark"}">Dark</button><button type="button" data-v="light" aria-pressed="${S.theme === "light"}">Light</button></div>`)}
           ${S.home && S.home.can_stay_awake ? row("Keep this PC awake while a bot trains", AWAKE_SAYS, `<input class="sw" type="checkbox" id="keep-awake" ${prefs.keep_awake === true ? "checked" : ""} aria-label="Keep this PC awake while a bot trains">`) : ""}
           ${row("RLBot", "The program that plays your bot in a real Rocket League match, offline. Open RLBot (top right) starts it.", `<span class="mono" style="font-size:13px;overflow-wrap:anywhere;">${prefs.rlbot_program ? esc(prefs.rlbot_program) : "Not chosen yet"}</span><button type="button" class="btn small" data-act="rlbot-choose">Choose RLBot…</button>`)}
-          ${row("Bots folder", "Where your bots, their saves and their settings are kept.", `<span class="mono" style="font-size:13px;overflow-wrap:anywhere;">${esc(S.home && S.home.runs)}</span>`)}
+          ${row("Bots folder", "Where your bots, their saves and their settings are kept.", `<span class="mono" style="font-size:13px;overflow-wrap:anywhere;">${esc(S.home && S.home.runs)}</span><button type="button" class="btn small" data-act="open-bots">Open the folder</button>`)}
         </div>
       </section>
       <section id="update"><div class="heading"><h2 class="display">Update NitroLearn</h2><span class="muted grow" id="upd-sub">${esc(updateSubtitle())}</span></div>
@@ -297,6 +298,9 @@ function prefsView() {
           ${row("Check for new versions when NitroLearn opens", "At most once a day, NitroLearn asks GitHub for the number of its newest version, and the Bots page tells you when a new one is out. Nothing about you or this PC is sent, and nothing is downloaded or changed until you press Update now. Off: only the button below checks.", `<input class="sw" type="checkbox" id="pref-check-updates" ${checksOnOpen() ? "checked" : ""} aria-label="Check for new versions when NitroLearn opens">`)}
         </div>
         <div class="card pad upd-card" id="upd-box"></div>
+        <div class="set-rows">
+          ${row("Repair NitroLearn", "If something of NitroLearn itself does not work: it closes, puts its own files right and opens again. Your bots, saves and settings stay as they are.", actionsHTML([{ do: "repair", label: "Repair NitroLearn", part: "" }]).replace(" strong", ""))}
+        </div>
       </section>
       <section id="editing"><div class="heading"><h2 class="display">Editing NitroLearn</h2><span class="muted grow">For people who change NitroLearn's own code.</span></div>
         <div class="set-rows">

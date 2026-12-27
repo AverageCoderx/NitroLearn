@@ -6,6 +6,7 @@ import dataclasses
 import json
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -129,7 +130,7 @@ def test_export_run_writes_a_complete_bot_folder(tmp_path: Path) -> None:
     assert not exported.built
     bot_toml = (out / "bot.toml").read_text(encoding="utf-8")
     assert 'name = "My Bot"' in bot_toml and 'agent_id = "nitrolearn/my-bot"' in bot_toml
-    assert 'run_command = "nitro_bot.exe policy.nwt"' in bot_toml
+    assert tomllib.loads(bot_toml)["settings"]["run_command"] == ".\\nitro_bot.exe policy.nwt"
     readme = (out / "README.md").read_text(encoding="utf-8")
     assert "2,000,000 agent steps" in readme and "action delay 1 tick)" in readme
     assert "building it was skipped (`nitro export --no-build`)" in readme

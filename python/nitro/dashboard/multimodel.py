@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -42,28 +43,22 @@ def _game(config: NitroConfig) -> str:
 def describe_bot(folder: RunFolder) -> dict[str, Any]:
     """One of the user's bots as a possible model: its kind, size and game, read from its settings (no save
     is loaded, so the list comes quickly)."""
-    from nitro.model import parameter_counts
-
     out: dict[str, Any] = {"name": folder.root.name, "problems": []}
-    try:
-        config = folder.load_settings()
-    except ConfigError:
-        out["problems"].append("its settings file has a mistake: its own page says where")
-        return out
-    except (OSError, ValueError) as err:
-        out["problems"].append(f"its settings cannot be read. {problems.from_error(err).text}")
+    config, problem = bots.listed_settings(folder)  # the kept parse
+    if config is None:
+        damaged = bots.damaged(folder) or (problem if problem.startswith("NitroLearn cannot open") else "")
+        what = "one of its files is damaged" if damaged else "its settings file has a mistake"
+        out["problems"].append(f"{what}: its own page says {'which' if damaged else 'where'}")
         return out
     out |= {
         "kind": _kind(config),
         "game": _game(config),
         "observation": config.env.observation,
         "tick_skip": config.env.tick_skip,
-        "saved": bool(folder.complete_checkpoints()),
+        "saved": bool(saves := folder.complete_checkpoints()),
     }
-    try:
-        out["parameters"] = parameter_counts(config)["playing"]
-    except (ValueError, RuntimeError):
-        out["parameters"] = None
+    size = bots.network_size(folder, saves)
+    out["parameters"] = size["shared"] + size["policy"] if size else None  # what plays: no value network
     if config.selector.specialists:
         out["problems"].append("it is a multi-model bot itself")
     if not out["saved"]:
@@ -72,16 +67,13 @@ def describe_bot(folder: RunFolder) -> dict[str, Any]:
 
 
 def _settings(folder: RunFolder) -> NitroConfig | None:
-    try:
-        return folder.load_settings()
-    except (ConfigError, OSError, ValueError):
-        return None
+    return bots.listed_settings(folder)[0]  # the kept parse
 
 
 def candidates(runs: Path, base: str = "") -> dict[str, Any]:
     """Every bot in `runs` as a possible model, with the problems it would have as a model of a multi-model
     bot playing `base`'s game (a bot's name; empty: no game chosen yet, only the bot's own problems)."""
-    from nitro.selector import problems_of, pseudo
+    from nitro.selector_fit import problems_of, pseudo
 
     base_config = _settings(RunFolder(runs / base)) if base else None
     found = []
@@ -151,15 +143,16 @@ def create(runs: Path, name: str, form: dict[str, Any]) -> dict[str, Any]:
     """Makes the multi-model bot `name` from the form (not started), or says what is wrong with the form."""
     text, settings_dir = settings_text(runs, form)
     folder = RunFolder(runs / name)
-    folder.checkpoints.mkdir(parents=True)
-    edits.save(folder.settings, text)
-    folder.info.write_text(json.dumps({"settings_dir": str(settings_dir.resolve())}), encoding="utf-8")
+    folder.root.mkdir(parents=True)  # refuses one that is there: a failure clears only its own
     try:
+        folder.checkpoints.mkdir()
+        edits.save(folder.settings, text)
+        folder.info.write_text(json.dumps({"settings_dir": str(settings_dir.resolve())}), encoding="utf-8")
         config = folder.load_settings()
-    except ConfigError as err:
-        import shutil
-
-        shutil.rmtree(folder.root)
+    except BaseException as err:  # half a bot would not show, and its name would be taken
+        shutil.rmtree(folder.root, ignore_errors=True)
+        if not isinstance(err, ConfigError):
+            raise
         return {"errors": [problems.mistakes(str(err)).removesuffix(" Its saves are safe.")]}
     return {"made": name, "advice": [problems.plain_words(note) for note in config.advice()]}
 
@@ -170,7 +163,7 @@ def live(folder: RunFolder, config: NitroConfig) -> dict[str, Any] | None:
     if not config.selector.specialists:
         return None
     from nitro.runs import numbered
-    from nitro.selector import _label
+    from nitro.selector_fit import _label
 
     newest = bots.newest(folder)
     # Training names each model after its run folder (a path in selector.specialists too): the metrics'

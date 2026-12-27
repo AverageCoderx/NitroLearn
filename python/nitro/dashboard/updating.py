@@ -22,6 +22,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
+import nitro
 from nitro import problems, update
 from nitro.dashboard import edits, winapp
 from nitro.dashboard.jobs import CONSOLE, Jobs, read_console
@@ -59,6 +60,16 @@ def core_stale(project: Path) -> bool:
     return done.returncode != 0
 
 
+def half_updated(project: Path) -> str:
+    """The version of NitroLearn's files when what was installed with them is of another one, else "": the
+    PC went off, or the last window was closed, before the installer had run."""
+    try:
+        here = update.installed_version(project)
+    except update.UpdateError:
+        return ""
+    return here if here != nitro.__version__ else ""
+
+
 def ask_github() -> update.Release:
     """The newest release, as the check when the dashboard opens asks for it (tests answer for it here)."""
     return update.latest()
@@ -86,6 +97,7 @@ class Updating:
     _window: Any
     _prefs: Callable[[], dict[str, Any]]
     _runs_gone: Callable[[], bool]
+    repair: Callable[[], dict[str, Any]]
 
     def _update_folder(self) -> Path:
         return self._runs / ".dashboard" / "update"
@@ -207,7 +219,10 @@ class Updating:
         if job is None:
             # The window closed before the installer ran (Windows): the update is still to be finished.
             result = self._update_result()
-            if result.get("installer") == "later" and core_stale(self._project):
+            if here := half_updated(self._project):  # its last step wrote nothing of itself, or not all
+                result = {**result, "old": nitro.__version__, "new": here, "installer": "later"}
+                result.pop("error", None)
+            if here or (result.get("installer") == "later" and core_stale(self._project)):
                 return {"state": "done", "text": text, "next": end, "result": result, "unfinished": True}
             return {"state": "none", "text": text, "next": end}
         if not job.done:
@@ -264,6 +279,8 @@ class Updating:
             )
         elif reopen is None:
             return manual
+        elif self.update_state(0).get("unfinished"):
+            return self.repair()
         else:
             update.start_detached(update.relaunch_command(pid, reopen), cwd, console=False)
         threading.Timer(CLOSE_SECONDS, self._window.destroy).start()

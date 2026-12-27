@@ -91,7 +91,7 @@ def write(out: Path, obs: int, learn: bool = False, obs_stats_too: bool = True) 
         if not args.no_obs_stats:
             book["obs_running_stats"] = obs_stats
         (folder / "BOOK_KEEPING_VARS.json").write_text(json.dumps(book, indent=4))
-    return folder
+    return Path(folder)
 
 
 def main() -> None:

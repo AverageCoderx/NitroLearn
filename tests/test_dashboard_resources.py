@@ -195,11 +195,12 @@ def test_the_resources_page_and_reward_sets_work_in_the_page(tmp_path: Path) -> 
             tab.click("[data-tab=rewards]")
             tab.click("[data-act=rw-add]")
             heads = tab.locator("#rw-catalog .catalog-head").all_inner_texts()
-            assert [h.split(" (")[0].split(" 1")[0] for h in heads[:3]] == [
+            assert [h.rsplit(" ", 1)[0] for h in heads[:3]] == [
                 *("Built in", "Trick moves", "More rewards"),
             ]
-            assert heads[1].endswith(" 20"), "the trick-move rewards in their own group"
+            assert heads[1].endswith(" 20"), "the trick moves in their own group"
             tab.click("[data-close]")
+            tab.click("[data-act=rw-tools]")
             tab.click("[data-act=rw-load]")
             tab.click("[data-rwset][data-how=add]")
             tab.wait_for_selector("#pending:not([hidden])")

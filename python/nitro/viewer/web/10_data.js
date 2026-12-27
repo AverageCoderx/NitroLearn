@@ -99,6 +99,10 @@ NV.data = (() => {
       // A multi-model bot's models: each car's last decision figure says which one drives.
       this.models = data.models || null;
       this.live = !!data.live;
+      // Who drives Blue and Orange, when they are not the same bot.
+      this.names = Array.isArray(data.names) ? data.names : null;
+      // Best plays: this recording is several moments one after another ({ from, to: frames, name, car, new }).
+      this.plays = data.plays || [];
       this.count = 0;
       this.raw = new Int16Array(0);
       this.roll = new Float32Array(0);
@@ -112,6 +116,20 @@ NV.data = (() => {
 
     get duration() {
       return Math.max(0, (this.count - 1) / this.fps);
+    }
+
+    // The title as people read it: "my-bot at 12,068,787,200 agent steps" is "my-bot, 12.1B steps".
+    get shownTitle() {
+      return this.title.replace(/ at ([\d,]+) agent steps$/, (_, number) => {
+        const steps = Number(number.replace(/,/g, ""));
+        const [size, unit] = [[1e9, "B"], [1e6, "M"], [1e3, "k"], [1, ""]].find(([least]) => steps >= least) || [1, ""];
+        return `, ${+(steps / size).toPrecision(3)}${unit} steps`;
+      });
+    }
+
+    // The play shown at `frame`, by its number; -1 between plays or without any.
+    playAt(frame) {
+      return this.plays.findIndex((play) => frame >= play.from && frame <= play.to);
     }
 
     h(frame, col) {

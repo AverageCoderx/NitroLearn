@@ -109,7 +109,7 @@ def ico(images: dict[int, bytes]) -> bytes:
 
 
 def main() -> int:
-    images = {}
+    images: dict[int, bytes] = {}
     for name, sizes in (
         ("icon-small.svg", tuple(n for n in SIZES if n <= SMALL_TO)),
         ("icon.svg", tuple(n for n in SIZES if n > SMALL_TO)),

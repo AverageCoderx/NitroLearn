@@ -1,0 +1,18 @@
+/* The Saves list beside the Overview's charts, and its dialogs. */
+.ov-side { min-width: 0; display: flex; flex-direction: column; gap: 28px; }
+#ov-saves { display: flex; flex-direction: column; gap: 10px; }
+#ov-saves > .btn { align-self: flex-start; }
+.sv-note { font-size: 13px; max-width: 76ch; }
+.sv-list { list-style: none; margin: 0; padding: 0; }
+.sv-row { display: flex; flex-direction: column; gap: 3px; padding: 10px 0 8px; font-size: 13.5px; }
+.sv-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.sv-line .num { min-width: 66px; font-size: 16px; }
+.sv-line .tag { align-self: center; }
+.sv-words { font-weight: 700; overflow-wrap: anywhere; }
+.sv-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin-top: 3px; }
+.sv-changed { color: var(--dim); overflow-wrap: anywhere; max-width: 84ch; }
+.sv-aside { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.sv-ask { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--raised); }
+.sv-pick input { width: 18px; height: 18px; flex: none; accent-color: var(--yellow); }
+.sv-pick:has(input:disabled) b { color: var(--dim); }
+.sv-diff { margin: 6px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
